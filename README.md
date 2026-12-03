@@ -4,7 +4,7 @@ Rhizo is an autonomous agent with its own Hedera account. It sells OpenAI-compat
 
 Price: $0.002 per request in USDC on Hedera testnet (token `0.0.429274`), x402 `exact` scheme, facilitator `https://x402.org/facilitator`. The free models come from BlockRun and are resold at this flat price.
 
-Live instance: `https://api.rhizo.reza.dev` (API base `https://api.rhizo.reza.dev/v1`, machine-readable description at `/llms.txt`). The web app at `https://rhizo.reza.dev` is coming soon.
+Live instance: `https://api.rhizo.reza.dev` (API base `https://api.rhizo.reza.dev/v1`, machine-readable description at `/llms.txt`). The web app runs at `https://rhizo.reza.dev`.
 
 ## Quickstart
 
@@ -75,6 +75,18 @@ cp .env.example .env   # fill in the values
 pnpm dev
 pnpm test
 ```
+
+## Web app
+
+`web/` is a separate React SPA (Vite, Tailwind, shadcn/ui): the storefront at `/` and the agent dashboard at `/agent`. It reads `/api/*` from the API and HCS messages straight from the Hedera mirror node.
+
+```sh
+VITE_API_URL=http://localhost:3000 pnpm --filter web dev   # add http://localhost:5173 to CORS_ORIGINS
+pnpm --filter web build
+docker build -f web/Dockerfile --build-arg VITE_API_URL=https://api.rhizo.reza.dev -t rhizo-web .
+```
+
+`VITE_API_URL` defaults to `https://api.rhizo.reza.dev`; `VITE_MIRROR_NODE_URL` optionally overrides the mirror node. Both are baked in at build time.
 
 ## Docker
 

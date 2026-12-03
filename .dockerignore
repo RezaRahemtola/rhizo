@@ -1,4 +1,4 @@
-node_modules
+**/node_modules
 .env
 data
 .git
@@ -6,5 +6,5 @@ docs
 .superpowers
 .claude
 .playwright-mcp
-dist
+**/dist
 tests
