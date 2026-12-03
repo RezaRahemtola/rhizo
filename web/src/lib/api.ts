@@ -3,6 +3,11 @@ export type Env = "testnet" | "mainnet";
 export const API_URL = (import.meta.env.VITE_API_URL || "https://api.rhizo.reza.dev").replace(/\/+$/, "");
 export const MIRROR_OVERRIDE = import.meta.env.VITE_MIRROR_NODE_URL?.replace(/\/+$/, "") || undefined;
 
+// API- and mirror-supplied URLs become links only over https, so a bad value cannot inject javascript: or similar.
+export function httpsOnly(u: string | null | undefined): string | undefined {
+  return typeof u === "string" && u.startsWith("https:") ? u : undefined;
+}
+
 export type NetworkInfo = {
   env: Env;
   account: string;
@@ -109,7 +114,7 @@ export type TopicMessage = {
 };
 
 type MirrorMessages = {
-  messages: { sequence_number: number; consensus_timestamp: string; payer_account_id: string; message: string }[];
+  messages?: { sequence_number: number; consensus_timestamp: string; payer_account_id: string; message: string }[];
 };
 
 function decodeBase64Utf8(b64: string): string {
@@ -118,11 +123,8 @@ function decodeBase64Utf8(b64: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-export async function topicMessages(mirrorBase: string, topic: string, limit: number): Promise<TopicMessage[]> {
-  const data = await getJson<MirrorMessages>(
-    `${mirrorBase}/api/v1/topics/${topic}/messages?order=desc&limit=${limit}`,
-  );
-  return data.messages.map((m) => {
+function decodeMessage(m: NonNullable<MirrorMessages["messages"]>[number]): TopicMessage | null {
+  try {
     const raw = decodeBase64Utf8(m.message);
     let body: Record<string, unknown> | null = null;
     try {
@@ -130,7 +132,16 @@ export async function topicMessages(mirrorBase: string, topic: string, limit: nu
       if (parsed && typeof parsed === "object") body = parsed as Record<string, unknown>;
     } catch {}
     return { seq: m.sequence_number, consensusTimestamp: m.consensus_timestamp, payer: m.payer_account_id, raw, body };
-  });
+  } catch {
+    return null;
+  }
+}
+
+export async function topicMessages(mirrorBase: string, topic: string, limit: number): Promise<TopicMessage[]> {
+  const data = await getJson<MirrorMessages>(
+    `${mirrorBase}/api/v1/topics/${topic}/messages?order=desc&limit=${limit}`,
+  );
+  return (data.messages ?? []).flatMap((m) => decodeMessage(m) ?? []);
 }
 
 export type AccountBalance = { hbar: number; tokens: { tokenId: string; atomic: number }[]; asOf: string };

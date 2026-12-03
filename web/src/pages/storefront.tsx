@@ -20,7 +20,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { API_URL, type Model } from "@/lib/api";
+import { API_URL, httpsOnly, type Model } from "@/lib/api";
 import { compact, hashscan, int, tokens, usd } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
 import { useModels, useSummary } from "@/lib/queries";
@@ -212,7 +212,7 @@ function Models() {
 }
 
 function Quickstart() {
-  const { env } = useNetwork();
+  const { env, publicUrl } = useNetwork();
   const { data: models } = useModels();
   const model = models?.[0]?.id ?? "nvidia/nemotron-3-super-120b";
   return (
@@ -250,10 +250,10 @@ function Quickstart() {
           </TabsList>
           <TabsContent value="ts" className="flex flex-col gap-3">
             <CodeBlock code={installSnippet} lang="sh" title="Install" />
-            <CodeBlock code={tsSnippet(API_URL, env, model)} title="pay.ts" />
+            <CodeBlock code={tsSnippet(publicUrl, env, model)} title="pay.ts" />
           </TabsContent>
           <TabsContent value="curl">
-            <CodeBlock code={curlSnippet(API_URL, model)} lang="sh" title="Shell" />
+            <CodeBlock code={curlSnippet(publicUrl, model)} lang="sh" title="Shell" />
           </TabsContent>
         </Tabs>
       </div>
@@ -261,14 +261,18 @@ function Quickstart() {
   );
 }
 
-function VerifyRow({ label, value, href, mirror }: { label: string; value: string; href: string; mirror?: string }) {
+function VerifyRow({ label, value, href, mirror }: { label: string; value: string; href?: string; mirror?: string }) {
   return (
     <div className="flex flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between">
       <dt className="text-sm text-muted-foreground">{label}</dt>
       <dd className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <ExternalLink href={href} className="font-mono text-sm">
-          {value}
-        </ExternalLink>
+        {href ? (
+          <ExternalLink href={href} className="font-mono text-sm">
+            {value}
+          </ExternalLink>
+        ) : (
+          <span className="font-mono text-sm">{value}</span>
+        )}
         {mirror && (
           <ExternalLink href={mirror} className="text-xs text-muted-foreground">
             mirror node
@@ -315,7 +319,11 @@ function Verify() {
                   />
                 )}
                 <VerifyRow label="USDC token" value={network.usdcToken} href={hashscan.token(env, network.usdcToken)} />
-                <VerifyRow label="x402 facilitator" value={new URL(network.facilitator).host} href={network.facilitator} />
+                <VerifyRow
+                  label="x402 facilitator"
+                  value={URL.canParse(network.facilitator) ? new URL(network.facilitator).host : network.facilitator}
+                  href={httpsOnly(network.facilitator)}
+                />
                 <VerifyRow label="Agent manifest" value="llms.txt" href={`${API_URL}/llms.txt`} />
               </dl>
             ) : (

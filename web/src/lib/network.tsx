@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, MIRROR_OVERRIDE, type Env, type Info, type NetworkInfo } from "./api";
+import { API_URL, api, httpsOnly, MIRROR_OVERRIDE, type Env, type Info, type NetworkInfo } from "./api";
 
 type NetworkState = {
   info: Info | undefined;
@@ -9,6 +9,8 @@ type NetworkState = {
   setEnv: (e: Env) => void;
   network: NetworkInfo | undefined;
   mirrorBase: string;
+  /** Base URL clients should call, as the API advertises it. */
+  publicUrl: string;
 };
 
 const STORAGE_KEY = "rhizo-env";
@@ -40,8 +42,9 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<NetworkState>(() => {
     const network = info?.networks.find((n) => n.env === env);
-    const mirrorBase = MIRROR_OVERRIDE ?? info?.mirrorNode[env] ?? DEFAULT_MIRROR[env];
-    return { info, infoError: error, env, setEnv: setChosen, network, mirrorBase };
+    const mirrorBase = MIRROR_OVERRIDE ?? httpsOnly(info?.mirrorNode[env])?.replace(/\/+$/, "") ?? DEFAULT_MIRROR[env];
+    const publicUrl = info?.publicUrl ? info.publicUrl.replace(/\/+$/, "") : API_URL;
+    return { info, infoError: error, env, setEnv: setChosen, network, mirrorBase, publicUrl };
   }, [info, error, env]);
 
   return <NetworkContext value={value}>{children}</NetworkContext>;

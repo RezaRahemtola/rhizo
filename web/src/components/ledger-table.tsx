@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { api, type LedgerEntry } from "@/lib/api";
+import { api, httpsOnly, type LedgerEntry } from "@/lib/api";
 import { CHAIN_LABEL, dateTime, KIND_LABEL, relTime, shortId, usd } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
 import { useTopicMessages } from "@/lib/queries";
@@ -27,6 +27,7 @@ function HcsCell({ row, onChain }: { row: LedgerEntry; onChain: boolean | undefi
       </span>
     );
   }
+  const href = httpsOnly(row.hcsMirrorUrl) ?? httpsOnly(row.hcsExplorerUrl);
   return (
     <span className="inline-flex items-center gap-1.5">
       {onChain && (
@@ -37,9 +38,13 @@ function HcsCell({ row, onChain }: { row: LedgerEntry; onChain: boolean | undefi
           <TooltipContent>The mirror node holds message #{row.hcsSeq} with this entry's id.</TooltipContent>
         </Tooltip>
       )}
-      <ExternalLink href={row.hcsMirrorUrl ?? row.hcsExplorerUrl ?? "#"} className="font-mono text-xs">
-        #{row.hcsSeq}
-      </ExternalLink>
+      {href ? (
+        <ExternalLink href={href} className="font-mono text-xs">
+          #{row.hcsSeq}
+        </ExternalLink>
+      ) : (
+        <span className="font-mono text-xs">#{row.hcsSeq}</span>
+      )}
     </span>
   );
 }
@@ -149,10 +154,14 @@ export function LedgerTable() {
                   <TableCell>{CHAIN_LABEL[r.chain] ?? r.chain}</TableCell>
                   <TableCell className="font-mono text-xs">{r.counterparty ?? <span className="text-muted-foreground">-</span>}</TableCell>
                   <TableCell>
-                    {r.explorerUrl ? (
-                      <ExternalLink href={r.explorerUrl} className="font-mono text-xs" title={r.txId ?? undefined}>
+                    {httpsOnly(r.explorerUrl) ? (
+                      <ExternalLink href={httpsOnly(r.explorerUrl)} className="font-mono text-xs" title={r.txId ?? undefined}>
                         {shortId(r.txId ?? "view", 14, 6)}
                       </ExternalLink>
+                    ) : r.txId ? (
+                      <span className="font-mono text-xs" title={r.txId}>
+                        {shortId(r.txId, 14, 6)}
+                      </span>
                     ) : (
                       <span className="text-xs text-muted-foreground">{r.linkStatus === "pending" ? "pending" : "-"}</span>
                     )}

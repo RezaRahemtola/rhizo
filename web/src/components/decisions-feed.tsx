@@ -5,7 +5,7 @@ import { ExternalLink } from "@/components/external-link";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { Decision } from "@/lib/api";
+import { httpsOnly, type Decision } from "@/lib/api";
 import { dateTime, relTime } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
 import { useDecisions, useTopicMessages } from "@/lib/queries";
@@ -21,6 +21,7 @@ function prettyParams(params: string | null): string | null {
 
 function DecisionItem({ d, verified }: { d: Decision; verified: boolean | undefined }) {
   const params = prettyParams(d.params);
+  const hcsHref = httpsOnly(d.hcsMirrorUrl) ?? httpsOnly(d.hcsExplorerUrl);
   return (
     <li className="flex flex-col gap-2 rounded-lg border p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -47,12 +48,16 @@ function DecisionItem({ d, verified }: { d: Decision; verified: boolean | undefi
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <span className="font-mono">cycle {d.cycleId.slice(0, 8)}</span>
-        {d.hcsSeq != null && d.hcsMirrorUrl ? (
+        {d.hcsSeq != null ? (
           <span className="inline-flex items-center gap-1">
             {verified && <CheckCircle2Icon aria-label="Matches the mirror node" className="size-3.5 text-spore" />}
-            <ExternalLink href={d.hcsMirrorUrl} className="font-mono">
-              HCS #{d.hcsSeq}
-            </ExternalLink>
+            {hcsHref ? (
+              <ExternalLink href={hcsHref} className="font-mono">
+                HCS #{d.hcsSeq}
+              </ExternalLink>
+            ) : (
+              <span className="font-mono">HCS #{d.hcsSeq}</span>
+            )}
           </span>
         ) : (
           <span>HCS: queued</span>
