@@ -1,3 +1,6 @@
+packages:
+  - web
+
 allowBuilds:
   '@reown/appkit': false
   better-sqlite3: true

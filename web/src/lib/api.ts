@@ -1,0 +1,147 @@
+export type Env = "testnet" | "mainnet";
+
+export const API_URL = (import.meta.env.VITE_API_URL || "https://api.rhizo.reza.dev").replace(/\/+$/, "");
+export const MIRROR_OVERRIDE = import.meta.env.VITE_MIRROR_NODE_URL?.replace(/\/+$/, "") || undefined;
+
+export type NetworkInfo = {
+  env: Env;
+  account: string;
+  ledgerTopic?: string;
+  decisionsTopic?: string;
+  usdcToken: string;
+  facilitator: string;
+};
+
+export type Info = {
+  networks: NetworkInfo[];
+  pricePerRequestUsd: number;
+  publicUrl: string;
+  mirrorNode: Record<Env, string>;
+};
+
+export type Summary = {
+  revenueUsd: number;
+  costsUsd: number;
+  tradingPnlUsd: number;
+  netUsd: number;
+  uniquePayers: number;
+  paidRequests: number;
+  hederaTxCount: number;
+};
+
+export type LedgerKind =
+  | "revenue"
+  | "refund"
+  | "upstream_cost"
+  | "agent_inference_cost"
+  | "hedera_fee"
+  | "trade_open"
+  | "trade_close"
+  | "trade_settlement"
+  | "trading_fee"
+  | "swap"
+  | "bridge"
+  | "transfer";
+
+type HcsLinks = { hcsTopic: string | null; hcsSeq: number | null; hcsExplorerUrl: string | null; hcsMirrorUrl: string | null };
+
+export type LedgerEntry = HcsLinks & {
+  id: number;
+  ts: string;
+  env: Env;
+  kind: LedgerKind;
+  chain: string;
+  asset: string;
+  amount: string;
+  usdValue: number;
+  counterparty: string | null;
+  txId: string | null;
+  explorerUrl: string | null;
+  linkStatus: "linked" | "pending";
+  requestId: string | null;
+  decisionId: number | null;
+  note: string | null;
+};
+
+export type Decision = HcsLinks & {
+  id: number;
+  cycleId: string;
+  ts: string;
+  env: Env;
+  action: string;
+  params: string | null;
+  reasoning: string | null;
+  inputsDigest: string | null;
+  guardResult: string | null;
+  outcome: string | null;
+};
+
+export type Model = {
+  id: string;
+  name: string;
+  context_length: number;
+  top_provider?: { context_length: number; max_completion_tokens: number };
+  pricing: { request?: string; prompt?: string; completion?: string; input_cache_read?: string };
+};
+
+async function getJson<T>(url: string): Promise<T> {
+  const res = await fetch(url, { headers: { accept: "application/json" } });
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
+  return (await res.json()) as T;
+}
+
+export const api = {
+  info: () => getJson<Info>(`${API_URL}/api/info`),
+  summary: (env: Env) => getJson<Summary>(`${API_URL}/api/summary?env=${env}`),
+  entries: (env: Env, limit: number, offset: number) =>
+    getJson<LedgerEntry[]>(`${API_URL}/api/entries?env=${env}&limit=${limit}&offset=${offset}`),
+  decisions: (env: Env, limit: number) => getJson<Decision[]>(`${API_URL}/api/decisions?env=${env}&limit=${limit}`),
+  positions: () => getJson<unknown[]>(`${API_URL}/api/positions`),
+  models: async () => (await getJson<{ data: Model[] }>(`${API_URL}/v1/models`)).data,
+};
+
+export type TopicMessage = {
+  seq: number;
+  consensusTimestamp: string;
+  payer: string;
+  raw: string;
+  body: Record<string, unknown> | null;
+};
+
+type MirrorMessages = {
+  messages: { sequence_number: number; consensus_timestamp: string; payer_account_id: string; message: string }[];
+};
+
+function decodeBase64Utf8(b64: string): string {
+  const bin = atob(b64);
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+export async function topicMessages(mirrorBase: string, topic: string, limit: number): Promise<TopicMessage[]> {
+  const data = await getJson<MirrorMessages>(
+    `${mirrorBase}/api/v1/topics/${topic}/messages?order=desc&limit=${limit}`,
+  );
+  return data.messages.map((m) => {
+    const raw = decodeBase64Utf8(m.message);
+    let body: Record<string, unknown> | null = null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") body = parsed as Record<string, unknown>;
+    } catch {}
+    return { seq: m.sequence_number, consensusTimestamp: m.consensus_timestamp, payer: m.payer_account_id, raw, body };
+  });
+}
+
+export type AccountBalance = { hbar: number; tokens: { tokenId: string; atomic: number }[]; asOf: string };
+
+export async function accountBalance(mirrorBase: string, account: string): Promise<AccountBalance> {
+  const data = await getJson<{ balance: { balance: number; timestamp: string; tokens: { token_id: string; balance: number }[] } }>(
+    `${mirrorBase}/api/v1/accounts/${account}?transactions=false`,
+  );
+  return {
+    hbar: data.balance.balance / 1e8,
+    tokens: data.balance.tokens.map((t) => ({ tokenId: t.token_id, atomic: t.balance })),
+    asOf: data.balance.timestamp,
+  };
+}

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Rhizo is an autonomous agent with its own Hedera account. It sells OpenAI-compatible inference paid per request with x402 in USDC, and publishes every payment and decision to Hedera Consensus Service." />
+    <meta name="theme-color" content="#0b0d0a" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Rhizo · Inference paid per request on Hedera</title>
+    <script>
+      (function () {
+        var t = localStorage.getItem("rhizo-theme");
+        if (t === "dark" || (!t && !matchMedia("(prefers-color-scheme: light)").matches)) {
+          document.documentElement.classList.add("dark");
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

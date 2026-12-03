@@ -1,0 +1,54 @@
+import { useQuery } from "@tanstack/react-query";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { api, MIRROR_OVERRIDE, type Env, type Info, type NetworkInfo } from "./api";
+
+type NetworkState = {
+  info: Info | undefined;
+  infoError: Error | null;
+  env: Env;
+  setEnv: (e: Env) => void;
+  network: NetworkInfo | undefined;
+  mirrorBase: string;
+};
+
+const STORAGE_KEY = "rhizo-env";
+const DEFAULT_MIRROR: Record<Env, string> = {
+  testnet: "https://testnet.mirrornode.hedera.com",
+  mainnet: "https://mainnet.mirrornode.hedera.com",
+};
+
+const NetworkContext = createContext<NetworkState | null>(null);
+
+export function useInfo() {
+  return useQuery({ queryKey: ["info"], queryFn: api.info, staleTime: 60_000 });
+}
+
+export function NetworkProvider({ children }: { children: ReactNode }) {
+  const { data: info, error } = useInfo();
+  const [chosen, setChosen] = useState<Env | null>(() => {
+    const v = localStorage.getItem(STORAGE_KEY);
+    return v === "testnet" || v === "mainnet" ? v : null;
+  });
+
+  const available = info?.networks.map((n) => n.env) ?? [];
+  // A stored choice the API no longer serves falls back to its first network.
+  const env: Env = chosen && (available.length === 0 || available.includes(chosen)) ? chosen : (available[0] ?? "testnet");
+
+  useEffect(() => {
+    if (chosen) localStorage.setItem(STORAGE_KEY, chosen);
+  }, [chosen]);
+
+  const value = useMemo<NetworkState>(() => {
+    const network = info?.networks.find((n) => n.env === env);
+    const mirrorBase = MIRROR_OVERRIDE ?? info?.mirrorNode[env] ?? DEFAULT_MIRROR[env];
+    return { info, infoError: error, env, setEnv: setChosen, network, mirrorBase };
+  }, [info, error, env]);
+
+  return <NetworkContext value={value}>{children}</NetworkContext>;
+}
+
+export function useNetwork(): NetworkState {
+  const ctx = useContext(NetworkContext);
+  if (!ctx) throw new Error("useNetwork outside NetworkProvider");
+  return ctx;
+}
