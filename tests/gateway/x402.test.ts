@@ -198,4 +198,38 @@ describe("multi-network payment offers", () => {
       vi.useRealTimers();
     }
   });
+
+  it("keeps retrying after a retry attempt throws", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const mainnet = stubFacilitator("hedera:mainnet");
+    const working = mainnet.getSupported;
+    mainnet.getSupported = vi.fn(async () => {
+      throw new Error("down");
+    });
+    let reads = 0;
+    const facilitators = {
+      testnet: stubFacilitator("hedera:testnet"),
+      get mainnet() {
+        reads++;
+        if (reads === 2) throw new Error("boom");
+        return mainnet;
+      },
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const payment = await buildPaymentMiddleware(cfg, facilitators);
+      const app = createApp({ cfg, upstream: vi.fn(), payment, onSettled: () => {} });
+      mainnet.getSupported = working;
+      await vi.advanceTimersByTimeAsync(FACILITATOR_RETRY_MS);
+      expect(reads).toBe(2);
+      expect((await offers(app, "nvidia/nemotron-3-super-120b")).map((a) => a.network)).toEqual(["hedera:testnet"]);
+      await vi.advanceTimersByTimeAsync(FACILITATOR_RETRY_MS);
+      expect((await offers(app, "nvidia/nemotron-3-super-120b")).map((a) => a.network)).toEqual(["hedera:testnet", "hedera:mainnet"]);
+      payment.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

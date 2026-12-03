@@ -50,17 +50,18 @@ const app = createApp({
   },
 });
 
-if (cfg.hcs.testnet || cfg.hcs.mainnet) {
-  const hedera = createHederaSubmit(cfg);
-  const stop = startPublisher({ db, submit: hedera.submit, topics: cfg.hcs, intervalMs: 5000 });
-  const shutdown = () => {
-    stop();
-    hedera.close();
-    process.exit(0);
-  };
-  process.once("SIGTERM", shutdown);
-  process.once("SIGINT", shutdown);
-}
+const hedera = cfg.hcs.testnet || cfg.hcs.mainnet ? createHederaSubmit(cfg) : undefined;
+const stopPublisher = hedera
+  ? startPublisher({ db, submit: hedera.submit, topics: cfg.hcs, intervalMs: 5000 })
+  : undefined;
+const shutdown = () => {
+  payment.stop();
+  stopPublisher?.();
+  hedera?.close();
+  process.exit(0);
+};
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);
 
 app.listen(cfg.port, () => {
   console.log(`rhizo listening on :${cfg.port}`);

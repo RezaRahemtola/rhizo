@@ -49,7 +49,7 @@ type Dispatch = { available: Env[]; bySet: Map<string, RequestHandler> };
 // middleware per network subset is built and the model picks which one runs.
 // initialize() clears the server's shared supported-kind maps, so a server is initialized exactly
 // once, before any request reaches it; recovery builds a fresh server instead.
-async function buildDispatch(
+async function buildDispatchUnsafe(
   cfg: Config,
   configured: Env[],
   facilitators: Partial<Record<Env, FacilitatorClient>>,
@@ -90,6 +90,20 @@ async function buildDispatch(
     );
   }
   return { available, bySet };
+}
+
+// Any failure yields an empty dispatch so callers never crash or stop retrying.
+async function buildDispatch(
+  cfg: Config,
+  configured: Env[],
+  facilitators: Partial<Record<Env, FacilitatorClient>>,
+): Promise<Dispatch> {
+  try {
+    return await buildDispatchUnsafe(cfg, configured, facilitators);
+  } catch (err) {
+    console.error(`[x402] building payment middleware failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    return { available: [], bySet: new Map() };
+  }
 }
 
 // Never rejects for facilitator trouble: unavailable networks are not offered, and while any
