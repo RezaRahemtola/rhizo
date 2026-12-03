@@ -117,7 +117,7 @@ describe("robustness", () => {
     const bad = insertEntry(db, entry);
     const good = insertEntry(db, entry);
     const submit = async (_t: string, msg: string) => {
-      if (JSON.parse(msg).id === bad) throw new Error("INVALID_TOPIC_ID");
+      if (JSON.parse(msg).id === bad) throw new Error("MESSAGE_SIZE_TOO_LARGE");
       return 1;
     };
     stop = startPublisher({ db, submit, topics, intervalMs: 5000 });
@@ -131,7 +131,23 @@ describe("robustness", () => {
     expect(after.find((r) => r.id === good)!.hcsSeq).toBe(1);
     expect(unpublished(db, "ledger_entries", 10).map((r) => r.id)).toEqual([]);
     const err = db.prepare("SELECT hcs_error FROM ledger_entries WHERE id = ?").get(bad) as { hcs_error: string };
-    expect(err.hcs_error).toContain("INVALID_TOPIC_ID");
+    expect(err.hcs_error).toContain("MESSAGE_SIZE_TOO_LARGE");
+  });
+
+  it("never gives up on systemic errors such as INVALID_SIGNATURE", async () => {
+    const id = insertEntry(db, entry);
+    let calls = 0;
+    const submit = async (): Promise<number> => {
+      if (++calls <= 10) throw new Error("INVALID_SIGNATURE");
+      return 1;
+    };
+    stop = startPublisher({ db, submit, topics, intervalMs: 5000 });
+    await vi.advanceTimersByTimeAsync(5000 * 9);
+    expect(calls).toBe(10);
+    const row = db.prepare("SELECT hcs_error, hcs_seq FROM ledger_entries WHERE id = ?").get(id) as { hcs_error: string | null; hcs_seq: number | null };
+    expect(row).toEqual({ hcs_error: null, hcs_seq: null });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(listEntries(db, "testnet", 10, 0)[0]!.hcsSeq).toBe(1);
   });
 
   it("treats a submit timeout as a failed attempt and retries", async () => {

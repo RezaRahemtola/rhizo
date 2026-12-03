@@ -18,7 +18,9 @@ export type PublisherDeps = {
 
 const BATCH = 50;
 const MAX_PERMANENT_FAILURES = 5;
-const PERMANENT = /MESSAGE_SIZE_TOO_LARGE|INVALID_TOPIC_ID|INVALID_SIGNATURE|UNAUTHORIZED/i;
+// Only row-specific errors give up. Config errors (bad key or topic) are systemic and retry forever.
+const PERMANENT = /MESSAGE_SIZE_TOO_LARGE|TRANSACTION_OVERSIZE/i;
+const LOG_INTERVAL_MS = 60_000;
 
 type Table = "ledger_entries" | "decisions";
 type Active = { deps: PublisherDeps; run: <T>(job: () => Promise<T>) => Promise<T> };
@@ -57,7 +59,7 @@ export function startPublisher(deps: PublisherDeps): () => void {
     run(async () => {
       queued = false;
       await publishPending(deps);
-    }).catch(() => undefined);
+    }).catch((err) => console.error(`[hcs] publish pass failed: ${errorMessage(err)}`));
   };
   tick();
   const timer = setInterval(tick, deps.intervalMs);
@@ -69,6 +71,7 @@ export function startPublisher(deps: PublisherDeps): () => void {
 }
 
 // Consecutive permanent failures per row; a row that reaches the limit is marked hcs_error and skipped.
+const lastLogs = new WeakMap<PublisherDeps, Map<Env, number>>();
 const failureCounts = new WeakMap<PublisherDeps, Map<string, number>>();
 
 async function publishRow(deps: PublisherDeps, table: Table, row: LedgerRow | DecisionRow, topic: string): Promise<number> {
@@ -98,6 +101,7 @@ async function publishRow(deps: PublisherDeps, table: Table, row: LedgerRow | De
 
 // A failed row blocks later rows of the same env and table until the next tick, keeping topic order.
 async function publishPending(deps: PublisherDeps): Promise<void> {
+  const lastLogged = lastLogs.get(deps) ?? lastLogs.set(deps, new Map()).get(deps)!;
   const envs = (Object.keys(deps.topics) as Env[]).filter((e) => deps.topics[e]);
   for (const table of ["ledger_entries", "decisions"] as const) {
     const rows: (LedgerRow | DecisionRow)[] = unpublished(deps.db, table as "ledger_entries", BATCH, envs);
@@ -109,7 +113,11 @@ async function publishPending(deps: PublisherDeps): Promise<void> {
         await publishRow(deps, table, row, table === "ledger_entries" ? t.ledgerTopic : t.decisionsTopic);
       } catch (err) {
         blocked.add(row.env);
-        console.error(`[hcs] submit failed table=${table} id=${row.id}: ${errorMessage(err)}`);
+        const now = Date.now();
+        if (now - (lastLogged.get(row.env) ?? -Infinity) >= LOG_INTERVAL_MS) {
+          lastLogged.set(row.env, now);
+          console.error(`[hcs] submit failed env=${row.env} table=${table} id=${row.id}: ${errorMessage(err)}`);
+        }
       }
     }
   }
