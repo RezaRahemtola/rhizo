@@ -1,7 +1,6 @@
 import {
   ArrowRightIcon,
-  BookTextIcon,
-  CircleDollarSignIcon,
+    CircleDollarSignIcon,
   FileCheck2Icon,
   KeyRoundIcon,
   SendIcon,
@@ -24,7 +23,7 @@ import { API_URL, httpsOnly, type Model } from "@/lib/api";
 import { compact, hashscan, int, tokens, usd } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
 import { useModels, useSummary } from "@/lib/queries";
-import { curlSnippet, installSnippet, tsSnippet } from "@/lib/snippets";
+import { curlSnippet, installSnippet, openaiInstallSnippet, openaiSnippet, tsSnippet } from "@/lib/snippets";
 
 function price(m: Model): { main: string; unit: string } {
   if (m.pricing.request !== undefined) return { main: usd(Number(m.pricing.request)), unit: "per request" };
@@ -223,7 +222,7 @@ function Quickstart() {
             Quickstart
           </h2>
           <p className="text-muted-foreground text-pretty">
-            Any x402 client works. With TypeScript, wrap <code className="font-mono text-foreground">fetch</code> and every 402 is paid
+            Any x402 client works. With TypeScript, wrap <code className="font-mono text-foreground">fetch</code> (or hand it to the OpenAI SDK) and every 402 is paid
             from your Hedera account automatically.
           </p>
           <ul className="flex flex-col gap-2 text-sm text-muted-foreground">
@@ -231,23 +230,18 @@ function Quickstart() {
               <CircleDollarSignIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-spore" />
               You need a Hedera {env} account with USDC associated and funded.
             </li>
-            <li className="flex gap-2">
-              <BookTextIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-spore" />
-              <span>
-                Agents can read the full contract in{" "}
-                <ExternalLink href={`${API_URL}/llms.txt`} className="font-mono text-foreground">
-                  llms.txt
-                </ExternalLink>
-                .
-              </span>
-            </li>
           </ul>
         </div>
-        <Tabs defaultValue="ts" className="min-w-0">
+        <Tabs defaultValue="openai" className="min-w-0">
           <TabsList>
-            <TabsTrigger value="ts">TypeScript</TabsTrigger>
+            <TabsTrigger value="openai">OpenAI SDK</TabsTrigger>
+            <TabsTrigger value="ts">TypeScript (fetch)</TabsTrigger>
             <TabsTrigger value="curl">curl</TabsTrigger>
           </TabsList>
+          <TabsContent value="openai" className="flex flex-col gap-3">
+            <CodeBlock code={openaiInstallSnippet} lang="sh" title="Install" />
+            <CodeBlock code={openaiSnippet(publicUrl, env, model)} title="openai.ts" />
+          </TabsContent>
           <TabsContent value="ts" className="flex flex-col gap-3">
             <CodeBlock code={installSnippet} lang="sh" title="Install" />
             <CodeBlock code={tsSnippet(publicUrl, env, model)} title="pay.ts" />
@@ -324,7 +318,6 @@ function Verify() {
                   value={URL.canParse(network.facilitator) ? new URL(network.facilitator).host : network.facilitator}
                   href={httpsOnly(network.facilitator)}
                 />
-                <VerifyRow label="Agent manifest" value="llms.txt" href={`${API_URL}/llms.txt`} />
               </dl>
             ) : (
               <p className="py-3 text-sm text-muted-foreground">Rhizo is not live on {env}.</p>

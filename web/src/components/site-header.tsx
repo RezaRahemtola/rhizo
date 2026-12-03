@@ -3,7 +3,6 @@ import { Link, NavLink } from "react-router";
 import { Logo } from "@/components/logo";
 import { NetworkSwitcher } from "@/components/network-switcher";
 import { Button } from "@/components/ui/button";
-import { API_URL } from "@/lib/api";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
@@ -29,9 +28,6 @@ export function SiteHeader() {
           <NavLink to="/agent" className={navCls}>
             Agent
           </NavLink>
-          <a href={`${API_URL}/llms.txt`} target="_blank" rel="noreferrer" className={cn(navCls({ isActive: false }), "hidden sm:inline-flex")}>
-            llms.txt
-          </a>
         </nav>
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
           <NetworkSwitcher />
