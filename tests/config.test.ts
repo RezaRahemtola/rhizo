@@ -1,0 +1,59 @@
+import { describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config.js";
+
+const KEY = `0x${"ab".repeat(32)}`;
+
+describe("loadConfig", () => {
+  it("throws when AGENT_PRIVATE_KEY is missing", () => {
+    expect(() => loadConfig({})).toThrow(/AGENT_PRIVATE_KEY/);
+  });
+
+  it("rejects a malformed key", () => {
+    expect(() => loadConfig({ AGENT_PRIVATE_KEY: "abc" })).toThrow(/AGENT_PRIVATE_KEY/);
+    expect(() => loadConfig({ AGENT_PRIVATE_KEY: "ab".repeat(32) })).toThrow(/AGENT_PRIVATE_KEY/);
+  });
+
+  it("parses ENABLED_NETWORKS", () => {
+    const cfg = loadConfig({ AGENT_PRIVATE_KEY: KEY, ENABLED_NETWORKS: "testnet,mainnet" });
+    expect(cfg.enabledNetworks).toEqual(["testnet", "mainnet"]);
+  });
+
+  it("rejects unknown networks", () => {
+    expect(() => loadConfig({ AGENT_PRIVATE_KEY: KEY, ENABLED_NETWORKS: "devnet" })).toThrow();
+  });
+
+  it("applies defaults", () => {
+    const cfg = loadConfig({ AGENT_PRIVATE_KEY: KEY });
+    expect(cfg.port).toBe(3000);
+    expect(cfg.dbPath).toBe("data/rhizo.db");
+    expect(cfg.enabledNetworks).toEqual(["testnet"]);
+    expect(cfg.libertaiApiBase).toBe("https://api.libertai.io");
+    expect(cfg.blockrunApiBase).toBe("https://blockrun.ai/api");
+    expect(cfg.saucerswapApiKey).toBeUndefined();
+    expect(cfg.hedera).toEqual({});
+    expect(cfg.hcs).toEqual({});
+  });
+
+  it("includes per-network entries only when env vars are set", () => {
+    const cfg = loadConfig({
+      AGENT_PRIVATE_KEY: KEY,
+      HEDERA_TESTNET_ACCOUNT: "0.0.1234",
+      HCS_TESTNET_LEDGER_TOPIC: "0.0.1",
+      HCS_TESTNET_DECISIONS_TOPIC: "0.0.2",
+      HCS_MAINNET_LEDGER_TOPIC: "0.0.3",
+      SAUCERSWAP_API_KEY: "k",
+      PORT: "8080",
+    });
+    expect(cfg.hedera).toEqual({ testnet: { account: "0.0.1234" } });
+    expect(cfg.hcs).toEqual({ testnet: { ledgerTopic: "0.0.1", decisionsTopic: "0.0.2" } });
+    expect(cfg.port).toBe(8080);
+    expect(cfg.saucerswapApiKey).toBe("k");
+  });
+
+  it("treats empty strings as unset", () => {
+    const cfg = loadConfig({ AGENT_PRIVATE_KEY: KEY, PORT: "", DB_PATH: "", HEDERA_TESTNET_ACCOUNT: "" });
+    expect(cfg.port).toBe(3000);
+    expect(cfg.dbPath).toBe("data/rhizo.db");
+    expect(cfg.hedera).toEqual({});
+  });
+});
