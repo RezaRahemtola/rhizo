@@ -1,0 +1,125 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { openDb, type Db } from "../../src/db/index.js";
+import { insertDecision, updateDecisionOutcome } from "../../src/db/decisions.js";
+import { formatUsdc, insertEntry, listEntries, setHcsSeq, summary, unpublished, type LedgerEntryInput } from "../../src/db/ledger.js";
+import { getRequest, insertRequest, updateRequest } from "../../src/db/requests.js";
+import { basescanTx, hashscanTx, hyperliquidTx } from "../../src/explorer.js";
+
+const base: LedgerEntryInput = {
+  env: "testnet",
+  kind: "revenue",
+  chain: "hedera",
+  asset: "USDC",
+  amount: "0.002000",
+  usdValue: 0.002,
+};
+
+let db: Db;
+beforeEach(() => {
+  db = openDb(":memory:");
+});
+
+describe("summary", () => {
+  it("computes revenue net of refunds, payers, requests; excludes transfers", () => {
+    insertEntry(db, { ...base, counterparty: "0.0.1", txId: "0.0.9@1.1" });
+    insertEntry(db, { ...base, counterparty: "0.0.1", txId: "0.0.9@1.2" });
+    insertEntry(db, { ...base, counterparty: "0.0.2", txId: "0.0.9@1.3" });
+    insertEntry(db, { ...base, kind: "refund", amount: "-0.001000", usdValue: -0.001, counterparty: "0.0.2" });
+    insertEntry(db, { ...base, kind: "transfer", amount: "10.000000", usdValue: 10, txId: "0.0.9@1.4" });
+    const s = summary(db, "testnet");
+    expect(s.revenueUsd).toBe(0.005);
+    expect(s.uniquePayers).toBe(2);
+    expect(s.paidRequests).toBe(3);
+    expect(s.costsUsd).toBe(0);
+    expect(s.tradingPnlUsd).toBe(0);
+  });
+
+  it("sums trading pnl and costs, net combines them", () => {
+    insertEntry(db, { ...base, kind: "trade_open", chain: "hyperliquid", amount: "-2", usdValue: -2 });
+    insertEntry(db, { ...base, kind: "trade_settlement", chain: "hyperliquid", amount: "3", usdValue: 3 });
+    insertEntry(db, { ...base, kind: "upstream_cost", chain: "base", amount: "-0.0005", usdValue: -0.0005 });
+    insertEntry(db, { ...base, kind: "swap", chain: "hedera", amount: "-0.01", usdValue: -0.01 });
+    insertEntry(db, { ...base });
+    const s = summary(db, "testnet");
+    expect(s.tradingPnlUsd).toBe(1);
+    expect(s.costsUsd).toBe(0.0105);
+    expect(s.netUsd).toBe(0.9915);
+  });
+
+  it("counts hedera tx rows and published rows", () => {
+    const a = insertEntry(db, { ...base, txId: "0.0.9@1.1" });
+    insertEntry(db, { ...base, chain: "base", txId: "0xabc" });
+    insertEntry(db, { ...base, kind: "hedera_fee" });
+    expect(summary(db, "testnet").hederaTxCount).toBe(1);
+    setHcsSeq(db, "ledger_entries", a, "0.0.77", 5);
+    const d = insertDecision(db, { cycleId: "c1", env: "testnet", action: "hold" });
+    setHcsSeq(db, "decisions", d, "0.0.78", 1);
+    expect(summary(db, "testnet").hederaTxCount).toBe(3);
+  });
+
+  it("isolates envs", () => {
+    insertEntry(db, { ...base, env: "mainnet", counterparty: "0.0.5" });
+    expect(summary(db, "testnet").paidRequests).toBe(0);
+    expect(summary(db, "mainnet").paidRequests).toBe(1);
+  });
+});
+
+describe("ledger rows", () => {
+  it("lists newest first with paging and defaults", () => {
+    for (let i = 0; i < 3; i++) insertEntry(db, { ...base, note: `n${i}` });
+    const rows = listEntries(db, "testnet", 2, 0);
+    expect(rows.map((r) => r.note)).toEqual(["n2", "n1"]);
+    expect(rows[0]!.linkStatus).toBe("linked");
+    expect(listEntries(db, "testnet", 2, 2).map((r) => r.note)).toEqual(["n0"]);
+  });
+
+  it("unpublished skips rows with an hcs seq", () => {
+    const a = insertEntry(db, base);
+    const b = insertEntry(db, base);
+    setHcsSeq(db, "ledger_entries", a, "0.0.77", 1);
+    expect(unpublished(db, "ledger_entries", 10).map((r) => r.id)).toEqual([b]);
+  });
+});
+
+describe("requests and decisions", () => {
+  it("inserts then updates a request", () => {
+    insertRequest(db, { id: "r1", env: "testnet", model: "m", price: "0.002000" });
+    expect(getRequest(db, "r1")?.status).toBe("pending");
+    updateRequest(db, "r1", { status: "ok", promptTokens: 3, completionTokens: 4, payer: "0.0.1", settleTx: "0.0.9@1.1" });
+    expect(getRequest(db, "r1")).toMatchObject({
+      status: "ok",
+      prompt_tokens: 3,
+      completion_tokens: 4,
+      payer: "0.0.1",
+      settle_tx: "0.0.9@1.1",
+      model: "m",
+    });
+  });
+
+  it("updates a decision outcome", () => {
+    const id = insertDecision(db, { cycleId: "c", env: "testnet", action: "open_long" });
+    updateDecisionOutcome(db, id, "executed", "pass");
+    const row = db.prepare("SELECT outcome, guard_result FROM decisions WHERE id = ?").get(id);
+    expect(row).toEqual({ outcome: "executed", guard_result: "pass" });
+  });
+});
+
+describe("explorer links", () => {
+  it("builds explorer urls", () => {
+    expect(hashscanTx("testnet", "0.0.9185802@1796318495.348943173")).toBe(
+      "https://hashscan.io/testnet/transaction/0.0.9185802-1796318495-348943173",
+    );
+    expect(hashscanTx("mainnet", "0.0.1@2.3")).toBe("https://hashscan.io/mainnet/transaction/0.0.1-2-3");
+    expect(basescanTx("0xabc")).toBe("https://basescan.org/tx/0xabc");
+    expect(hyperliquidTx("0xdef")).toContain("0xdef");
+  });
+});
+
+describe("formatUsdc", () => {
+  it("formats atomic amounts with 6 decimals", () => {
+    expect(formatUsdc(2000n)).toBe("0.002000");
+    expect(formatUsdc(12_345_678n)).toBe("12.345678");
+    expect(formatUsdc(-1000n)).toBe("-0.001000");
+    expect(formatUsdc(0n)).toBe("0.000000");
+  });
+});

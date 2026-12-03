@@ -8,11 +8,21 @@ import { normalizeBody, quoteAtomic } from "./pricing.js";
 import { UPSTREAM_TIMEOUT_MS, type UpstreamFn } from "./upstream.js";
 import { networksWithAccount, type GatewayLocals, type SettledPayment } from "./x402.js";
 
+// Persistence hooks for request rows; omitted in tests that do not need them.
+export type RequestRecorder = {
+  start: (r: { id: string; env: Env; model: string; provider: string; priceAtomic: bigint }) => void;
+  finish: (
+    id: string,
+    r: { status: "ok" | "upstream_error" | "timeout"; promptTokens?: number; completionTokens?: number },
+  ) => void;
+};
+
 export type AppDeps = {
   cfg: Config;
   upstream: UpstreamFn;
   payment: RequestHandler;
   onSettled: (e: SettledPayment) => void;
+  requests?: RequestRecorder;
 };
 
 function openAiError(res: express.Response, status: number, message: string, type: string) {
@@ -25,6 +35,14 @@ function isTimeout(err: unknown): boolean {
 
 export function createApp(deps: AppDeps): Express {
   const { cfg } = deps;
+  // A failing recorder must never change the HTTP response.
+  const record = (fn: () => void) => {
+    try {
+      fn();
+    } catch (err) {
+      console.error(`[requests] ${err instanceof Error ? err.message : "unknown error"}`);
+    }
+  };
   const app = express();
   // Validation network: the first enabled network; every enabled network lists the same models.
   const validationNetwork: Env = networksWithAccount(cfg)[0] ?? cfg.enabledNetworks[0] ?? "testnet";
@@ -69,23 +87,40 @@ export function createApp(deps: AppDeps): Express {
   };
 
   app.post("/v1/chat/completions", validate, deps.payment, async (_req, res) => {
-    const { body, model } = res.locals as GatewayLocals;
+    const { body, model, network, requestId, amountAtomic } = res.locals as GatewayLocals & { amountAtomic: bigint };
+    record(() =>
+      deps.requests?.start({ id: requestId, env: network, model: model.id, provider: model.upstream, priceAtomic: amountAtomic }),
+    );
+    const finish = (r: Parameters<RequestRecorder["finish"]>[1]) => record(() => deps.requests?.finish(requestId, r));
     try {
       const out = await deps.upstream(model, body, { timeoutMs: UPSTREAM_TIMEOUT_MS });
       if (out.status < 200 || out.status >= 300) {
+        finish({ status: "upstream_error" });
         const detail = out.json?.error?.message ?? out.json?.error;
         const suffix = typeof detail === "string" && detail ? `: ${detail.slice(0, 200)}` : "";
         openAiError(res, 502, `upstream returned ${out.status}${suffix}`, "upstream_error");
         return;
       }
       if (out.json === undefined || out.json === null) {
+        finish({ status: "upstream_error" });
         openAiError(res, 502, "upstream returned an unparseable response", "upstream_error");
         return;
       }
+      const usage = out.json?.usage;
+      finish({
+        status: "ok",
+        promptTokens: Number.isFinite(usage?.prompt_tokens) ? usage.prompt_tokens : undefined,
+        completionTokens: Number.isFinite(usage?.completion_tokens) ? usage.completion_tokens : undefined,
+      });
       res.status(200).json(out.json);
     } catch (err) {
-      if (isTimeout(err)) openAiError(res, 504, "upstream timed out", "upstream_timeout");
-      else openAiError(res, 502, "upstream request failed", "upstream_error");
+      if (isTimeout(err)) {
+        finish({ status: "timeout" });
+        openAiError(res, 504, "upstream timed out", "upstream_timeout");
+      } else {
+        finish({ status: "upstream_error" });
+        openAiError(res, 502, "upstream request failed", "upstream_error");
+      }
     }
   });
 

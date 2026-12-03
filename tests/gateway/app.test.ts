@@ -184,3 +184,59 @@ describe("gateway app", () => {
     });
   });
 });
+
+describe("request recorder", () => {
+  const paid: RequestHandler = (_req, _res, next) => next();
+  const mk = (upstream: UpstreamFn) => {
+    const requests = { start: vi.fn(), finish: vi.fn() };
+    const app = createApp({ cfg, upstream, payment: paid, onSettled: () => {}, requests });
+    return { app, requests };
+  };
+
+  it("records a pending row then ok with usage tokens", async () => {
+    const { app, requests } = mk(async () => ({
+      status: 200,
+      json: { usage: { prompt_tokens: 5, completion_tokens: 7 } },
+    }));
+    await request(app).post("/v1/chat/completions").send(validBody).expect(200);
+    expect(requests.start).toHaveBeenCalledOnce();
+    expect(requests.start.mock.calls[0]![0]).toMatchObject({ model: "nvidia/nemotron-3-super-120b", priceAtomic: 2000n });
+    expect(requests.finish).toHaveBeenCalledWith(requests.start.mock.calls[0]![0].id, {
+      status: "ok",
+      promptTokens: 5,
+      completionTokens: 7,
+    });
+  });
+
+  it("records upstream_error and timeout", async () => {
+    const a = mk(async () => ({ status: 500, json: {} }));
+    await request(a.app).post("/v1/chat/completions").send(validBody).expect(502);
+    expect(a.requests.finish.mock.calls[0]![1]).toEqual({ status: "upstream_error" });
+    const b = mk(async () => {
+      throw Object.assign(new Error("t"), { name: "TimeoutError" });
+    });
+    await request(b.app).post("/v1/chat/completions").send(validBody).expect(504);
+    expect(b.requests.finish.mock.calls[0]![1]).toEqual({ status: "timeout" });
+  });
+
+  it("does not record unpaid or invalid requests", async () => {
+    const requests = { start: vi.fn(), finish: vi.fn() };
+    const app = createApp({ cfg, upstream: async () => ({ status: 200, json: {} }), payment: stubPayment, onSettled: () => {}, requests });
+    await request(app).post("/v1/chat/completions").send(validBody).expect(402);
+    await request(app).post("/v1/chat/completions").send({ ...validBody, model: "nope" }).expect(400);
+    expect(requests.start).not.toHaveBeenCalled();
+  });
+
+  it("keeps serving when the recorder throws", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const requests = {
+      start: vi.fn(() => {
+        throw new Error("db down");
+      }),
+      finish: vi.fn(),
+    };
+    const app = createApp({ cfg, upstream: async () => ({ status: 200, json: {} }), payment: paid, onSettled: () => {}, requests });
+    await request(app).post("/v1/chat/completions").send(validBody).expect(200);
+    err.mockRestore();
+  });
+});
