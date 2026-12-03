@@ -42,7 +42,7 @@ export function settlementEntry(s: Settlement, owners: readonly string[]): Ledge
 // to owner_revenue. Rows already on HCS are cleared so the publisher re-emits them with a correction
 // reference; the note must keep the "(was <topic>#<seq>)" suffix the encoder reads.
 export function reclassifyOwnerPayments(db: Db, owners: readonly string[]): number {
-  type R = { id: number; note: string | null; hcs_topic: string | null; hcs_seq: number | null };
+  type R = { id: number; counterparty: string | null; note: string | null; hcs_topic: string | null; hcs_seq: number | null };
   const revenue = (
     db
       .prepare(
@@ -50,12 +50,15 @@ export function reclassifyOwnerPayments(db: Db, owners: readonly string[]): numb
       )
       .all() as (R & { counterparty: string })[]
   ).filter((r) => isOwner(owners, r.counterparty));
-  const legacy = db
-    .prepare(
-      `SELECT id, note, hcs_topic, hcs_seq FROM ledger_entries
-       WHERE kind = 'capital_in' AND (note LIKE 'owner payment%' OR note LIKE 'reclassified: owner payment%')`,
-    )
-    .all() as R[];
+  const legacy = (
+    db
+      .prepare(
+        `SELECT id, counterparty, note, hcs_topic, hcs_seq FROM ledger_entries
+         WHERE kind = 'capital_in' AND tx_id IS NOT NULL
+           AND (note LIKE 'owner payment%' OR note LIKE 'reclassified: owner payment%')`,
+      )
+      .all() as R[]
+  ).filter((r) => isOwner(owners, r.counterparty));
   const update = db.prepare(
     `UPDATE ledger_entries SET kind = 'owner_revenue', note = ?, hcs_topic = ?, hcs_seq = ?, hcs_error = ? WHERE id = ?`,
   );

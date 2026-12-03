@@ -41,7 +41,7 @@ describe("settlementEntry", () => {
 describe("reclassifyOwnerPayments", () => {
   let db: Db;
   const add = (kind: "revenue" | "capital_in", counterparty: string, note?: string) =>
-    insertEntry(db, { env: "mainnet", kind, chain: "hedera", asset: "USDC", amount: "0.002", usdValue: 0.002, counterparty, note });
+    insertEntry(db, { env: "mainnet", kind, chain: "hedera", asset: "USDC", amount: "0.002", usdValue: 0.002, counterparty, note, txId: "0.0.9@1.1" });
   beforeEach(() => {
     db = openDb(":memory:");
   });
@@ -84,6 +84,8 @@ describe("reclassifyOwnerPayments", () => {
     const pending = add("capital_in", OWNER, "reclassified: owner payment (was 0.0.77#2)");
     const fresh = add("capital_in", OWNER, "owner payment");
     const real = add("capital_in", "0.0.1", "initial funding");
+    const stranger = add("capital_in", "0.0.5", "owner payment foo");
+    const noCounterparty = insertEntry(db, { env: "mainnet", kind: "capital_in", chain: "base", asset: "USDC", amount: "1", usdValue: 1, txId: "0xabc", note: "owner payment foo" });
     expect(reclassifyOwnerPayments(db, [OWNER])).toBe(3);
     const byId = Object.fromEntries(listEntries(db, "mainnet", 10, 0).map((r) => [r.id, r]));
     expect(byId[pub]).toMatchObject({ kind: "owner_revenue", note: "reclassified: owner revenue (was 0.0.77#3)", hcsSeq: null });
@@ -91,6 +93,7 @@ describe("reclassifyOwnerPayments", () => {
     expect(byId[pending]!.note).toBe("reclassified: owner revenue (was 0.0.77#2)");
     expect(byId[fresh]).toMatchObject({ kind: "owner_revenue", note: "reclassified: owner revenue" });
     expect(byId[real]!.kind).toBe("capital_in");
-    expect(summary(db, "mainnet").capitalInUsd).toBe(0.002);
+    expect(byId[stranger]!.kind).toBe("capital_in");
+    expect(byId[noCounterparty]!.kind).toBe("capital_in");
   });
 });

@@ -15,7 +15,7 @@ export type Config = {
   baseRpcUrl: string;
   agentModel: string;
   saucerswapApiKey?: string;
-  /** Hedera account IDs and EVM addresses controlled by the owner; payments from them are capital. */
+  /** Hedera account IDs and EVM addresses controlled by the owner; payments from them are owner revenue. */
   ownerAddresses: string[];
   hcs: {
     testnet?: { ledgerTopic: string; decisionsTopic: string };

@@ -14,7 +14,7 @@ const cfg = loadConfig(process.env);
 const db = openDb(cfg.dbPath);
 if (cfg.ownerAddresses.length > 0) {
   const n = reclassifyOwnerPayments(db, cfg.ownerAddresses);
-  if (n > 0) console.log(`[capital] reclassified ${n} owner payment(s) to capital_in`);
+  if (n > 0) console.log(`[owner] reclassified ${n} owner payment(s) to owner_revenue`);
 }
 const app = createApp({
   cfg,
