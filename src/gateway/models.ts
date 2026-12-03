@@ -35,14 +35,14 @@ function free(id: string, name: string, contextLength: number, maxOutput = 16384
 }
 
 export const MODELS: ModelSpec[] = [
-  free("nvidia/nemotron-3-super-120b", "Nemotron 3.5 Super 120B (Free)", 131072),
-  free("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "Nemotron 3 Nano Omni (Free)", 256000),
-  free("nvidia/nemotron-3.5-lightning", "Nemotron 3.5 Lightning (Free)", 1000000),
-  free("nvidia/nemotron-3-ultra-550b", "Nemotron 3 Ultra 550B (Free)", 1000000),
-  free("nvidia/nemotron-3.5-bolt", "Nemotron 3.5 Bolt (Free)", 131072),
-  free("nvidia/muse-glimmer-30b", "Muse Glimmer 30B (Free)", 131072),
-  free("nvidia/minimax-m3.1-flash", "MiniMax M3.1 Flash (Free)", 1048576),
-  free("poolside/laguna-xs-2.1", "Poolside Laguna XS 2.1 (Free)", 131072),
+  free("nvidia/nemotron-3-super-120b", "Nemotron 3.5 Super 120B", 131072),
+  free("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "Nemotron 3 Nano Omni", 256000),
+  free("nvidia/nemotron-3.5-lightning", "Nemotron 3.5 Lightning", 1000000),
+  free("nvidia/nemotron-3-ultra-550b", "Nemotron 3 Ultra 550B", 1000000),
+  free("nvidia/nemotron-3.5-bolt", "Nemotron 3.5 Bolt", 131072),
+  free("nvidia/muse-glimmer-30b", "Muse Glimmer 30B", 131072),
+  free("nvidia/minimax-m3.1-flash", "MiniMax M3.1 Flash", 1048576),
+  free("poolside/laguna-xs-2.1", "Poolside Laguna XS 2.1", 131072),
 ];
 
 export function findModel(id: string, network: Env): ModelSpec | undefined {
