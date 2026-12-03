@@ -56,4 +56,9 @@ describe("loadConfig", () => {
     expect(cfg.dbPath).toBe("data/rhizo.db");
     expect(cfg.hedera).toEqual({});
   });
+
+  it("parses OWNER_ADDRESSES as a trimmed list, default empty", () => {
+    expect(loadConfig({ AGENT_PRIVATE_KEY: KEY }).ownerAddresses).toEqual([]);
+    expect(loadConfig({ AGENT_PRIVATE_KEY: KEY, OWNER_ADDRESSES: " 0.0.1 ,0xAbC,, " }).ownerAddresses).toEqual(["0.0.1", "0xAbC"]);
+  });
 });

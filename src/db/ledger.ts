@@ -14,7 +14,9 @@ export type LedgerKind =
   | "trading_fee"
   | "swap"
   | "bridge"
-  | "transfer";
+  | "transfer"
+  | "capital_in"
+  | "capital_out";
 
 export type LedgerEntryInput = {
   ts?: string;
@@ -58,6 +60,8 @@ export type Summary = {
   revenueUsd: number;
   costsUsd: number;
   tradingPnlUsd: number;
+  capitalInUsd: number;
+  capitalOutUsd: number;
   netUsd: number;
   uniquePayers: number;
   paidRequests: number;
@@ -151,7 +155,7 @@ export function listEntries(db: Db, env: Env, limit: number, offset: number): Le
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 // Cost kinds are recorded negative; abs() keeps the sum correct if a caller records them positive.
-// Transfers are excluded everywhere.
+// Transfers and capital rows are excluded from revenue, costs, P&L and counts; capital has its own fields.
 export function summary(db: Db, env: Env): Summary {
   const sum = (where: string) =>
     (db.prepare(`SELECT COALESCE(SUM(usd_value), 0) AS v FROM ledger_entries WHERE env = ? AND ${where}`).get(env) as { v: number }).v;
@@ -168,6 +172,8 @@ export function summary(db: Db, env: Env): Summary {
     revenueUsd,
     costsUsd,
     tradingPnlUsd,
+    capitalInUsd: round6(sumAbs("kind = 'capital_in'")),
+    capitalOutUsd: round6(sumAbs("kind = 'capital_out'")),
     netUsd: round6(revenueUsd - costsUsd + tradingPnlUsd),
     uniquePayers: count(
       `SELECT COUNT(DISTINCT counterparty) AS n FROM ledger_entries WHERE env = ? AND kind = 'revenue' AND counterparty IS NOT NULL`,

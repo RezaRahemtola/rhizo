@@ -30,7 +30,7 @@ function Overview() {
   return (
     <Card className="gap-0 py-0">
       <ErrorNote error={s.error} />
-      <dl className="grid grid-cols-2 divide-border md:grid-cols-[1.4fr_1fr_1fr_1fr_1fr] md:divide-x">
+      <dl className="grid grid-cols-2 divide-border md:grid-cols-[1.4fr_1fr_1fr_1fr_1fr_1fr] md:divide-x">
         <Stat
           size="lg"
           className="col-span-2 border-b p-5 md:col-span-1 md:border-b-0"
@@ -43,7 +43,8 @@ function Overview() {
         <Stat className="border-b p-5 md:border-b-0" label="Revenue" loading={s.isPending} value={d && usd(d.revenueUsd)} hint={d && `${int(d.paidRequests)} paid requests`} />
         <Stat className="border-b border-l p-5 md:border-b-0 md:border-l-0" label="Costs" loading={s.isPending} value={d && usd(d.costsUsd)} hint="upstream, fees, gas" />
         <Stat className="p-5" label="Trading" loading={s.isPending} tone={toneOf(d?.tradingPnlUsd)} value={d && usd(d.tradingPnlUsd, true)} hint="prediction markets" />
-        <Stat className="border-l p-5 md:border-l-0" label="Hedera txs" loading={s.isPending} value={d && int(d.hederaTxCount)} hint="payments + HCS messages" />
+        <Stat className="border-b border-l p-5 md:border-b-0 md:border-l-0" label="Hedera txs" loading={s.isPending} value={d && int(d.hederaTxCount)} hint="payments + HCS messages" />
+        <Stat className="col-span-2 border-t p-5 md:col-span-1 md:border-t-0" label="Capital provided" loading={s.isPending} value={d && usd(d.capitalInUsd - d.capitalOutUsd)} hint="owner funding, not revenue" />
       </dl>
     </Card>
   );

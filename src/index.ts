@@ -1,5 +1,6 @@
 import { loadConfig } from "./config.js";
 import { openDb } from "./db/index.js";
+import { settlementEntry } from "./db/capital.js";
 import { formatUsdc, insertEntry } from "./db/ledger.js";
 import { insertRequest, updateRequest } from "./db/requests.js";
 import { hashscanTx } from "./explorer.js";
@@ -23,19 +24,20 @@ const app = createApp({
   },
   // Must stay synchronous: app.ts guards it with a try/catch that an async handler would escape.
   onSettled: (e) => {
-    const amount = formatUsdc(e.amountAtomic);
-    insertEntry(db, {
-      env: e.network,
-      kind: "revenue",
-      chain: "hedera",
-      asset: "USDC",
-      amount,
-      usdValue: Number(amount),
-      counterparty: e.payer,
-      txId: e.txId,
-      explorerUrl: hashscanTx(e.network, e.txId),
-      requestId: e.requestId,
-    });
+    insertEntry(
+      db,
+      settlementEntry(
+        {
+          env: e.network,
+          amount: formatUsdc(e.amountAtomic),
+          payer: e.payer,
+          txId: e.txId,
+          explorerUrl: hashscanTx(e.network, e.txId),
+          requestId: e.requestId,
+        },
+        cfg.ownerAddresses,
+      ),
+    );
     updateRequest(db, e.requestId, { payer: e.payer, settleTx: e.txId });
     console.log(
       `[settled] ${e.network} request=${e.requestId} payer=${e.payer} tx=${e.txId} amount=${e.amountAtomic}`,

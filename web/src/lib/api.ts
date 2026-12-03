@@ -28,6 +28,8 @@ export type Summary = {
   revenueUsd: number;
   costsUsd: number;
   tradingPnlUsd: number;
+  capitalInUsd: number;
+  capitalOutUsd: number;
   netUsd: number;
   uniquePayers: number;
   paidRequests: number;
@@ -46,7 +48,9 @@ export type LedgerKind =
   | "trading_fee"
   | "swap"
   | "bridge"
-  | "transfer";
+  | "transfer"
+  | "capital_in"
+  | "capital_out";
 
 type HcsLinks = { hcsTopic: string | null; hcsSeq: number | null; hcsExplorerUrl: string | null; hcsMirrorUrl: string | null };
 

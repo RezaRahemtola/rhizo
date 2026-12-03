@@ -36,6 +36,8 @@ describe("dashboard api", () => {
       revenueUsd: 0.002,
       costsUsd: 0,
       tradingPnlUsd: 0,
+      capitalInUsd: 0,
+      capitalOutUsd: 0,
       netUsd: 0.002,
       uniquePayers: 1,
       paidRequests: 1,

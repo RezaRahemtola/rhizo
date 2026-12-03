@@ -34,6 +34,22 @@ describe("summary", () => {
     expect(s.tradingPnlUsd).toBe(0);
   });
 
+  it("keeps capital out of revenue, costs, pnl, net and counts", () => {
+    insertEntry(db, { ...base, counterparty: "0.0.1", txId: "0.0.9@1.1" });
+    insertEntry(db, { ...base, kind: "capital_in", amount: "25.000000", usdValue: 25, counterparty: "0.0.7" });
+    insertEntry(db, { ...base, kind: "capital_in", chain: "base", amount: "10", usdValue: 10 });
+    insertEntry(db, { ...base, kind: "capital_out", amount: "-5", usdValue: -5 });
+    const s = summary(db, "testnet");
+    expect(s.capitalInUsd).toBe(35);
+    expect(s.capitalOutUsd).toBe(5);
+    expect(s.revenueUsd).toBe(0.002);
+    expect(s.costsUsd).toBe(0);
+    expect(s.tradingPnlUsd).toBe(0);
+    expect(s.netUsd).toBe(0.002);
+    expect(s.uniquePayers).toBe(1);
+    expect(s.paidRequests).toBe(1);
+  });
+
   it("sums trading pnl and costs, net combines them", () => {
     insertEntry(db, { ...base, kind: "trade_open", chain: "hyperliquid", amount: "-2", usdValue: -2 });
     insertEntry(db, { ...base, kind: "trade_settlement", chain: "hyperliquid", amount: "3", usdValue: 3 });
