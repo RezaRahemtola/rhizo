@@ -1,0 +1,90 @@
+import type OpenAI from "openai";
+import type { Env } from "../config.js";
+import type { Db } from "../db/index.js";
+import { formatUsdc, insertEntry } from "../db/ledger.js";
+import { basescanTx } from "../explorer.js";
+import type { Usage } from "../gateway/pricing.js";
+import type { Payment } from "../base/x402client.js";
+import { ACTION_ARGS, type Action, type ToolDef } from "./actions.js";
+
+/** USD per token as the upstream bills them. */
+export type TokenPrices = { inPrice: number; outPrice: number; cachedPrice?: number };
+
+export type DecideDeps = {
+  client: OpenAI;
+  model: string;
+  db: Db;
+  env: Env;
+  /** Fallback for `costUsd` when no settled payment is available. */
+  prices?: TokenPrices;
+  /** Returns the payment settled for the call just made (see `PaidFetch.takePayment`). */
+  takePayment?: () => Payment | undefined;
+};
+
+export type DecideResult = { actions: Action[]; reasoning: string; usage: Usage; costUsd: number };
+
+const hold = (reason: string): Action => ({ type: "hold", reason });
+
+function toAction(name: string, rawArgs: string): Action {
+  if (!(name in ACTION_ARGS)) return hold(`invalid tool: ${name}`);
+  const schema = ACTION_ARGS[name as Action["type"]];
+  try {
+    return { type: name, ...schema.parse(JSON.parse(rawArgs || "{}")) } as Action;
+  } catch (e) {
+    return hold(`invalid arguments for ${name}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function usageCostUsd(usage: Usage, p: TokenPrices): number {
+  const cached = Math.min(usage.prompt_tokens_details?.cached_tokens ?? 0, usage.prompt_tokens);
+  return (
+    (usage.prompt_tokens - cached) * p.inPrice +
+    cached * (p.cachedPrice ?? p.inPrice) +
+    usage.completion_tokens * p.outPrice
+  );
+}
+
+export async function decide(
+  input: { system: string; state: string; tools: ToolDef[] },
+  deps: DecideDeps,
+): Promise<DecideResult> {
+  const res = await deps.client.chat.completions.create({
+    model: deps.model,
+    messages: [
+      { role: "system", content: input.system },
+      { role: "user", content: input.state },
+    ],
+    tools: input.tools.map((t) => ({ type: "function" as const, function: t })),
+    tool_choice: "auto",
+  });
+  const message = res.choices[0]?.message;
+  const text = message?.content ?? "";
+  const calls = (message?.tool_calls ?? []).flatMap((c) => (c.type === "function" ? [c.function] : []));
+  const actions = calls.length > 0 ? calls.map((c) => toAction(c.name, c.arguments)) : [hold(text || "no action returned")];
+  const usage: Usage = {
+    prompt_tokens: res.usage?.prompt_tokens ?? 0,
+    completion_tokens: res.usage?.completion_tokens ?? 0,
+    prompt_tokens_details: { cached_tokens: res.usage?.prompt_tokens_details?.cached_tokens ?? 0 },
+  };
+
+  const payment = deps.takePayment?.();
+  const costUsd = payment
+    ? Number(payment.amountAtomic) / 1e6
+    : deps.prices
+      ? usageCostUsd(usage, deps.prices)
+      : 0;
+  const atomic = payment?.amountAtomic ?? BigInt(Math.round(costUsd * 1e6));
+  insertEntry(deps.db, {
+    env: deps.env,
+    kind: "agent_inference_cost",
+    chain: "base",
+    asset: "USDC",
+    amount: formatUsdc(-atomic),
+    usdValue: -costUsd,
+    txId: payment?.transaction,
+    explorerUrl: payment?.transaction ? basescanTx(payment.transaction) : undefined,
+    linkStatus: "pending",
+    note: deps.model,
+  });
+  return { actions, reasoning: text, usage, costUsd };
+}

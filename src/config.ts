@@ -12,6 +12,8 @@ export type Config = {
   enabledNetworks: Env[];
   libertaiApiBase: string;
   blockrunApiBase: string;
+  baseRpcUrl: string;
+  agentModel: string;
   saucerswapApiKey?: string;
   hcs: {
     testnet?: { ledgerTopic: string; decisionsTopic: string };
@@ -40,6 +42,8 @@ const schema = z.object({
   ENABLED_NETWORKS: z.preprocess((v) => (v === "" ? undefined : v), networkList.default(["testnet"])),
   LIBERTAI_API_BASE: withDefault("https://api.libertai.io"),
   BLOCKRUN_API_BASE: withDefault("https://blockrun.ai/api"),
+  BASE_RPC_URL: withDefault("https://mainnet.base.org"),
+  AGENT_MODEL: withDefault("deepseek/deepseek-chat"),
   CORS_ORIGINS: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
   SAUCERSWAP_API_KEY: optional,
   HEDERA_TESTNET_ACCOUNT: optional,
@@ -80,6 +84,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     enabledNetworks: e.ENABLED_NETWORKS,
     libertaiApiBase: e.LIBERTAI_API_BASE,
     blockrunApiBase: e.BLOCKRUN_API_BASE,
+    baseRpcUrl: e.BASE_RPC_URL,
+    agentModel: e.AGENT_MODEL,
     saucerswapApiKey: e.SAUCERSWAP_API_KEY,
     hcs,
   };
