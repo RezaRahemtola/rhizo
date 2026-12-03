@@ -50,6 +50,21 @@ describe("gateway app", () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
+  it("returns 502 when upstream served a different model", async () => {
+    const upstream = vi.fn(async () => ({ status: 200, json: { model: "nvidia/other", choices: [] } }));
+    const { app } = build(upstream);
+    const res = await request(app).post("/v1/chat/completions").set("x-test-paid", "1").send(validBody);
+    expect(res.status).toBe(502);
+    expect(res.body.error.message).toBe("upstream served a different model");
+  });
+
+  it("passes through when upstream model matches", async () => {
+    const upstream = vi.fn(async () => ({ status: 200, json: { model: validBody.model, choices: [] } }));
+    const { app } = build(upstream);
+    const res = await request(app).post("/v1/chat/completions").set("x-test-paid", "1").send(validBody);
+    expect(res.status).toBe(200);
+  });
+
   it("returns upstream JSON for a paid request", async () => {
     const { app, upstream } = build();
     const res = await request(app).post("/v1/chat/completions").set("x-test-paid", "1").send(validBody);
@@ -82,7 +97,7 @@ describe("gateway app", () => {
     const ids = res.body.data.map((m: { id: string }) => m.id);
     expect(ids).toContain("nvidia/nemotron-3-super-120b");
     expect(ids).toContain("poolside/laguna-xs-2.1");
-    expect(res.body.data.filter((m: { pricing?: unknown }) => m.pricing).length).toBeGreaterThanOrEqual(8);
+    expect(res.body.data.every((m: { pricing?: unknown }) => m.pricing)).toBe(true);
   });
 
   it("serves /health", async () => {

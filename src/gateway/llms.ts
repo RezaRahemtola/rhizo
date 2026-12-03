@@ -6,12 +6,21 @@ function usd(atomic: bigint): string {
   return (Number(atomic) / 1e6).toString();
 }
 
+function capabilities(m: ModelSpec): string[] {
+  const caps = ["text input"];
+  if (m.inputModalities.includes("image")) caps.push("image input");
+  if (m.supportedParameters.includes("tools")) caps.push("tools");
+  if (m.supportedParameters.includes("reasoning")) caps.push("reasoning");
+  if (m.slow) caps.push("slow (responses can take over a minute)");
+  return caps;
+}
+
 function priceLine(m: ModelSpec): string {
   const price =
     m.billing === "flat"
       ? `$${usd(m.flatPriceAtomic ?? 0n)} per request`
       : `metered, $${m.inPrice ?? 0}/token in, $${m.outPrice ?? 0}/token out plus markup`;
-  return `- ${m.id}: ${price}, ${m.contextLength} token context (${m.upstream === "blockrun" ? "BlockRun" : "LibertAI"})`;
+  return `- ${m.id}: ${price}, ${m.contextLength} token context (${m.upstream === "blockrun" ? "BlockRun" : "LibertAI"})\n  ${m.description}\n  Capabilities: ${capabilities(m).join(", ")}`;
 }
 
 export function buildLlmsTxt(cfg: Config): string {

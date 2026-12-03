@@ -33,6 +33,14 @@ const bodySchema = z
   })
   .passthrough();
 
+function hasImageParts(messages: ChatBody["messages"]): boolean {
+  return messages.some(
+    (m) =>
+      Array.isArray(m.content) &&
+      m.content.some((p) => typeof p === "object" && p !== null && (p as { type?: unknown }).type === "image_url"),
+  );
+}
+
 export function normalizeBody(raw: unknown, network: Env): { body: ChatBody; model: ModelSpec } {
   const parsed = bodySchema.safeParse(raw);
   if (!parsed.success) {
@@ -44,6 +52,9 @@ export function normalizeBody(raw: unknown, network: Env): { body: ChatBody; mod
   if (data.stream) throw new HttpError(400, "streaming not supported yet");
   const model = findModel(data.model, network);
   if (!model) throw new HttpError(400, `unknown model: ${data.model}`);
+  if (!model.inputModalities.includes("image") && hasImageParts(data.messages)) {
+    throw new HttpError(400, `model ${model.id} does not accept image input`);
+  }
   const requested = data.max_tokens ?? DEFAULT_MAX_TOKENS;
   const max_tokens = Math.max(MIN_MAX_TOKENS, Math.min(requested, model.maxOutput, CAP_MAX_TOKENS));
   return { body: { ...data, max_tokens }, model };

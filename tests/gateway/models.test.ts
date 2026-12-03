@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { MODELS, findModel } from "../../src/gateway/models.js";
 
 describe("models", () => {
-  it("has the 8 free blockrun models, flat priced", () => {
-    expect(MODELS).toHaveLength(8);
+  it("has the 4 free blockrun models, flat priced", () => {
+    expect(MODELS).toHaveLength(4);
     for (const m of MODELS) {
       expect(m.upstream).toBe("blockrun");
       expect(m.billing).toBe("flat");

@@ -14,13 +14,22 @@ export type ModelSpec = {
   contextLength: number;
   maxOutput: number;
   networks: Env[];
+  inputModalities: Array<"text" | "image">;
+  supportedParameters: string[];
+  description: string;
+  /** Typical latency is far above the other models. */
+  slow?: boolean;
 };
 
 export const MARKUP_NUM = 115n;
 export const MARKUP_DEN = 100n;
 const FLAT_PRICE_ATOMIC = 2000n;
 
-function free(id: string, name: string, contextLength: number, maxOutput = 16384): ModelSpec {
+const BASE_PARAMS = ["max_tokens", "temperature", "top_p", "stop", "tools", "tool_choice"];
+
+type Caps = Pick<ModelSpec, "inputModalities" | "supportedParameters" | "description" | "slow">;
+
+function free(id: string, name: string, contextLength: number, caps: Caps, maxOutput = 16384): ModelSpec {
   return {
     id,
     name,
@@ -31,18 +40,32 @@ function free(id: string, name: string, contextLength: number, maxOutput = 16384
     contextLength,
     maxOutput,
     networks: ["testnet", "mainnet"],
+    ...caps,
   };
 }
 
 export const MODELS: ModelSpec[] = [
-  free("nvidia/nemotron-3-super-120b", "Nemotron 3.5 Super 120B", 131072),
-  free("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "Nemotron 3 Nano Omni", 256000),
-  free("nvidia/nemotron-3.5-lightning", "Nemotron 3.5 Lightning", 1000000),
-  free("nvidia/nemotron-3-ultra-550b", "Nemotron 3 Ultra 550B", 1000000),
-  free("nvidia/nemotron-3.5-bolt", "Nemotron 3.5 Bolt", 131072),
-  free("nvidia/muse-glimmer-30b", "Muse Glimmer 30B", 131072),
-  free("nvidia/minimax-m3.1-flash", "MiniMax M3.1 Flash", 1048576),
-  free("poolside/laguna-xs-2.1", "Poolside Laguna XS 2.1", 131072),
+  free("nvidia/nemotron-3-super-120b", "Nemotron 3.5 Super 120B", 131072, {
+    inputModalities: ["text", "image"],
+    supportedParameters: [...BASE_PARAMS, "reasoning"],
+    description: "120B reasoning model with text and image input and tool calling.",
+  }),
+  free("nvidia/nemotron-3.5-bolt", "Nemotron 3.5 Bolt", 131072, {
+    inputModalities: ["text", "image"],
+    supportedParameters: BASE_PARAMS,
+    description: "Fast general model for chat, vision and coding with tool calling.",
+  }),
+  free("nvidia/minimax-m3.1-flash", "MiniMax M3.1 Flash", 1048576, {
+    inputModalities: ["text"],
+    supportedParameters: [...BASE_PARAMS, "reasoning"],
+    description: "Text-only reasoning model with a 1M token context window and tool calling.",
+    slow: true,
+  }),
+  free("poolside/laguna-xs-2.1", "Poolside Laguna XS 2.1", 131072, {
+    inputModalities: ["text"],
+    supportedParameters: BASE_PARAMS,
+    description: "Text-only coding model with tool calling.",
+  }),
 ];
 
 export function findModel(id: string, network: Env): ModelSpec | undefined {
@@ -70,7 +93,15 @@ export function toOpenRouterModel(m: ModelSpec): Record<string, unknown> {
     name: m.name,
     context_length: m.contextLength,
     top_provider: { context_length: m.contextLength, max_completion_tokens: m.maxOutput },
-    architecture: { modality: "text->text", input_modalities: ["text"], output_modalities: ["text"] },
+    description: m.description,
+    architecture: {
+      modality: m.inputModalities.includes("image") ? "text+image->text" : "text->text",
+      input_modalities: m.inputModalities,
+      output_modalities: ["text"],
+    },
+    supported_parameters: m.supportedParameters,
     pricing,
+    // Extension field, not part of the OpenRouter schema.
+    ...(m.slow ? { rhizo: { slow: true } } : {}),
   };
 }

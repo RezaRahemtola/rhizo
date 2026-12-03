@@ -118,6 +118,12 @@ export function createApp(deps: AppDeps): Express {
         openAiError(res, 502, "upstream returned an unparseable response", "upstream_error");
         return;
       }
+      const served = out.json?.model;
+      if (typeof served === "string" && served !== model.upstreamId) {
+        finish({ status: "upstream_error" });
+        openAiError(res, 502, "upstream served a different model", "upstream_error");
+        return;
+      }
       const usage = out.json?.usage;
       finish({
         status: "ok",

@@ -26,5 +26,6 @@ describe("GET /llms.txt", () => {
     expect(res.text).toContain("BlockRun");
     expect(res.text).toContain("0.0.429274");
     for (const m of MODELS) expect(res.text).toContain(m.id);
+    expect(res.text).toContain("Capabilities: text input, image input, tools, reasoning");
   });
 });

@@ -22,6 +22,9 @@ const metered: ModelSpec = {
   contextLength: 32768,
   maxOutput: 8192,
   networks: ["testnet"],
+  inputModalities: ["text"],
+  supportedParameters: ["max_tokens"],
+  description: "Test model.",
 };
 
 function status(fn: () => unknown): number | undefined {
@@ -51,6 +54,15 @@ describe("normalizeBody", () => {
     expect(status(() => normalizeBody("x", "testnet"))).toBe(400);
     expect(() => normalizeBody({ model: id, messages: msgs, stream: true }, "testnet")).toThrow("streaming not supported yet");
     expect(status(() => normalizeBody({ model: id, messages: msgs, stream: true }, "testnet"))).toBe(400);
+  });
+  it("rejects image parts for a text-only model before payment", () => {
+    const content = [{ type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }];
+    expect(status(() => normalizeBody({ model: "poolside/laguna-xs-2.1", messages: [{ role: "user", content }] }, "testnet"))).toBe(400);
+    expect(status(() => normalizeBody({ model: id, messages: [{ role: "user", content }] }, "testnet"))).toBeUndefined();
+  });
+  it("allows text-only content arrays for a text-only model", () => {
+    const content = [{ type: "text", text: "hi" }];
+    expect(status(() => normalizeBody({ model: "poolside/laguna-xs-2.1", messages: [{ role: "user", content }] }, "testnet"))).toBeUndefined();
   });
   it("rejects model not enabled on network", () => {
     MODELS.push({ ...metered, id: "test/only-testnet" });
@@ -106,6 +118,19 @@ describe("toOpenRouterModel", () => {
     expect(o.object).toBe("model");
     expect(o.context_length).toBe(MODELS[0]!.contextLength);
     expect(o.pricing.request).toBe("0.002");
+    expect(typeof o.description).toBe("string");
+    expect(o.architecture).toEqual({
+      modality: "text+image->text",
+      input_modalities: ["text", "image"],
+      output_modalities: ["text"],
+    });
+    expect(o.supported_parameters).toContain("reasoning");
+    expect(o.rhizo).toBeUndefined();
+  });
+  it("text-only and slow", () => {
+    const o = toOpenRouterModel(MODELS.find((m) => m.slow)!) as any;
+    expect(o.architecture.modality).toBe("text->text");
+    expect(o.rhizo).toEqual({ slow: true });
   });
   it("metered", () => {
     const o = toOpenRouterModel(metered) as any;

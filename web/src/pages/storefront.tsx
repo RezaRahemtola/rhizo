@@ -31,6 +31,15 @@ function price(m: Model): { main: string; unit: string } {
   return { main: `${perM(m.pricing.prompt)} / ${perM(m.pricing.completion)}`, unit: "per 1M tokens in / out" };
 }
 
+function capabilityBadges(m: Model): Array<{ label: string; muted?: boolean }> {
+  const out: Array<{ label: string; muted?: boolean }> = [];
+  if (m.architecture?.input_modalities?.includes("image")) out.push({ label: "Vision" });
+  if (m.supported_parameters?.includes("tools")) out.push({ label: "Tools" });
+  if (m.supported_parameters?.includes("reasoning")) out.push({ label: "Reasoning" });
+  if (m.rhizo?.slow) out.push({ label: "Slow", muted: true });
+  return out;
+}
+
 const STEPS = [
   {
     icon: SendIcon,
@@ -187,7 +196,15 @@ function Models() {
                     <TableRow key={m.id}>
                       <TableCell className="pl-5 whitespace-normal">
                         <div className="font-medium">{m.name}</div>
-                        <div className="font-mono text-xs break-all text-muted-foreground md:hidden">{m.id}</div>
+                        {m.description && <p className="mt-0.5 text-xs text-pretty text-muted-foreground">{m.description}</p>}
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {capabilityBadges(m).map((b) => (
+                            <Badge key={b.label} variant={b.muted ? "secondary" : "outline"} className={b.muted ? "text-muted-foreground" : undefined}>
+                              {b.label}
+                            </Badge>
+                          ))}
+                        </div>
+                        <div className="mt-1.5 font-mono text-xs break-all text-muted-foreground md:hidden">{m.id}</div>
                       </TableCell>
                       <TableCell className="hidden md:table-cell">
                         <span className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground">
