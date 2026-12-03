@@ -14,7 +14,13 @@ ENV VITE_API_URL=$VITE_API_URL VITE_MIRROR_NODE_URL=$VITE_MIRROR_NODE_URL
 RUN pnpm --filter web build
 
 FROM nginx:1-alpine AS runtime
-COPY web/nginx.conf /etc/nginx/conf.d/default.conf
+ARG VITE_API_URL=https://api.rhizo.reza.dev
+ARG VITE_MIRROR_NODE_URL=
+# The image's entrypoint renders /etc/nginx/templates/*.template into conf.d with these values only,
+# leaving nginx's own $variables untouched.
+ENV CSP_API_ORIGIN=$VITE_API_URL CSP_MIRROR_ORIGIN=$VITE_MIRROR_NODE_URL
+RUN rm /etc/nginx/conf.d/default.conf
+COPY web/nginx/ /etc/nginx/templates/
 COPY --from=build /app/web/dist /usr/share/nginx/html
 EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://127.0.0.1/ >/dev/null || exit 1
