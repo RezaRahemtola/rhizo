@@ -3,7 +3,7 @@ import type { RequestHandler } from "express";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import type { UpstreamFn } from "../../src/gateway/upstream.js";
-import { encodePaymentResponseHeader } from "@x402/core/http";
+import { encodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { createApp } from "../../src/gateway/app.js";
 
 const cfg = loadConfig({
@@ -253,5 +253,33 @@ describe("request recorder", () => {
     const app = createApp({ cfg, upstream: async () => ({ status: 200, json: {} }), payment: paid, onSettled: () => {}, requests });
     await request(app).post("/v1/chat/completions").send(validBody).expect(200);
     err.mockRestore();
+  });
+});
+
+describe("request env follows the paid network", () => {
+  const both = loadConfig({
+    AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
+    ENABLED_NETWORKS: "testnet,mainnet",
+    HEDERA_TESTNET_ACCOUNT: "0.0.1234",
+    HEDERA_MAINNET_ACCOUNT: "0.0.5678",
+  });
+  const paid = (network: string) =>
+    encodePaymentSignatureHeader({ x402Version: 2, accepted: { network }, payload: {} } as never);
+
+  it.each([
+    ["hedera:mainnet", "mainnet"],
+    ["hedera:testnet", "testnet"],
+  ])("records env for %s", async (network, env) => {
+    const start = vi.fn();
+    const upstream: UpstreamFn = vi.fn(async () => ({ status: 200, json: { choices: [] } }));
+    const app = createApp({
+      cfg: both,
+      upstream,
+      payment: (_req, _res, next) => next(),
+      onSettled: () => {},
+      requests: { start, finish: () => {} },
+    });
+    await request(app).post("/v1/chat/completions").set("payment-signature", paid(network)).send(validBody);
+    expect(start.mock.calls[0]![0].env).toBe(env);
   });
 });

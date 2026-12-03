@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { decodePaymentResponseHeader } from "@x402/core/http";
+import { decodePaymentResponseHeader, decodePaymentSignatureHeader } from "@x402/core/http";
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
 import { corsFor, dashboardRoutes } from "../dashboard/routes.js";
@@ -9,7 +9,7 @@ import { buildLlmsTxt } from "./llms.js";
 import { MODELS, toOpenRouterModel } from "./models.js";
 import { normalizeBody, quoteAtomic } from "./pricing.js";
 import { UPSTREAM_TIMEOUT_MS, type UpstreamFn } from "./upstream.js";
-import { networksWithAccount, type GatewayLocals, type SettledPayment } from "./x402.js";
+import { modelNetworks, networksWithAccount, type GatewayLocals, type SettledPayment } from "./x402.js";
 
 // Persistence hooks for request rows; omitted in tests that do not need them.
 export type RequestRecorder = {
@@ -34,6 +34,19 @@ function openAiError(res: express.Response, status: number, message: string, typ
   res.status(status).json({ error: { message, type } });
 }
 
+// The payment middleware has already matched this header against an offered network.
+function paidNetwork(header: string | undefined): Env | undefined {
+  if (!header) return undefined;
+  try {
+    const network = decodePaymentSignatureHeader(header).accepted?.network;
+    if (network === "hedera:mainnet") return "mainnet";
+    if (network === "hedera:testnet") return "testnet";
+  } catch {
+    // fall through to the caller's default
+  }
+  return undefined;
+}
+
 function isTimeout(err: unknown): boolean {
   return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
 }
@@ -49,8 +62,10 @@ export function createApp(deps: AppDeps): Express {
     }
   };
   const app = express();
-  // Validation network: the first enabled network; every enabled network lists the same models.
-  const validationNetwork: Env = networksWithAccount(cfg)[0] ?? cfg.enabledNetworks[0] ?? "testnet";
+  // The client picks the network after validation, so a model is accepted when any enabled network
+  // supports it. The 402 offers only the networks that support the model, so a payment on another
+  // network never matches an offer.
+  const validationNetworks: Env[] = networksWithAccount(cfg).length > 0 ? networksWithAccount(cfg) : cfg.enabledNetworks;
 
   const cors = corsFor(cfg.corsOrigins);
   app.use(["/api", "/v1/models", "/llms.txt"], cors);
@@ -70,11 +85,10 @@ export function createApp(deps: AppDeps): Express {
   });
 
   const validate: RequestHandler = (req, res, next) => {
-    const { body, model } = normalizeBody(req.body, validationNetwork);
+    const { body, model } = normalizeBody(req.body, validationNetworks);
     const locals = res.locals as GatewayLocals & { amountAtomic: bigint };
     locals.body = body;
     locals.model = model;
-    locals.network = validationNetwork;
     locals.requestId = randomUUID();
     locals.amountAtomic = quoteAtomic(body, model);
     res.on("finish", () => {
@@ -98,8 +112,9 @@ export function createApp(deps: AppDeps): Express {
     next();
   };
 
-  app.post("/v1/chat/completions", validate, deps.payment, async (_req, res) => {
-    const { body, model, network, requestId, amountAtomic } = res.locals as GatewayLocals & { amountAtomic: bigint };
+  app.post("/v1/chat/completions", validate, deps.payment, async (req, res) => {
+    const { body, model, requestId, amountAtomic } = res.locals as GatewayLocals & { amountAtomic: bigint };
+    const network = paidNetwork(req.header("payment-signature")) ?? modelNetworks(cfg, model)[0] ?? "testnet";
     record(() =>
       deps.requests?.start({ id: requestId, env: network, model: model.id, provider: model.upstream, priceAtomic: amountAtomic }),
     );

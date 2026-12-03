@@ -41,7 +41,7 @@ function hasImageParts(messages: ChatBody["messages"]): boolean {
   );
 }
 
-export function normalizeBody(raw: unknown, network: Env): { body: ChatBody; model: ModelSpec } {
+export function normalizeBody(raw: unknown, networks: Env | readonly Env[]): { body: ChatBody; model: ModelSpec } {
   const parsed = bodySchema.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -50,7 +50,7 @@ export function normalizeBody(raw: unknown, network: Env): { body: ChatBody; mod
   }
   const data = parsed.data as ChatBody;
   if (data.stream) throw new HttpError(400, "streaming not supported yet");
-  const model = findModel(data.model, network);
+  const model = findModel(data.model, networks);
   if (!model) throw new HttpError(400, `unknown model: ${data.model}`);
   if (!model.inputModalities.includes("image") && hasImageParts(data.messages)) {
     throw new HttpError(400, `model ${model.id} does not accept image input`);

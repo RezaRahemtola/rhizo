@@ -68,8 +68,10 @@ export const MODELS: ModelSpec[] = [
   }),
 ];
 
-export function findModel(id: string, network: Env): ModelSpec | undefined {
-  return MODELS.find((m) => m.id === id && m.networks.includes(network));
+// A model matches when any of the given networks supports it.
+export function findModel(id: string, networks: Env | readonly Env[]): ModelSpec | undefined {
+  const list = typeof networks === "string" ? [networks] : networks;
+  return MODELS.find((m) => m.id === id && m.networks.some((n) => list.includes(n)));
 }
 
 function perToken(usd: number): string {
