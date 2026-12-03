@@ -9,7 +9,7 @@ const url = process.env.RHIZO_URL ?? "http://localhost:3000";
 const network = process.env.NETWORK === "mainnet" ? "hedera:mainnet" : "hedera:testnet";
 
 const signer = createClientHederaSigner(id, PrivateKey.fromStringECDSA(key), { network });
-const client = new x402Client().register("hedera:*", new ExactHederaScheme(signer));
+const client = new x402Client().register(network, new ExactHederaScheme(signer));
 const pay = wrapFetchWithPayment(fetch, client);
 
 const res = await pay(`${url}/v1/chat/completions`, {
@@ -33,5 +33,5 @@ const settled = header ? decodePaymentResponseHeader(header) : null;
 console.log("PAYMENT-RESPONSE:", settled);
 if (settled?.transaction) {
   const [acct, ts] = settled.transaction.split("@");
-  console.log(`hashscan: https://hashscan.io/testnet/transaction/${acct}-${ts?.replace(".", "-")}`);
+  console.log(`hashscan: https://hashscan.io/${network.slice(7)}/transaction/${acct}-${ts?.replace(".", "-")}`);
 }

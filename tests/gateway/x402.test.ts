@@ -1,4 +1,4 @@
-import { decodePaymentRequiredHeader } from "@x402/core/http";
+import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -26,15 +26,13 @@ function stubFacilitator(network: string): FacilitatorClient {
   } as unknown as FacilitatorClient;
 }
 
-function build() {
-  const payment = buildPaymentMiddleware(cfg, {
-    testnet: stubFacilitator("hedera:testnet"),
-    mainnet: stubFacilitator("hedera:mainnet"),
-  });
-  return createApp({ cfg, upstream: vi.fn(), payment, onSettled: () => {} });
+async function build(facilitators = { testnet: stubFacilitator("hedera:testnet"), mainnet: stubFacilitator("hedera:mainnet") }) {
+  const payment = await buildPaymentMiddleware(cfg, facilitators);
+  const upstream = vi.fn(async () => ({ status: 200, json: { choices: [] } }));
+  return createApp({ cfg, upstream, payment, onSettled: () => {} });
 }
 
-async function offers(app: ReturnType<typeof build>, model: string) {
+async function offers(app: Awaited<ReturnType<typeof build>>, model: string) {
   const res = await request(app)
     .post("/v1/chat/completions")
     .send({ model, messages: [{ role: "user", content: "hi" }] });
@@ -66,7 +64,7 @@ describe("multi-network payment offers", () => {
   });
 
   it("offers testnet and mainnet for a free model", async () => {
-    const accepts = await offers(build(), "nvidia/nemotron-3-super-120b");
+    const accepts = await offers(await build(), "nvidia/nemotron-3-super-120b");
     const byNet = Object.fromEntries(accepts.map((a) => [a.network, a]));
     expect(Object.keys(byNet).sort()).toEqual(["hedera:mainnet", "hedera:testnet"]);
     expect(byNet["hedera:testnet"]).toMatchObject({ asset: USDC_ID.testnet, payTo: "0.0.1234", amount: "2000" });
@@ -75,16 +73,83 @@ describe("multi-network payment offers", () => {
 
   it("offers mainnet only for a mainnet-only model", async () => {
     MODELS.push(meteredMainnetOnly);
-    const accepts = await offers(build(), meteredMainnetOnly.id);
+    const accepts = await offers(await build(), meteredMainnetOnly.id);
     expect(accepts.map((a) => a.network)).toEqual(["hedera:mainnet"]);
     expect(accepts[0]!.asset).toBe("0.0.456858");
   });
 
   it("accepts a model that only one enabled network supports at validation", async () => {
     MODELS.push(meteredMainnetOnly);
-    const res = await request(build())
+    const res = await request(await build())
       .post("/v1/chat/completions")
       .send({ model: meteredMainnetOnly.id, messages: [{ role: "user", content: "hi" }] });
     expect(res.status).toBe(402);
+  });
+
+  it("lists testnet before mainnet regardless of ENABLED_NETWORKS order", async () => {
+    const reversed = loadConfig({
+      AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
+      ENABLED_NETWORKS: "mainnet,testnet",
+      HEDERA_TESTNET_ACCOUNT: "0.0.1234",
+      HEDERA_MAINNET_ACCOUNT: "0.0.5678",
+    });
+    const payment = await buildPaymentMiddleware(reversed, {
+      testnet: stubFacilitator("hedera:testnet"),
+      mainnet: stubFacilitator("hedera:mainnet"),
+    });
+    const app = createApp({ cfg: reversed, upstream: vi.fn(), payment, onSettled: () => {} });
+    expect((await offers(app, "nvidia/nemotron-3-super-120b")).map((a) => a.network)).toEqual([
+      "hedera:testnet",
+      "hedera:mainnet",
+    ]);
+  });
+
+  it("drops a network whose facilitator is down and keeps offering the other", async () => {
+    const down = stubFacilitator("hedera:mainnet");
+    down.getSupported = vi.fn(async () => {
+      throw new Error("down");
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = await build({ testnet: stubFacilitator("hedera:testnet"), mainnet: down });
+    const accepts = await offers(app, "nvidia/nemotron-3-super-120b");
+    expect(accepts.map((a) => a.network)).toEqual(["hedera:testnet"]);
+  });
+
+  it("returns 503 without a payment ask when no available network supports the model", async () => {
+    const down = stubFacilitator("hedera:testnet");
+    down.getSupported = vi.fn(async () => {
+      throw new Error("down");
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const testnetOnly = { ...meteredMainnetOnly, id: "test/testnet-only", networks: ["testnet" as const] };
+    MODELS.push(testnetOnly);
+    try {
+      const app = await build({ testnet: down, mainnet: stubFacilitator("hedera:mainnet") });
+      const res = await request(app)
+        .post("/v1/chat/completions")
+        .send({ model: testnetOnly.id, messages: [{ role: "user", content: "hi" }] });
+      expect(res.status).toBe(503);
+      expect(res.headers["payment-required"]).toBeUndefined();
+    } finally {
+      MODELS.splice(MODELS.indexOf(testnetOnly), 1);
+    }
+  });
+
+  it.each(["testnet", "mainnet"] as const)("routes verify and settle only to the %s facilitator", async (net) => {
+    const f = { testnet: stubFacilitator("hedera:testnet"), mainnet: stubFacilitator("hedera:mainnet") };
+    const app = await build(f);
+    const body = { model: "nvidia/nemotron-3-super-120b", messages: [{ role: "user", content: "hi" }] };
+    const accepts = await offers(app, body.model);
+    const accepted = accepts.find((a) => a.network === `hedera:${net}`)!;
+    const header = encodePaymentSignatureHeader({ x402Version: 2, accepted, payload: {} } as never);
+    const res = await request(app).post("/v1/chat/completions").set("payment-signature", header).send(body);
+    expect(res.status).toBe(200);
+    const other = net === "testnet" ? "mainnet" : "testnet";
+    expect(f[net].verify).toHaveBeenCalledOnce();
+    expect(f[net].settle).toHaveBeenCalledOnce();
+    expect(f[other].verify).not.toHaveBeenCalled();
+    expect(f[other].settle).not.toHaveBeenCalled();
   });
 });

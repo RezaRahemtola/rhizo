@@ -9,7 +9,7 @@ const signer = createClientHederaSigner(
   PrivateKey.fromStringECDSA(process.env.CLIENT_PRIVATE_KEY!),
   { network: "hedera:${network}" },
 );
-const client = new x402Client().register("hedera:*", new ExactHederaScheme(signer));
+const client = new x402Client().register("hedera:${network}", new ExactHederaScheme(signer));
 const pay = wrapFetchWithPayment(fetch, client);
 
 const res = await pay("${apiUrl}/v1/chat/completions", {
@@ -37,7 +37,7 @@ const signer = createClientHederaSigner(
   PrivateKey.fromStringECDSA(process.env.CLIENT_PRIVATE_KEY!),
   { network: "hedera:${network}" },
 );
-const client = new x402Client().register("hedera:*", new ExactHederaScheme(signer));
+const client = new x402Client().register("hedera:${network}", new ExactHederaScheme(signer));
 const payingFetch = wrapFetchWithPayment(fetch, client);
 
 const openai = new OpenAI({ baseURL: "${apiUrl}/v1", apiKey: "x402", fetch: payingFetch });

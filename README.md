@@ -28,7 +28,7 @@ const signer = createClientHederaSigner(
   PrivateKey.fromStringECDSA(process.env.CLIENT_PRIVATE_KEY!),
   { network: "hedera:testnet" },
 );
-const client = new x402Client().register("hedera:*", new ExactHederaScheme(signer));
+const client = new x402Client().register("hedera:testnet", new ExactHederaScheme(signer));
 const pay = wrapFetchWithPayment(fetch, client);
 
 const res = await pay("https://api.rhizo.reza.dev/v1/chat/completions", {

@@ -16,11 +16,12 @@ if (cfg.ownerAddresses.length > 0) {
   const n = reclassifyOwnerPayments(db, cfg.ownerAddresses);
   if (n > 0) console.log(`[owner] reclassified ${n} owner payment(s) to owner_revenue`);
 }
+const payment = await buildPaymentMiddleware(cfg);
 const app = createApp({
   cfg,
   db,
   upstream: (model, body, opts) => callUpstream(cfg, model, body, opts),
-  payment: buildPaymentMiddleware(cfg),
+  payment,
   requests: {
     start: (r) =>
       insertRequest(db, { id: r.id, env: r.env, model: r.model, provider: r.provider, price: formatUsdc(r.priceAtomic) }),

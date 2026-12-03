@@ -67,7 +67,7 @@ const signer = createClientHederaSigner(
   PrivateKey.fromStringECDSA(process.env.CLIENT_PRIVATE_KEY!),
   { network: "hedera:${net}" },
 );
-const client = new x402Client().register("hedera:*", new ExactHederaScheme(signer));
+const client = new x402Client().register("hedera:${net}", new ExactHederaScheme(signer));
 const pay = wrapFetchWithPayment(fetch, client);
 
 const res = await pay("${api}/chat/completions", {

@@ -32,52 +32,71 @@ export function modelNetworks(cfg: Config, model: ModelSpec): Env[] {
   return networksWithAccount(cfg).filter((n) => model.networks.includes(n));
 }
 
+const NETWORK_ORDER: Env[] = ["testnet", "mainnet"];
+
+function subsets(items: Env[]): Env[][] {
+  const out: Env[][] = [];
+  for (let mask = 1; mask < 1 << items.length; mask++) out.push(items.filter((_, i) => mask & (1 << i)));
+  return out;
+}
+
 // One x402ResourceServer holds a facilitator client per network and routes verify/settle by the
 // network of the matched requirement. Route options cannot be filtered per request, so one
-// middleware per distinct network set is built and the model picks which one runs.
-export function buildPaymentMiddleware(
+// middleware per network subset is built up front and the model picks which one runs.
+// The server is initialized exactly once, before this resolves: initialize() clears the shared
+// supported-kind maps and must never run while requests are in flight. A network whose
+// facilitator did not report an exact kind is not offered for the life of the process.
+export async function buildPaymentMiddleware(
   cfg: Config,
   facilitators: Partial<Record<Env, FacilitatorClient>> = {},
-): RequestHandler {
-  const networks = networksWithAccount(cfg);
-  if (networks.length === 0) throw new Error("no enabled network has a Hedera account configured");
+): Promise<RequestHandler> {
+  const configured = networksWithAccount(cfg).sort((a, b) => NETWORK_ORDER.indexOf(a) - NETWORK_ORDER.indexOf(b));
+  if (configured.length === 0) throw new Error("no enabled network has a Hedera account configured");
 
   const server = new x402ResourceServer(
-    networks.map((n) => facilitators[n] ?? new HTTPFacilitatorClient({ url: FACILITATOR_URL[n] })),
+    configured.map((n) => facilitators[n] ?? new HTTPFacilitatorClient({ url: FACILITATOR_URL[n] })),
   );
-  for (const n of networks) server.register(CAIP2[n], new ExactHederaScheme());
+  for (const n of configured) server.register(CAIP2[n], new ExactHederaScheme());
+  await server.initialize();
+
+  const available = configured.filter((n) => {
+    const ok = server.getSupportedKind(2, CAIP2[n], "exact") !== undefined;
+    if (!ok) console.error(`[x402] facilitator ${FACILITATOR_URL[n]} offers no exact kind for ${CAIP2[n]}; network disabled`);
+    return ok;
+  });
 
   const bySet = new Map<string, RequestHandler>();
-  const forSet = (set: Env[]): RequestHandler => {
-    const key = set.join(",");
-    let mw = bySet.get(key);
-    if (!mw) {
-      const accepts = set.map((n) => ({
-        scheme: "exact",
-        network: CAIP2[n],
-        payTo: cfg.hedera[n]!.account,
-        price: (ctx: { adapter: { getBody?(): unknown } }) => {
-          // The body was already validated by app.ts; normalizing again is idempotent.
-          const { body, model } = normalizeBody(ctx.adapter.getBody?.(), n);
-          return { amount: quoteAtomic(body, model).toString(), asset: USDC_ID[n] };
-        },
-      }));
-      mw = paymentMiddleware(
+  for (const set of subsets(available)) {
+    const accepts = set.map((n) => ({
+      scheme: "exact",
+      network: CAIP2[n],
+      payTo: cfg.hedera[n]!.account,
+      price: (ctx: { adapter: { getBody?(): unknown } }) => {
+        // The body was already validated by app.ts; normalizing again is idempotent.
+        const { body, model } = normalizeBody(ctx.adapter.getBody?.(), n);
+        return { amount: quoteAtomic(body, model).toString(), asset: USDC_ID[n] };
+      },
+    }));
+    bySet.set(
+      set.join(","),
+      paymentMiddleware(
         { "POST /v1/chat/completions": { accepts, description: "OpenAI-compatible chat completion", mimeType: "application/json" } },
         server,
-      );
-      bySet.set(key, mw);
-    }
-    return mw;
-  };
+        undefined,
+        undefined,
+        false,
+      ),
+    );
+  }
 
   return (req, res, next) => {
     const model = (res.locals as Partial<GatewayLocals>).model;
-    const set = model ? modelNetworks(cfg, model) : networks;
-    if (set.length === 0) {
-      res.status(400).json({ error: { message: "model not available on an enabled network", type: "invalid_request_error" } });
+    const set = available.filter((n) => !model || model.networks.includes(n));
+    const mw = bySet.get(set.join(","));
+    if (!mw) {
+      res.status(503).json({ error: { message: "no payment network available for this model", type: "service_unavailable" } });
       return;
     }
-    return forSet(set)(req, res, next);
+    return mw(req, res, next);
   };
 }
