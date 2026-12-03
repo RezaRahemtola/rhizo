@@ -50,6 +50,20 @@ describe("summary", () => {
     expect(s.paidRequests).toBe(1);
   });
 
+  it("reports owner revenue separately from external revenue", () => {
+    insertEntry(db, { ...base, counterparty: "0.0.1", txId: "0.0.9@1.1" });
+    insertEntry(db, { ...base, kind: "owner_revenue", counterparty: "0.0.7" });
+    insertEntry(db, { ...base, kind: "owner_revenue", counterparty: "0.0.7" });
+    const s = summary(db, "testnet");
+    expect(s.ownerRevenueUsd).toBe(0.004);
+    expect(s.ownerRequests).toBe(2);
+    expect(s.revenueUsd).toBe(0.002);
+    expect(s.netUsd).toBe(0.002);
+    expect(s.uniquePayers).toBe(1);
+    expect(s.paidRequests).toBe(1);
+    expect(s.capitalInUsd).toBe(0);
+  });
+
   it("sums trading pnl and costs, net combines them", () => {
     insertEntry(db, { ...base, kind: "trade_open", chain: "hyperliquid", amount: "-2", usdValue: -2 });
     insertEntry(db, { ...base, kind: "trade_settlement", chain: "hyperliquid", amount: "3", usdValue: 3 });

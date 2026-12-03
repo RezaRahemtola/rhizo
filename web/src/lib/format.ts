@@ -65,6 +65,7 @@ export const KIND_LABEL: Record<string, string> = {
   swap: "Swap",
   bridge: "Bridge",
   transfer: "Transfer",
+  owner_revenue: "Owner revenue",
   capital_in: "Capital in",
   capital_out: "Capital out",
 };

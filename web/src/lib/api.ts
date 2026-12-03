@@ -28,6 +28,8 @@ export type Summary = {
   revenueUsd: number;
   costsUsd: number;
   tradingPnlUsd: number;
+  ownerRevenueUsd: number;
+  ownerRequests: number;
   capitalInUsd: number;
   capitalOutUsd: number;
   netUsd: number;
@@ -49,6 +51,7 @@ export type LedgerKind =
   | "swap"
   | "bridge"
   | "transfer"
+  | "owner_revenue"
   | "capital_in"
   | "capital_out";
 

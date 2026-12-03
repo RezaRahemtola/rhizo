@@ -15,6 +15,7 @@ export type LedgerKind =
   | "swap"
   | "bridge"
   | "transfer"
+  | "owner_revenue"
   | "capital_in"
   | "capital_out";
 
@@ -60,6 +61,8 @@ export type Summary = {
   revenueUsd: number;
   costsUsd: number;
   tradingPnlUsd: number;
+  ownerRevenueUsd: number;
+  ownerRequests: number;
   capitalInUsd: number;
   capitalOutUsd: number;
   netUsd: number;
@@ -155,7 +158,8 @@ export function listEntries(db: Db, env: Env, limit: number, offset: number): Le
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 // Cost kinds are recorded negative; abs() keeps the sum correct if a caller records them positive.
-// Transfers and capital rows are excluded from revenue, costs, P&L and counts; capital has its own fields.
+// Transfers, owner revenue and capital rows are excluded from revenue, costs, P&L and external counts;
+// owner revenue and capital have their own fields.
 export function summary(db: Db, env: Env): Summary {
   const sum = (where: string) =>
     (db.prepare(`SELECT COALESCE(SUM(usd_value), 0) AS v FROM ledger_entries WHERE env = ? AND ${where}`).get(env) as { v: number }).v;
@@ -172,6 +176,8 @@ export function summary(db: Db, env: Env): Summary {
     revenueUsd,
     costsUsd,
     tradingPnlUsd,
+    ownerRevenueUsd: round6(sum("kind = 'owner_revenue'")),
+    ownerRequests: count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND kind = 'owner_revenue'`),
     capitalInUsd: round6(sumAbs("kind = 'capital_in'")),
     capitalOutUsd: round6(sumAbs("kind = 'capital_out'")),
     netUsd: round6(revenueUsd - costsUsd + tradingPnlUsd),

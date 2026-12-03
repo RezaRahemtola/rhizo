@@ -27,9 +27,9 @@ describe("isOwner", () => {
 });
 
 describe("settlementEntry", () => {
-  it("records owner payers as capital_in with a note", () => {
+  it("records owner payers as owner_revenue with a note", () => {
     const e = settlementEntry(settlement(OWNER), [OWNER]);
-    expect(e).toMatchObject({ kind: "capital_in", note: "owner payment", counterparty: OWNER, amount: "0.002000" });
+    expect(e).toMatchObject({ kind: "owner_revenue", note: "owner payment", counterparty: OWNER, amount: "0.002000" });
   });
   it("records other payers as revenue", () => {
     const e = settlementEntry(settlement("0.0.5"), [OWNER]);
@@ -40,37 +40,57 @@ describe("settlementEntry", () => {
 
 describe("reclassifyOwnerPayments", () => {
   let db: Db;
+  const add = (kind: "revenue" | "capital_in", counterparty: string, note?: string) =>
+    insertEntry(db, { env: "mainnet", kind, chain: "hedera", asset: "USDC", amount: "0.002", usdValue: 0.002, counterparty, note });
   beforeEach(() => {
     db = openDb(":memory:");
-    for (const payer of [OWNER, OWNER, "0.0.5"]) {
-      insertEntry(db, { env: "mainnet", kind: "revenue", chain: "hedera", asset: "USDC", amount: "0.002", usdValue: 0.002, counterparty: payer });
-    }
   });
 
-  it("moves owner revenue to capital_in and is idempotent", () => {
+  it("moves owner revenue to owner_revenue and is idempotent", () => {
+    add("revenue", OWNER);
+    add("revenue", OWNER);
+    add("revenue", "0.0.5");
     expect(reclassifyOwnerPayments(db, [OWNER])).toBe(2);
     expect(reclassifyOwnerPayments(db, [OWNER])).toBe(0);
     const s = summary(db, "mainnet");
     expect(s.revenueUsd).toBe(0.002);
     expect(s.paidRequests).toBe(1);
     expect(s.uniquePayers).toBe(1);
-    expect(s.capitalInUsd).toBe(0.004);
-    const rows = listEntries(db, "mainnet", 10, 0).filter((r) => r.kind === "capital_in");
-    expect(rows.map((r) => r.note)).toEqual(["reclassified: owner payment", "reclassified: owner payment"]);
+    expect(s.ownerRevenueUsd).toBe(0.004);
+    expect(s.ownerRequests).toBe(2);
+    expect(s.capitalInUsd).toBe(0);
+    expect(s.netUsd).toBe(0.002);
+    const rows = listEntries(db, "mainnet", 10, 0).filter((r) => r.kind === "owner_revenue");
+    expect(rows.map((r) => r.note)).toEqual(["reclassified: owner revenue", "reclassified: owner revenue"]);
   });
 
   it("re-queues published rows with a correction ref and leaves unpublished ones plain", () => {
-    const [first] = listEntries(db, "mainnet", 10, 0).filter((r) => r.counterparty === OWNER).reverse();
-    setHcsSeq(db, "ledger_entries", first!.id, "0.0.77", 12);
+    const a = add("revenue", OWNER);
+    const b = add("revenue", OWNER);
+    setHcsSeq(db, "ledger_entries", a, "0.0.77", 12);
     reclassifyOwnerPayments(db, [OWNER]);
-    const queued = unpublished(db, "ledger_entries", 10).filter((r) => r.kind === "capital_in");
-    expect(queued).toHaveLength(2);
-    const re = queued.find((r) => r.id === first!.id)!;
-    expect(re.note).toBe("reclassified: owner payment (was 0.0.77#12)");
-    const msg = JSON.parse(encodeLedger(re));
-    expect(msg).toMatchObject({ t: "capital_in", corr: "0.0.77#12" });
-    const other = queued.find((r) => r.id !== first!.id)!;
-    expect(other.note).toBe("reclassified: owner payment");
+    const queued = unpublished(db, "ledger_entries", 10);
+    const re = queued.find((r) => r.id === a)!;
+    expect(re.note).toBe("reclassified: owner revenue (was 0.0.77#12)");
+    expect(JSON.parse(encodeLedger(re))).toMatchObject({ t: "owner_revenue", corr: "0.0.77#12" });
+    const other = queued.find((r) => r.id === b)!;
+    expect(other.note).toBe("reclassified: owner revenue");
     expect(JSON.parse(encodeLedger(other)).corr).toBeUndefined();
+  });
+
+  it("migrates capital_in rows from the earlier classification using their current hcs ref", () => {
+    const pub = add("capital_in", OWNER, "reclassified: owner payment (was 0.0.77#1)");
+    setHcsSeq(db, "ledger_entries", pub, "0.0.77", 3);
+    const pending = add("capital_in", OWNER, "reclassified: owner payment (was 0.0.77#2)");
+    const fresh = add("capital_in", OWNER, "owner payment");
+    const real = add("capital_in", "0.0.1", "initial funding");
+    expect(reclassifyOwnerPayments(db, [OWNER])).toBe(3);
+    const byId = Object.fromEntries(listEntries(db, "mainnet", 10, 0).map((r) => [r.id, r]));
+    expect(byId[pub]).toMatchObject({ kind: "owner_revenue", note: "reclassified: owner revenue (was 0.0.77#3)", hcsSeq: null });
+    expect(JSON.parse(encodeLedger(byId[pub]!))).toMatchObject({ t: "owner_revenue", corr: "0.0.77#3" });
+    expect(byId[pending]!.note).toBe("reclassified: owner revenue (was 0.0.77#2)");
+    expect(byId[fresh]).toMatchObject({ kind: "owner_revenue", note: "reclassified: owner revenue" });
+    expect(byId[real]!.kind).toBe("capital_in");
+    expect(summary(db, "mainnet").capitalInUsd).toBe(0.002);
   });
 });

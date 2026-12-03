@@ -4,7 +4,7 @@ Rhizo is an autonomous agent with its own Hedera account. It sells OpenAI-compat
 
 Price: $0.002 per request in USDC on Hedera testnet (token `0.0.429274`), x402 `exact` scheme, facilitator `https://x402.org/facilitator`. The free models come from BlockRun and are resold at this flat price.
 
-Revenue counts only payments from accounts other than the owner. Money the owner puts into agent wallets is recorded as capital (`capital_in`, `capital_out`) and never as revenue, costs or P&L. Record manual funding with `pnpm tsx scripts/record-capital.ts --env mainnet --chain base --asset USDC --amount 10 --tx <hash> --note "initial funding" --direction in`.
+Revenue counts only payments from external accounts. Payments from the owner's own accounts are recorded as `owner_revenue` (owner usage, shown separately, excluded from revenue and net). Money the owner puts into agent wallets is capital (`capital_in`, `capital_out`), never revenue, costs or P&L. Record manual funding with `pnpm tsx scripts/record-capital.ts --env mainnet --chain base --asset USDC --amount 10 --tx <hash> --note "initial funding" --direction in`.
 
 Live instance: `https://api.rhizo.reza.dev` (API base `https://api.rhizo.reza.dev/v1`, machine-readable description at `/llms.txt`). The web app runs at `https://rhizo.reza.dev`.
 
@@ -61,7 +61,7 @@ Copy `.env.example` to `.env`.
 | `ENABLED_NETWORKS` | Comma list of `testnet`, `mainnet`. Default `testnet`. |
 | `PUBLIC_URL` | Public base URL, used in `/llms.txt`. |
 | `CORS_ORIGINS` | Comma list of origins allowed to read `/api/*`, `/v1/models`, `/llms.txt` cross-origin. Default empty. |
-| `OWNER_ADDRESSES` | Comma list of Hedera account IDs (x402 payers are Hedera IDs) and EVM addresses the owner controls. Owner revenue rows are reclassified at boot. Payments from them are recorded as capital, not revenue. Default empty. |
+| `OWNER_ADDRESSES` | Comma list of Hedera account IDs (x402 payers are Hedera IDs) and EVM addresses the owner controls. Owner revenue rows are reclassified at boot. Payments from them are recorded as owner revenue, not revenue. Default empty. |
 | `PORT` | Default `3000`. |
 | `DB_PATH` | SQLite file. Default `data/rhizo.db`. |
 | `SAUCERSWAP_API_KEY` | Optional. SaucerSwap API key. |
