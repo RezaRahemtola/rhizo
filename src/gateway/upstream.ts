@@ -29,7 +29,8 @@ export async function callUpstream(
   try {
     json = JSON.parse(text);
   } catch {
-    json = { error: { message: text.slice(0, 500), type: "upstream_error" } };
+    // A 2xx with an unparseable body stays undefined so the caller can refuse to settle.
+    json = res.ok ? undefined : { error: { message: text.slice(0, 500), type: "upstream_error" } };
   }
   return { status: res.status, json };
 }

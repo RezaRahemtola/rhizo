@@ -48,17 +48,22 @@ export function createApp(deps: AppDeps): Express {
     locals.requestId = randomUUID();
     locals.amountAtomic = quoteAtomic(body, model);
     res.on("finish", () => {
-      const header = res.getHeader("PAYMENT-RESPONSE");
-      if (typeof header !== "string") return;
-      const settled = decodePaymentResponseHeader(header);
-      if (!settled.success) return;
-      deps.onSettled({
-        network: String(settled.network).endsWith("mainnet") ? "mainnet" : "testnet",
-        payer: settled.payer ?? "",
-        txId: settled.transaction,
-        amountAtomic: locals.amountAtomic,
-        requestId: locals.requestId,
-      });
+      if (res.statusCode >= 400) return;
+      try {
+        const header = res.getHeader("PAYMENT-RESPONSE");
+        if (typeof header !== "string") return;
+        const settled = decodePaymentResponseHeader(header);
+        if (!settled.success) return;
+        deps.onSettled({
+          network: String(settled.network).endsWith("mainnet") ? "mainnet" : "testnet",
+          payer: settled.payer ?? "",
+          txId: settled.transaction,
+          amountAtomic: locals.amountAtomic,
+          requestId: locals.requestId,
+        });
+      } catch (err) {
+        console.error(`[settled] handler failed request=${locals.requestId}: ${err instanceof Error ? err.message : "unknown error"}`);
+      }
     });
     next();
   };
@@ -68,7 +73,13 @@ export function createApp(deps: AppDeps): Express {
     try {
       const out = await deps.upstream(model, body, { timeoutMs: UPSTREAM_TIMEOUT_MS });
       if (out.status < 200 || out.status >= 300) {
-        openAiError(res, 502, `upstream returned ${out.status}`, "upstream_error");
+        const detail = out.json?.error?.message ?? out.json?.error;
+        const suffix = typeof detail === "string" && detail ? `: ${detail.slice(0, 200)}` : "";
+        openAiError(res, 502, `upstream returned ${out.status}${suffix}`, "upstream_error");
+        return;
+      }
+      if (out.json === undefined || out.json === null) {
+        openAiError(res, 502, "upstream returned an unparseable response", "upstream_error");
         return;
       }
       res.status(200).json(out.json);
