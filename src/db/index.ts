@@ -13,5 +13,13 @@ export function openDb(path: string): Db {
   const db = new Database(path);
   db.pragma("journal_mode = WAL");
   db.exec(SCHEMA);
+  addColumnIfMissing(db, "ledger_entries", "hcs_error", "TEXT");
+  addColumnIfMissing(db, "decisions", "hcs_error", "TEXT");
   return db;
+}
+
+// Brings databases created before the column existed up to the current schema.
+function addColumnIfMissing(db: Db, table: string, column: string, type: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
 }

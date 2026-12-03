@@ -103,10 +103,19 @@ export function setHcsSeq(db: Db, table: "ledger_entries" | "decisions", id: num
   db.prepare(`UPDATE ${table} SET hcs_topic = ?, hcs_seq = ? WHERE id = ?`).run(topic, seq, id);
 }
 
-export function unpublished(db: Db, table: "ledger_entries", limit: number): LedgerRow[];
-export function unpublished(db: Db, table: "decisions", limit: number): DecisionRow[];
-export function unpublished(db: Db, table: "ledger_entries" | "decisions", limit: number) {
-  const rows = db.prepare(`SELECT * FROM ${table} WHERE hcs_seq IS NULL ORDER BY id LIMIT ?`).all(limit) as Record<string, unknown>[];
+export function setHcsError(db: Db, table: "ledger_entries" | "decisions", id: number, error: string): void {
+  db.prepare(`UPDATE ${table} SET hcs_error = ? WHERE id = ?`).run(error, id);
+}
+
+// Rows marked with hcs_error are given up on and excluded. `envs` restricts the window to those envs.
+export function unpublished(db: Db, table: "ledger_entries", limit: number, envs?: Env[]): LedgerRow[];
+export function unpublished(db: Db, table: "decisions", limit: number, envs?: Env[]): DecisionRow[];
+export function unpublished(db: Db, table: "ledger_entries" | "decisions", limit: number, envs?: Env[]) {
+  if (envs && envs.length === 0) return [];
+  const filter = envs ? ` AND env IN (${envs.map(() => "?").join(",")})` : "";
+  const rows = db
+    .prepare(`SELECT * FROM ${table} WHERE hcs_seq IS NULL AND hcs_error IS NULL${filter} ORDER BY id LIMIT ?`)
+    .all(...(envs ?? []), limit) as Record<string, unknown>[];
   return table === "ledger_entries" ? rows.map(toLedgerRow) : rows.map(toDecisionRow);
 }
 

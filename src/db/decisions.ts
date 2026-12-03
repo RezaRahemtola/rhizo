@@ -52,6 +52,7 @@ export type DecisionRow = {
   outcome: string | null;
   hcsTopic: string | null;
   hcsSeq: number | null;
+  hcsError: string | null;
 };
 
 export function toDecisionRow(r: any): DecisionRow {
@@ -68,6 +69,7 @@ export function toDecisionRow(r: any): DecisionRow {
     outcome: r.outcome,
     hcsTopic: r.hcs_topic,
     hcsSeq: r.hcs_seq,
+    hcsError: r.hcs_error ?? null,
   };
 }
 

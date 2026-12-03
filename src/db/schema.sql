@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
   decision_id INTEGER,
   note TEXT,
   hcs_topic TEXT,
-  hcs_seq INTEGER
+  hcs_seq INTEGER,
+  hcs_error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_env_kind ON ledger_entries (env, kind);
 CREATE INDEX IF NOT EXISTS idx_ledger_env_id ON ledger_entries (env, id);
@@ -48,5 +49,6 @@ CREATE TABLE IF NOT EXISTS decisions (
   guard_result TEXT,
   outcome TEXT,
   hcs_topic TEXT,
-  hcs_seq INTEGER
+  hcs_seq INTEGER,
+  hcs_error TEXT
 );

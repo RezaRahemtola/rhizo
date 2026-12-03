@@ -12,7 +12,7 @@ export function agentPrivateKey(agentKey: string): PrivateKey {
 }
 
 // One client per network, created on first use. The topic decides the network.
-export function createHederaSubmit(cfg: Config): (topic: string, msg: string) => Promise<number> {
+export function createHederaSubmit(cfg: Config): { submit: (topic: string, msg: string) => Promise<number>; close: () => void } {
   const clients = new Map<Env, Client>();
   const envOf = new Map<string, Env>();
   for (const env of ["testnet", "mainnet"] as const) {
@@ -22,7 +22,7 @@ export function createHederaSubmit(cfg: Config): (topic: string, msg: string) =>
       envOf.set(t.decisionsTopic, env);
     }
   }
-  return async (topic, msg) => {
+  const submit = async (topic: string, msg: string) => {
     const env = envOf.get(topic);
     if (!env) throw new Error(`unknown topic ${topic}`);
     const account = cfg.hedera[env]?.account;
@@ -36,4 +36,5 @@ export function createHederaSubmit(cfg: Config): (topic: string, msg: string) =>
     const receipt = await res.getReceipt(client);
     return Number(receipt.topicSequenceNumber);
   };
+  return { submit, close: () => clients.forEach((c) => c.close()) };
 }

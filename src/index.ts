@@ -43,7 +43,15 @@ const app = createApp({
 });
 
 if (cfg.hcs.testnet || cfg.hcs.mainnet) {
-  startPublisher({ db, submit: createHederaSubmit(cfg), topics: cfg.hcs, intervalMs: 5000 });
+  const hedera = createHederaSubmit(cfg);
+  const stop = startPublisher({ db, submit: hedera.submit, topics: cfg.hcs, intervalMs: 5000 });
+  const shutdown = () => {
+    stop();
+    hedera.close();
+    process.exit(0);
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
 }
 
 app.listen(cfg.port, () => {

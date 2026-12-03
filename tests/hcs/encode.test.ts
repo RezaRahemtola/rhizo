@@ -36,6 +36,7 @@ const decision: DecisionRow = {
   outcome: null,
   hcsTopic: null,
   hcsSeq: null,
+  hcsError: null,
 };
 
 const bytes = (s: string) => Buffer.byteLength(s, "utf8");
@@ -69,6 +70,17 @@ describe("encodeLedger", () => {
     const s = encodeLedger({ ...ledger, note: "é€😀".repeat(1000) });
     expect(bytes(s)).toBeLessThanOrEqual(1024);
     expect(JSON.parse(s).why.endsWith("…")).toBe(true);
+  });
+});
+
+describe("oversized fixed fields", () => {
+  it("still encodes to <= 1024 bytes", () => {
+    const s = encodeLedger({ ...ledger, txId: "t".repeat(3000), counterparty: "c".repeat(3000), chain: "h".repeat(3000), note: null });
+    expect(bytes(s)).toBeLessThanOrEqual(1024);
+    expect(JSON.parse(s).tx.endsWith("…")).toBe(true);
+    const d = encodeDecision({ ...decision, action: "a".repeat(5000) });
+    expect(bytes(d)).toBeLessThanOrEqual(1024);
+    expect(JSON.parse(d).act.endsWith("…")).toBe(true);
   });
 });
 

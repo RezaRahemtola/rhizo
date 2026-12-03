@@ -123,3 +123,21 @@ describe("formatUsdc", () => {
     expect(formatUsdc(0n)).toBe("0.000000");
   });
 });
+
+describe("hcs_error migration", () => {
+  it("adds hcs_error to a database created without it", async () => {
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const Database = (await import("better-sqlite3")).default;
+    const path = join(mkdtempSync(join(tmpdir(), "rhizo-")), "old.db");
+    const old = new Database(path);
+    old.exec("CREATE TABLE ledger_entries (id INTEGER PRIMARY KEY, ts TEXT NOT NULL, env TEXT NOT NULL, kind TEXT NOT NULL, chain TEXT NOT NULL, asset TEXT NOT NULL, amount TEXT NOT NULL, usd_value REAL NOT NULL, counterparty TEXT, tx_id TEXT, explorer_url TEXT, link_status TEXT NOT NULL DEFAULT 'linked', request_id TEXT, decision_id INTEGER, note TEXT, hcs_topic TEXT, hcs_seq INTEGER)");
+    old.close();
+    const migrated = openDb(path);
+    const cols = migrated.prepare("PRAGMA table_info(ledger_entries)").all() as { name: string }[];
+    expect(cols.some((c) => c.name === "hcs_error")).toBe(true);
+    openDb(path).close();
+    migrated.close();
+  });
+});

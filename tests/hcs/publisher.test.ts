@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb, type Db } from "../../src/db/index.js";
 import { getDecision, insertDecision } from "../../src/db/decisions.js";
-import { insertEntry, listEntries } from "../../src/db/ledger.js";
+import { insertEntry, listEntries, unpublished } from "../../src/db/ledger.js";
 import { publishDecisionNow, startPublisher } from "../../src/hcs/publisher.js";
 
 const topics = {
@@ -99,5 +99,58 @@ describe("publishDecisionNow", () => {
     stop = startPublisher({ db, submit: async () => { throw new Error("down"); }, topics, intervalMs: 60_000 });
     await expect(publishDecisionNow(id)).rejects.toThrow();
     expect(getDecision(db, id)!.hcsSeq).toBeNull();
+  });
+});
+
+describe("robustness", () => {
+  it("does not let rows of an unconfigured env starve a configured one", async () => {
+    for (let i = 0; i < 100; i++) insertEntry(db, { ...entry, env: "mainnet" });
+    const id = insertEntry(db, entry);
+    const { submit, calls } = counterSubmit();
+    stop = startPublisher({ db, submit, topics: { testnet: topics.testnet }, intervalMs: 5000 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(1);
+    expect(listEntries(db, "testnet", 10, 0).find((r) => r.id === id)!.hcsSeq).toBe(1);
+  });
+
+  it("gives up on a row failing permanently 5 times and publishes the next", async () => {
+    const bad = insertEntry(db, entry);
+    const good = insertEntry(db, entry);
+    const submit = async (_t: string, msg: string) => {
+      if (JSON.parse(msg).id === bad) throw new Error("INVALID_TOPIC_ID");
+      return 1;
+    };
+    stop = startPublisher({ db, submit, topics, intervalMs: 5000 });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(5000 * 4);
+    const rows = listEntries(db, "testnet", 10, 0);
+    expect(rows.find((r) => r.id === good)!.hcsSeq).toBeNull();
+    await vi.advanceTimersByTimeAsync(5000);
+    const after = listEntries(db, "testnet", 10, 0);
+    expect(after.find((r) => r.id === bad)).toMatchObject({ hcsSeq: null });
+    expect(after.find((r) => r.id === good)!.hcsSeq).toBe(1);
+    expect(unpublished(db, "ledger_entries", 10).map((r) => r.id)).toEqual([]);
+    const err = db.prepare("SELECT hcs_error FROM ledger_entries WHERE id = ?").get(bad) as { hcs_error: string };
+    expect(err.hcs_error).toContain("INVALID_TOPIC_ID");
+  });
+
+  it("treats a submit timeout as a failed attempt and retries", async () => {
+    const id = insertEntry(db, entry);
+    let calls = 0;
+    const submit = (): Promise<number> => (++calls === 1 ? new Promise(() => {}) : Promise.resolve(1));
+    stop = startPublisher({ db, submit, topics, intervalMs: 5000, submitTimeoutMs: 1000 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(listEntries(db, "testnet", 10, 0).find((r) => r.id === id)!.hcsSeq).toBeNull();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(listEntries(db, "testnet", 10, 0).find((r) => r.id === id)!.hcsSeq).toBe(1);
+  });
+
+  it("publishDecisionNow works with 60 other unpublished decisions", async () => {
+    for (let i = 0; i < 60; i++) insertDecision(db, { cycleId: "c", env: "testnet", action: "a" });
+    const id = insertDecision(db, { cycleId: "c", env: "testnet", action: "target" });
+    const { submit } = counterSubmit();
+    stop = startPublisher({ db, submit, topics, intervalMs: 60_000 });
+    expect(await publishDecisionNow(id)).toBe(61);
+    expect(getDecision(db, id)!.hcsSeq).toBe(61);
   });
 });

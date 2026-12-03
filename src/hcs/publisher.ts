@@ -1,7 +1,7 @@
 import type { Env } from "../config.js";
 import { getDecision, type DecisionRow } from "../db/decisions.js";
 import type { Db } from "../db/index.js";
-import { setHcsSeq, unpublished, type LedgerRow } from "../db/ledger.js";
+import { setHcsError, setHcsSeq, unpublished, type LedgerRow } from "../db/ledger.js";
 import { encodeDecision, encodeLedger } from "./encode.js";
 
 export type Topics = Partial<Record<Env, { ledgerTopic: string; decisionsTopic: string }>>;
@@ -12,19 +12,38 @@ export type PublisherDeps = {
   submit: (topic: string, msg: string) => Promise<number>;
   topics: Topics;
   intervalMs: number;
+  /** Defaults to 30 s. A timeout counts as a failed attempt. */
+  submitTimeoutMs?: number;
 };
 
 const BATCH = 50;
+const MAX_PERMANENT_FAILURES = 5;
+const PERMANENT = /MESSAGE_SIZE_TOO_LARGE|INVALID_TOPIC_ID|INVALID_SIGNATURE|UNAUTHORIZED/i;
 
+type Table = "ledger_entries" | "decisions";
 type Active = { deps: PublisherDeps; run: <T>(job: () => Promise<T>) => Promise<T> };
 let active: Active | null = null;
+
+const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 200);
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`submit timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
 
 // Every publish goes through one promise chain, so the poller and publishDecisionNow never submit the
 // same row twice and messages reach each topic in row id order.
 export function startPublisher(deps: PublisherDeps): () => void {
   let chain: Promise<unknown> = Promise.resolve();
+  let stopped = false;
   const run = <T>(job: () => Promise<T>): Promise<T> => {
-    const result = chain.then(job);
+    const result = chain.then(() => {
+      if (stopped) throw new Error("publisher stopped");
+      return job();
+    });
     chain = result.catch(() => undefined);
     return result;
   };
@@ -35,35 +54,53 @@ export function startPublisher(deps: PublisherDeps): () => void {
   const tick = () => {
     if (queued) return;
     queued = true;
-    void run(async () => {
+    run(async () => {
       queued = false;
       await publishPending(deps);
-    });
+    }).catch(() => undefined);
   };
   tick();
   const timer = setInterval(tick, deps.intervalMs);
   return () => {
+    stopped = true;
     clearInterval(timer);
     if (active === self) active = null;
   };
 }
 
-async function publishRow(
-  deps: PublisherDeps,
-  table: "ledger_entries" | "decisions",
-  row: LedgerRow | DecisionRow,
-  topic: string,
-): Promise<number> {
+// Consecutive permanent failures per row; a row that reaches the limit is marked hcs_error and skipped.
+const failureCounts = new WeakMap<PublisherDeps, Map<string, number>>();
+
+async function publishRow(deps: PublisherDeps, table: Table, row: LedgerRow | DecisionRow, topic: string): Promise<number> {
   const msg = table === "ledger_entries" ? encodeLedger(row as LedgerRow) : encodeDecision(row as DecisionRow);
-  const seq = await deps.submit(topic, msg);
-  setHcsSeq(deps.db, table, row.id, topic, seq);
-  return seq;
+  const key = `${table}:${row.id}`;
+  const failures = failureCounts.get(deps) ?? failureCounts.set(deps, new Map()).get(deps)!;
+  try {
+    const seq = await withTimeout(deps.submit(topic, msg), deps.submitTimeoutMs ?? 30_000);
+    setHcsSeq(deps.db, table, row.id, topic, seq);
+    failures.delete(key);
+    return seq;
+  } catch (err) {
+    const message = errorMessage(err);
+    if (PERMANENT.test(message)) {
+      const n = (failures.get(key) ?? 0) + 1;
+      if (n >= MAX_PERMANENT_FAILURES) {
+        failures.delete(key);
+        setHcsError(deps.db, table, row.id, message);
+        console.error(`[hcs] giving up table=${table} id=${row.id}: ${message}`);
+      } else {
+        failures.set(key, n);
+      }
+    }
+    throw err;
+  }
 }
 
 // A failed row blocks later rows of the same env and table until the next tick, keeping topic order.
 async function publishPending(deps: PublisherDeps): Promise<void> {
+  const envs = (Object.keys(deps.topics) as Env[]).filter((e) => deps.topics[e]);
   for (const table of ["ledger_entries", "decisions"] as const) {
-    const rows: (LedgerRow | DecisionRow)[] = unpublished(deps.db, table as "ledger_entries", BATCH);
+    const rows: (LedgerRow | DecisionRow)[] = unpublished(deps.db, table as "ledger_entries", BATCH, envs);
     const blocked = new Set<Env>();
     for (const row of rows) {
       const t = deps.topics[row.env];
@@ -78,8 +115,6 @@ async function publishPending(deps: PublisherDeps): Promise<void> {
   }
 }
 
-const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 200);
-
 // Resolves with the decision's topic sequence number; rejects if it (or an earlier decision of the same
 // env) could not be submitted.
 export function publishDecisionNow(decisionId: number): Promise<number> {
@@ -89,14 +124,14 @@ export function publishDecisionNow(decisionId: number): Promise<number> {
     const target = getDecision(deps.db, decisionId);
     if (!target) throw new Error(`decision ${decisionId} not found`);
     if (target.hcsSeq !== null) return target.hcsSeq;
+    if (target.hcsError) throw new Error(`decision ${decisionId} was skipped: ${target.hcsError}`);
     const topic = deps.topics[target.env]?.decisionsTopic;
     if (!topic) throw new Error(`no decisions topic for ${target.env}`);
     for (;;) {
-      const next = unpublished(deps.db, "decisions", BATCH).find((r) => r.env === target.env && r.id <= decisionId);
-      if (!next) break;
+      const next = unpublished(deps.db, "decisions", 1, [target.env])[0];
+      if (!next || next.id > decisionId) throw new Error(`decision ${decisionId} was not published`);
       const seq = await publishRow(deps, "decisions", next, topic);
       if (next.id === decisionId) return seq;
     }
-    throw new Error(`decision ${decisionId} was not published`);
   });
 }
