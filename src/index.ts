@@ -3,6 +3,8 @@ import { openDb } from "./db/index.js";
 import { formatUsdc, insertEntry } from "./db/ledger.js";
 import { insertRequest, updateRequest } from "./db/requests.js";
 import { hashscanTx } from "./explorer.js";
+import { createHederaSubmit } from "./hcs/client.js";
+import { startPublisher } from "./hcs/publisher.js";
 import { createApp } from "./gateway/app.js";
 import { callUpstream } from "./gateway/upstream.js";
 import { buildPaymentMiddleware } from "./gateway/x402.js";
@@ -39,6 +41,10 @@ const app = createApp({
     );
   },
 });
+
+if (cfg.hcs.testnet || cfg.hcs.mainnet) {
+  startPublisher({ db, submit: createHederaSubmit(cfg), topics: cfg.hcs, intervalMs: 5000 });
+}
 
 app.listen(cfg.port, () => {
   console.log(`rhizo listening on :${cfg.port}`);
