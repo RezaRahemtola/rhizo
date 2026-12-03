@@ -14,6 +14,9 @@ export type Config = {
   blockrunApiBase: string;
   baseRpcUrl: string;
   agentModel: string;
+  maxPaymentUsd: number;
+  dailyBaseBudgetUsd: number;
+  basePayToAllowlist: string[];
   saucerswapApiKey?: string;
   hcs: {
     testnet?: { ledgerTopic: string; decisionsTopic: string };
@@ -44,6 +47,9 @@ const schema = z.object({
   BLOCKRUN_API_BASE: withDefault("https://blockrun.ai/api"),
   BASE_RPC_URL: withDefault("https://mainnet.base.org"),
   AGENT_MODEL: withDefault("deepseek/deepseek-chat"),
+  MAX_PAYMENT_USD: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().positive().default(0.05)),
+  DAILY_BASE_BUDGET_USD: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().positive().default(2)),
+  BASE_PAYTO_ALLOWLIST: withDefault(""),
   CORS_ORIGINS: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
   SAUCERSWAP_API_KEY: optional,
   HEDERA_TESTNET_ACCOUNT: optional,
@@ -86,6 +92,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     blockrunApiBase: e.BLOCKRUN_API_BASE,
     baseRpcUrl: e.BASE_RPC_URL,
     agentModel: e.AGENT_MODEL,
+    maxPaymentUsd: e.MAX_PAYMENT_USD,
+    dailyBaseBudgetUsd: e.DAILY_BASE_BUDGET_USD,
+    basePayToAllowlist: e.BASE_PAYTO_ALLOWLIST.split(",").map((a) => a.trim().toLowerCase()).filter(Boolean),
     saucerswapApiKey: e.SAUCERSWAP_API_KEY,
     hcs,
   };

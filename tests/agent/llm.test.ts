@@ -7,6 +7,7 @@ import { listEntries } from "../../src/db/ledger.js";
 
 const tools: ToolDef[] = [
   { name: "hold", description: "do nothing", parameters: { type: "object", properties: { reason: { type: "string" } } } },
+  { name: "open_position", description: "open", parameters: { type: "object" } },
 ];
 
 function fakeClient(message: Record<string, unknown>, usage: Record<string, unknown> = { prompt_tokens: 1000, completion_tokens: 200 }) {
@@ -126,5 +127,51 @@ describe("decide", () => {
       deps(client, { prices: { inPrice: 1e-6, outPrice: 4e-6, cachedPrice: 1e-7 } }),
     );
     expect(r.costUsd).toBeCloseTo(500e-6 + 500e-7, 9);
+  });
+});
+
+describe("decide failure and tool filtering", () => {
+  it("records the cost row when the call throws after payment, then rethrows", async () => {
+    const client = {
+      chat: { completions: { create: async () => { throw new Error("upstream 500"); } } },
+    } as unknown as OpenAI;
+    await expect(
+      decide(
+        { system: "s", state: "st", tools },
+        deps(client, { takePayment: () => ({ amountAtomic: 1000n, transaction: "0xdead" }) }),
+      ),
+    ).rejects.toThrow("upstream 500");
+    const rows = listEntries(db, "testnet", 10, 0);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ amount: "-0.001000", txId: "0xdead", linkStatus: "pending" });
+  });
+
+  it("writes no row when the call throws without a payment", async () => {
+    const client = {
+      chat: { completions: { create: async () => { throw new Error("network down"); } } },
+    } as unknown as OpenAI;
+    await expect(decide({ system: "s", state: "st", tools }, deps(client))).rejects.toThrow("network down");
+    expect(listEntries(db, "testnet", 10, 0)).toHaveLength(0);
+  });
+
+  it("discards a stale payment from before the call", async () => {
+    const { client } = fakeClient({ content: "x" });
+    let pending: { amountAtomic: bigint } | undefined = { amountAtomic: 999999n };
+    const takePayment = () => {
+      const p = pending;
+      pending = undefined;
+      return p;
+    };
+    const r = await decide({ system: "s", state: "st", tools }, deps(client, { takePayment }));
+    expect(r.costUsd).toBeCloseTo(0.0018, 9);
+  });
+
+  it("maps a tool that was not offered to hold", async () => {
+    const { client } = fakeClient({
+      content: null,
+      tool_calls: [toolCall("fund_hyperliquid", JSON.stringify({ usd: 100 }))],
+    });
+    const r = await decide({ system: "s", state: "st", tools }, deps(client));
+    expect(r.actions).toEqual([{ type: "hold", reason: "invalid tool: fund_hyperliquid" }]);
   });
 });
