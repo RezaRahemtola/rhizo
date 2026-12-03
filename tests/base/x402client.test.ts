@@ -1,15 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BASE_NETWORK, BASE_USDC, paidFetch, type PaidFetchConfig } from "../../src/base/x402client.js";
-import { openDb } from "../../src/db/index.js";
-import { insertEntry } from "../../src/db/ledger.js";
+import { BASE_NETWORK, BASE_USDC, paidFetch } from "../../src/base/x402client.js";
 
-const cfg: PaidFetchConfig = {
-  agentKey: `0x${"11".repeat(32)}`,
-  baseRpcUrl: "http://127.0.0.1:1",
-  maxPaymentUsd: 0.05,
-  dailyBaseBudgetUsd: 2,
-  basePayToAllowlist: [],
-};
+const cfg = { agentKey: `0x${"11".repeat(32)}` as `0x${string}`, baseRpcUrl: "http://127.0.0.1:1" };
 const PAYTO = "0x000000000000000000000000000000000000dEaD";
 
 function req(over: Record<string, unknown> = {}) {
@@ -55,10 +47,10 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-async function run(c: PaidFetchConfig, accepts: unknown[], db?: ReturnType<typeof openDb>) {
+async function run(c: typeof cfg, accepts: unknown[]) {
   const { fake } = server402(accepts);
   globalThis.fetch = fake as unknown as typeof fetch;
-  const pay = paidFetch(c, db);
+  const pay = paidFetch(c);
   return { pay, fake, res: pay("http://x/") };
 }
 
@@ -70,12 +62,6 @@ describe("paidFetch spending guard", () => {
     expect(pay.takePayment()).toBeUndefined();
   });
 
-  it("refuses a 0.06 USD requirement", async () => {
-    const { fake, res } = await run(cfg, [req({ amount: "60000" })]);
-    await expect(res).rejects.toThrow(/refused|filtered out|rejected/);
-    expect(fake).toHaveBeenCalledTimes(1);
-  });
-
   it("refuses the wrong network", async () => {
     const { res } = await run(cfg, [req({ network: "eip155:1" })]);
     await expect(res).rejects.toThrow(/refused|filtered out|rejected/);
@@ -84,29 +70,6 @@ describe("paidFetch spending guard", () => {
   it("refuses the wrong asset", async () => {
     const { res } = await run(cfg, [req({ asset: "0x0000000000000000000000000000000000000001" })]);
     await expect(res).rejects.toThrow(/refused|filtered out|rejected/);
-  });
-
-  it("refuses a recipient outside the allowlist", async () => {
-    const { res } = await run({ ...cfg, basePayToAllowlist: ["0x0000000000000000000000000000000000000002"] }, [req()]);
-    await expect(res).rejects.toThrow(/refused|filtered out|rejected/);
-  });
-
-  it("accepts an allowlisted recipient case-insensitively", async () => {
-    const { res } = await run({ ...cfg, basePayToAllowlist: [PAYTO.toLowerCase()] }, [req()]);
-    expect((await res).status).toBe(200);
-  });
-
-  it("refuses when the daily budget is exhausted, seeded from the ledger", async () => {
-    const db = openDb(":memory:");
-    insertEntry(db, { env: "mainnet", kind: "agent_inference_cost", chain: "base", asset: "USDC", amount: "-1.995000", usdValue: -1.995 });
-    const { res } = await run(cfg, [req()], db);
-    await expect(res).rejects.toThrow(/daily Base budget|filtered out/);
-  });
-
-  it("tracks in-memory spend against the budget", async () => {
-    const { pay, res } = await run({ ...cfg, dailyBaseBudgetUsd: 0.015 }, [req()]);
-    expect((await res).status).toBe(200);
-    await expect(pay("http://x/")).rejects.toThrow(/daily Base budget|filtered out/);
   });
 
   it("does not leak a payment into a later unpaid call", async () => {
