@@ -3,3 +3,4 @@ data/
 .playwright-mcp/
 node_modules/
 dist/
+docker-compose.override.yml

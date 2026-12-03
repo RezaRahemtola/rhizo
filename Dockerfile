@@ -5,18 +5,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN pnpm install --frozen-lockfile --prod
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+  pnpm install --frozen-lockfile --filter rhizo
+COPY scripts/build.mjs scripts/build.mjs
+COPY src src
+RUN pnpm build
+# Runtime node_modules holds only the externals, pinned to the lockfile version.
+RUN mkdir /runtime && cd /runtime \
+  && node -e "const v=require('/app/node_modules/better-sqlite3/package.json').version;require('fs').writeFileSync('package.json',JSON.stringify({private:true,dependencies:{'better-sqlite3':v}}))" \
+  && npm install --omit=dev --no-audit --no-fund
 
 FROM node:26-slim AS runtime
 ENV NODE_ENV=production
 ENV PORT=3000
 WORKDIR /app
-COPY --from=build /app/node_modules ./node_modules
-COPY package.json tsconfig.json ./
-COPY src ./src
+COPY --from=build /runtime/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
 RUN mkdir -p /app/data && chown -R node:node /app/data
 USER node
-VOLUME /app/data
 EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD node -e "fetch('http://localhost:'+(process.env.PORT||3000)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-CMD ["node", "--import", "tsx", "src/index.ts"]
+CMD ["node", "--enable-source-maps", "dist/index.js"]

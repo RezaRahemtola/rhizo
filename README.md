@@ -91,8 +91,16 @@ docker build -f web/Dockerfile --build-arg VITE_API_URL=https://api.rhizo.reza.d
 ## Docker
 
 ```sh
-docker build -t rhizo .
-docker run --env-file .env -p 3000:3000 -v rhizo-data:/app/data rhizo
+docker compose up -d --build
 ```
 
-SQLite lives in `/app/data`; mount a volume there to keep the ledger across restarts.
+Services: `api` (port 3000) and `web` (port 80), both with `expose` only. SQLite lives in the `rhizo-data` volume on `/app/data`. The API reads `.env` if present, or variables injected by the host (Dokploy). `VITE_API_URL` (build arg, default `https://api.rhizo.reza.dev`) is baked into `web`.
+
+To publish ports locally (API on 3000, web on 8080):
+
+```sh
+cp docker-compose.override.example.yml docker-compose.override.yml
+docker compose up -d --build
+```
+
+The API image is an esbuild bundle (`pnpm build` writes `dist/`) with `better-sqlite3` as the only external.

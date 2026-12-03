@@ -1,0 +1,9 @@
+# Local use: cp docker-compose.override.example.yml docker-compose.override.yml
+services:
+  api:
+    ports: ["3000:3000"]
+  web:
+    ports: ["8080:80"]
+    build:
+      args:
+        VITE_API_URL: http://localhost:3000
