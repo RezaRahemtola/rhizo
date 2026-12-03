@@ -57,6 +57,7 @@ describe("summary", () => {
     const s = summary(db, "testnet");
     expect(s.ownerRevenueUsd).toBe(0.004);
     expect(s.ownerRequests).toBe(2);
+    expect(s.ownerPayers).toBe(1);
     expect(s.revenueUsd).toBe(0.002);
     expect(s.netUsd).toBe(0.002);
     expect(s.uniquePayers).toBe(1);

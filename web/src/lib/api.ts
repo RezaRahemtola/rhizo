@@ -34,6 +34,7 @@ export type Summary = {
   capitalOutUsd: number;
   netUsd: number;
   uniquePayers: number;
+  ownerPayers: number;
   paidRequests: number;
   hederaTxCount: number;
 };

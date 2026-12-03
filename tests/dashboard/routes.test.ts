@@ -42,6 +42,7 @@ describe("dashboard api", () => {
       capitalOutUsd: 0,
       netUsd: 0.002,
       uniquePayers: 1,
+      ownerPayers: 0,
       paidRequests: 1,
       hederaTxCount: 1,
     });

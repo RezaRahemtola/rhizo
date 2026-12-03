@@ -67,6 +67,7 @@ export type Summary = {
   capitalOutUsd: number;
   netUsd: number;
   uniquePayers: number;
+  ownerPayers: number;
   paidRequests: number;
   hederaTxCount: number;
 };
@@ -183,6 +184,9 @@ export function summary(db: Db, env: Env): Summary {
     netUsd: round6(revenueUsd - costsUsd + tradingPnlUsd),
     uniquePayers: count(
       `SELECT COUNT(DISTINCT counterparty) AS n FROM ledger_entries WHERE env = ? AND kind = 'revenue' AND counterparty IS NOT NULL`,
+    ),
+    ownerPayers: count(
+      `SELECT COUNT(DISTINCT counterparty) AS n FROM ledger_entries WHERE env = ? AND kind = 'owner_revenue' AND counterparty IS NOT NULL`,
     ),
     paidRequests: count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND kind = 'revenue'`),
     hederaTxCount:

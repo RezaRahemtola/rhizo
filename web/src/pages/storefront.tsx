@@ -105,8 +105,8 @@ function Hero() {
           <CardContent className="p-5">
             <ErrorNote error={s.error} />
             <dl className="grid grid-cols-2 gap-x-6 gap-y-6">
-              <Stat label="Requests served" loading={s.isPending} value={s.data && compact(s.data.paidRequests)} hint="paid and settled" />
-              <Stat label="Unique payers" loading={s.isPending} value={s.data && int(s.data.uniquePayers)} hint="Hedera accounts" />
+              <Stat label="Requests served" loading={s.isPending} value={s.data && compact(s.data.paidRequests + s.data.ownerRequests)} />
+              <Stat label="Unique payers" loading={s.isPending} value={s.data && int(s.data.uniquePayers + s.data.ownerPayers)} />
               <Stat
                 label="Net P&L"
                 loading={s.isPending}
