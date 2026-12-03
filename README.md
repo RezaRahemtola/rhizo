@@ -61,7 +61,7 @@ Copy `.env.example` to `.env`.
 | `ENABLED_NETWORKS` | Comma list of `testnet`, `mainnet`. Default `testnet`. |
 | `PUBLIC_URL` | Public base URL, used in `/llms.txt`. |
 | `CORS_ORIGINS` | Comma list of origins allowed to read `/api/*`, `/v1/models`, `/llms.txt` cross-origin. Default empty. |
-| `OWNER_ADDRESSES` | Comma list of Hedera account IDs and EVM addresses the owner controls. Payments from them are recorded as capital, not revenue. Default empty. |
+| `OWNER_ADDRESSES` | Comma list of Hedera account IDs (x402 payers are Hedera IDs) and EVM addresses the owner controls. Owner revenue rows are reclassified at boot. Payments from them are recorded as capital, not revenue. Default empty. |
 | `PORT` | Default `3000`. |
 | `DB_PATH` | SQLite file. Default `data/rhizo.db`. |
 | `SAUCERSWAP_API_KEY` | Optional. SaucerSwap API key. |

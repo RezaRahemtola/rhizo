@@ -1,6 +1,6 @@
 import { loadConfig } from "./config.js";
 import { openDb } from "./db/index.js";
-import { settlementEntry } from "./db/capital.js";
+import { reclassifyOwnerPayments, settlementEntry } from "./db/capital.js";
 import { formatUsdc, insertEntry } from "./db/ledger.js";
 import { insertRequest, updateRequest } from "./db/requests.js";
 import { hashscanTx } from "./explorer.js";
@@ -12,6 +12,10 @@ import { buildPaymentMiddleware } from "./gateway/x402.js";
 
 const cfg = loadConfig(process.env);
 const db = openDb(cfg.dbPath);
+if (cfg.ownerAddresses.length > 0) {
+  const n = reclassifyOwnerPayments(db, cfg.ownerAddresses);
+  if (n > 0) console.log(`[capital] reclassified ${n} owner payment(s) to capital_in`);
+}
 const app = createApp({
   cfg,
   db,

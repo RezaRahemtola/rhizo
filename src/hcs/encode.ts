@@ -35,6 +35,11 @@ function compact(m: Message): string {
   return JSON.stringify(msg);
 }
 
+// Reclassified rows carry the original message reference as "(was <topic>#<seq>)" in the note.
+function correctionRef(note: string | null): string | undefined {
+  return note?.match(/\(was (\d+\.\d+\.\d+#\d+)\)/)?.[1];
+}
+
 export function encodeLedger(row: LedgerRow): string {
   return compact({
     v: 1,
@@ -47,6 +52,7 @@ export function encodeLedger(row: LedgerRow): string {
     chain: row.chain,
     tx: row.txId,
     why: row.note,
+    corr: correctionRef(row.note),
   });
 }
 

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { isOwner, reclassifyOwnerPayments, settlementEntry } from "../../src/db/capital.js";
 import { openDb, type Db } from "../../src/db/index.js";
-import { insertEntry, listEntries, summary } from "../../src/db/ledger.js";
+import { encodeLedger } from "../../src/hcs/encode.js";
+import { insertEntry, listEntries, setHcsSeq, summary, unpublished } from "../../src/db/ledger.js";
 
 const OWNER = "0.0.11715390";
 const EVM = "0xAbCdEf0123456789aBcDeF0123456789abcdef01";
@@ -56,5 +57,20 @@ describe("reclassifyOwnerPayments", () => {
     expect(s.capitalInUsd).toBe(0.004);
     const rows = listEntries(db, "mainnet", 10, 0).filter((r) => r.kind === "capital_in");
     expect(rows.map((r) => r.note)).toEqual(["reclassified: owner payment", "reclassified: owner payment"]);
+  });
+
+  it("re-queues published rows with a correction ref and leaves unpublished ones plain", () => {
+    const [first] = listEntries(db, "mainnet", 10, 0).filter((r) => r.counterparty === OWNER).reverse();
+    setHcsSeq(db, "ledger_entries", first!.id, "0.0.77", 12);
+    reclassifyOwnerPayments(db, [OWNER]);
+    const queued = unpublished(db, "ledger_entries", 10).filter((r) => r.kind === "capital_in");
+    expect(queued).toHaveLength(2);
+    const re = queued.find((r) => r.id === first!.id)!;
+    expect(re.note).toBe("reclassified: owner payment (was 0.0.77#12)");
+    const msg = JSON.parse(encodeLedger(re));
+    expect(msg).toMatchObject({ t: "capital_in", corr: "0.0.77#12" });
+    const other = queued.find((r) => r.id !== first!.id)!;
+    expect(other.note).toBe("reclassified: owner payment");
+    expect(JSON.parse(encodeLedger(other)).corr).toBeUndefined();
   });
 });

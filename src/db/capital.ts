@@ -38,18 +38,26 @@ export function settlementEntry(s: Settlement, owners: readonly string[]): Ledge
   };
 }
 
-// Idempotent. Only touches the local row: HCS messages already published keep their original kind.
+// Idempotent. Rows already on HCS are cleared so the publisher re-emits them as capital_in with a
+// correction reference; the note must keep the "(was <topic>#<seq>)" suffix the encoder reads.
 export function reclassifyOwnerPayments(db: Db, owners: readonly string[]): number {
   const rows = db
-    .prepare(`SELECT id, counterparty FROM ledger_entries WHERE kind = 'revenue' AND counterparty IS NOT NULL`)
-    .all() as { id: number; counterparty: string }[];
-  const update = db.prepare(`UPDATE ledger_entries SET kind = 'capital_in', note = ? WHERE id = ?`);
-  let n = 0;
-  for (const r of rows) {
-    if (isOwner(owners, r.counterparty)) {
-      update.run(RECLASSIFIED_NOTE, r.id);
+    .prepare(
+      `SELECT id, counterparty, hcs_topic, hcs_seq FROM ledger_entries WHERE kind = 'revenue' AND counterparty IS NOT NULL`,
+    )
+    .all() as { id: number; counterparty: string; hcs_topic: string | null; hcs_seq: number | null }[];
+  const plain = db.prepare(`UPDATE ledger_entries SET kind = 'capital_in', note = ? WHERE id = ?`);
+  const published = db.prepare(
+    `UPDATE ledger_entries SET kind = 'capital_in', note = ?, hcs_topic = NULL, hcs_seq = NULL, hcs_error = NULL WHERE id = ?`,
+  );
+  return db.transaction(() => {
+    let n = 0;
+    for (const r of rows) {
+      if (!isOwner(owners, r.counterparty)) continue;
+      if (r.hcs_seq != null && r.hcs_topic) published.run(`${RECLASSIFIED_NOTE} (was ${r.hcs_topic}#${r.hcs_seq})`, r.id);
+      else plain.run(RECLASSIFIED_NOTE, r.id);
       n++;
     }
-  }
-  return n;
+    return n;
+  })();
 }
