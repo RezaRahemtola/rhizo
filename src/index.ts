@@ -13,6 +13,7 @@ const cfg = loadConfig(process.env);
 const db = openDb(cfg.dbPath);
 const app = createApp({
   cfg,
+  db,
   upstream: (model, body, opts) => callUpstream(cfg, model, body, opts),
   payment: buildPaymentMiddleware(cfg),
   requests: {

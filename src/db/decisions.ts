@@ -77,3 +77,10 @@ export function getDecision(db: Db, id: number): DecisionRow | undefined {
   const r = db.prepare(`SELECT * FROM decisions WHERE id = ?`).get(id);
   return r ? toDecisionRow(r) : undefined;
 }
+
+export function listDecisions(db: Db, env: Env, limit: number, offset = 0): DecisionRow[] {
+  return db
+    .prepare(`SELECT * FROM decisions WHERE env = ? ORDER BY id DESC LIMIT ? OFFSET ?`)
+    .all(env, limit, offset)
+    .map(toDecisionRow);
+}

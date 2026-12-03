@@ -8,6 +8,7 @@ export type Config = {
   agentKey: `0x${string}`;
   hedera: { testnet?: { account: string }; mainnet?: { account: string } };
   dbPath: string;
+  corsOrigins: string[];
   enabledNetworks: Env[];
   libertaiApiBase: string;
   blockrunApiBase: string;
@@ -39,6 +40,7 @@ const schema = z.object({
   ENABLED_NETWORKS: z.preprocess((v) => (v === "" ? undefined : v), networkList.default(["testnet"])),
   LIBERTAI_API_BASE: withDefault("https://api.libertai.io"),
   BLOCKRUN_API_BASE: withDefault("https://blockrun.ai/api"),
+  CORS_ORIGINS: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
   SAUCERSWAP_API_KEY: optional,
   HEDERA_TESTNET_ACCOUNT: optional,
   HEDERA_MAINNET_ACCOUNT: optional,
@@ -74,6 +76,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     agentKey: e.AGENT_PRIVATE_KEY as `0x${string}`,
     hedera,
     dbPath: e.DB_PATH,
+    corsOrigins: e.CORS_ORIGINS.split(",").map((o) => o.trim()).filter(Boolean),
     enabledNetworks: e.ENABLED_NETWORKS,
     libertaiApiBase: e.LIBERTAI_API_BASE,
     blockrunApiBase: e.BLOCKRUN_API_BASE,

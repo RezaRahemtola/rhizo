@@ -1,0 +1,127 @@
+import { Router, type RequestHandler } from "express";
+import type { Config, Env } from "../config.js";
+import { listDecisions, type DecisionRow } from "../db/decisions.js";
+import type { Db } from "../db/index.js";
+import { listEntries, summary, type LedgerRow } from "../db/ledger.js";
+import { MODELS } from "../gateway/models.js";
+import { FACILITATOR_URL, USDC_ID } from "../gateway/x402.js";
+
+const MIRROR_NODE: Record<Env, string> = {
+  testnet: "https://testnet.mirrornode.hedera.com",
+  mainnet: "https://mainnet.mirrornode.hedera.com",
+};
+const DEFAULT_LIMIT = 50;
+const MAX_LIMIT = 200;
+
+// Echoes the request origin only when listed; never applied to the paid POST route.
+export function corsFor(allowed: string[]): RequestHandler {
+  return (req, res, next) => {
+    const origin = req.header("origin");
+    const ok = origin !== undefined && allowed.includes(origin);
+    if (ok) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.vary("Origin");
+    }
+    if (req.method !== "OPTIONS") return next();
+    if (ok) {
+      res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+      const reqHeaders = req.header("access-control-request-headers");
+      if (reqHeaders) res.setHeader("Access-Control-Allow-Headers", reqHeaders);
+      res.setHeader("Access-Control-Max-Age", "600");
+    }
+    res.status(204).end();
+  };
+}
+
+class BadRequest extends Error {}
+
+function hcsLinks(env: Env, topic: string | null, seq: number | null) {
+  if (!topic) return { hcsExplorerUrl: null, hcsMirrorUrl: null };
+  return {
+    hcsExplorerUrl: `https://hashscan.io/${env}/topic/${topic}`,
+    hcsMirrorUrl: seq == null ? null : `${MIRROR_NODE[env]}/api/v1/topics/${topic}/messages/${seq}`,
+  };
+}
+
+const entryJson = (r: LedgerRow) => ({ ...r, ...hcsLinks(r.env, r.hcsTopic, r.hcsSeq) });
+const decisionJson = (r: DecisionRow) => ({ ...r, ...hcsLinks(r.env, r.hcsTopic, r.hcsSeq) });
+
+function intParam(v: unknown, name: string, def: number, min: number, max: number): number {
+  if (v === undefined) return def;
+  if (typeof v !== "string" || !/^\d+$/.test(v)) throw new BadRequest(`${name} must be a non-negative integer`);
+  return Math.min(Math.max(Number(v), min), max);
+}
+
+export function dashboardRoutes(cfg: Config, db: Db): Router {
+  const router = Router();
+  const enabled = cfg.enabledNetworks;
+
+  const envOf = (v: unknown): Env => {
+    if (v === undefined) return enabled[0] ?? "testnet";
+    if (typeof v === "string" && (enabled as string[]).includes(v)) return v as Env;
+    throw new BadRequest(`env must be one of: ${enabled.join(", ")}`);
+  };
+
+  const wrap =
+    (fn: (q: Record<string, unknown>) => unknown): RequestHandler =>
+    (req, res) => {
+      try {
+        res.json(fn(req.query));
+      } catch (err) {
+        if (err instanceof BadRequest) {
+          res.status(400).json({ error: err.message });
+          return;
+        }
+        console.error(`[api] ${err instanceof Error ? err.message : "unknown error"}`);
+        res.status(500).json({ error: "internal error" });
+      }
+    };
+
+  router.get("/summary", wrap((q) => summary(db, envOf(q.env))));
+  router.get(
+    "/entries",
+    wrap((q) => {
+      const env = envOf(q.env);
+      const limit = intParam(q.limit, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT);
+      const offset = intParam(q.offset, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
+      return listEntries(db, env, limit, offset).map(entryJson);
+    }),
+  );
+  router.get(
+    "/decisions",
+    wrap((q) => {
+      const env = envOf(q.env);
+      const limit = intParam(q.limit, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT);
+      const offset = intParam(q.offset, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
+      return listDecisions(db, env, limit, offset).map(decisionJson);
+    }),
+  );
+  router.get("/positions", wrap(() => []));
+  router.get(
+    "/info",
+    wrap(() => {
+      const flat = MODELS.find((m) => m.flatPriceAtomic !== undefined)?.flatPriceAtomic ?? 0n;
+      return {
+        networks: enabled.flatMap((env) => {
+          const account = cfg.hedera[env]?.account;
+          if (!account) return [];
+          return [
+            {
+              env,
+              account,
+              ledgerTopic: cfg.hcs[env]?.ledgerTopic,
+              decisionsTopic: cfg.hcs[env]?.decisionsTopic,
+              usdcToken: USDC_ID[env],
+              facilitator: FACILITATOR_URL[env],
+            },
+          ];
+        }),
+        pricePerRequestUsd: Number(flat) / 1e6,
+        publicUrl: cfg.publicUrl,
+        mirrorNode: MIRROR_NODE,
+      };
+    }),
+  );
+
+  return router;
+}

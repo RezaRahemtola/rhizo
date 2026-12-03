@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { decodePaymentResponseHeader } from "@x402/core/http";
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
+import { corsFor, dashboardRoutes } from "../dashboard/routes.js";
+import type { Db } from "../db/index.js";
 import { HttpError } from "./errors.js";
 import { buildLlmsTxt } from "./llms.js";
 import { MODELS, toOpenRouterModel } from "./models.js";
@@ -24,6 +26,8 @@ export type AppDeps = {
   payment: RequestHandler;
   onSettled: (e: SettledPayment) => void;
   requests?: RequestRecorder;
+  /** Enables the read-only `/api/*` dashboard routes. */
+  db?: Db;
 };
 
 function openAiError(res: express.Response, status: number, message: string, type: string) {
@@ -48,7 +52,10 @@ export function createApp(deps: AppDeps): Express {
   // Validation network: the first enabled network; every enabled network lists the same models.
   const validationNetwork: Env = networksWithAccount(cfg)[0] ?? cfg.enabledNetworks[0] ?? "testnet";
 
+  const cors = corsFor(cfg.corsOrigins);
+  app.use(["/api", "/v1/models", "/llms.txt"], cors);
   app.use(express.json({ limit: "1mb" }));
+  if (deps.db) app.use("/api", dashboardRoutes(cfg, deps.db));
 
   app.get("/health", (_req, res) => {
     res.json({ ok: true });
