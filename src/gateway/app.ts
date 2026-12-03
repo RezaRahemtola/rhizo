@@ -3,6 +3,7 @@ import { decodePaymentResponseHeader } from "@x402/core/http";
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
 import { HttpError } from "./errors.js";
+import { buildLlmsTxt } from "./llms.js";
 import { MODELS, toOpenRouterModel } from "./models.js";
 import { normalizeBody, quoteAtomic } from "./pricing.js";
 import { UPSTREAM_TIMEOUT_MS, type UpstreamFn } from "./upstream.js";
@@ -51,6 +52,10 @@ export function createApp(deps: AppDeps): Express {
 
   app.get("/health", (_req, res) => {
     res.json({ ok: true });
+  });
+
+  app.get("/llms.txt", (_req, res) => {
+    res.type("text/plain; charset=utf-8").send(buildLlmsTxt(cfg));
   });
 
   app.get("/v1/models", (_req, res) => {
