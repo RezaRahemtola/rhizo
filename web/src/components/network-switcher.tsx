@@ -27,14 +27,14 @@ export function NetworkSwitcher({ className }: { className?: string }) {
             title={enabled ? `Show Hedera ${e}` : `Rhizo is not live on ${e} yet`}
             onClick={() => setEnv(e)}
             className={cn(
-              "inline-flex h-full items-center gap-1.5 rounded-[5px] px-2 font-medium sm:px-2.5 capitalize transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+              "inline-flex h-full items-center gap-1 rounded-[5px] px-1.5 font-medium capitalize sm:gap-1.5 sm:px-2.5 transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
               active ? "bg-background text-foreground shadow-xs dark:bg-input/50" : "text-muted-foreground hover:text-foreground",
               !enabled && "cursor-not-allowed opacity-45 hover:text-muted-foreground",
             )}
           >
             <span
               aria-hidden="true"
-              className={cn("size-1.5 rounded-full", active ? (e === "mainnet" ? "bg-sky-500" : "bg-spore") : "bg-muted-foreground/40")}
+              className={cn("hidden size-1.5 rounded-full min-[360px]:block", active ? (e === "mainnet" ? "bg-sky-500" : "bg-spore") : "bg-muted-foreground/40")}
             />
             {e}
           </button>

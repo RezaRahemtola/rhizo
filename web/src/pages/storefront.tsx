@@ -233,8 +233,8 @@ function Quickstart() {
   const model = models?.[0]?.id ?? "nvidia/nemotron-3-super-120b";
   return (
     <section id="quickstart" aria-labelledby="quickstart-title" className="scroll-mt-20 border-y bg-muted/30">
-      <div className="mx-auto grid max-w-6xl gap-10 px-4 py-14 sm:px-6 lg:grid-cols-[1fr_1.6fr]">
-        <div className="flex flex-col gap-4">
+      <div className="mx-auto grid max-w-6xl grid-cols-1 gap-10 px-4 py-14 sm:px-6 lg:grid-cols-[1fr_1.6fr]">
+        <div className="flex min-w-0 flex-col gap-4">
           <h2 id="quickstart-title" className="text-2xl font-semibold tracking-tight">
             Quickstart
           </h2>
