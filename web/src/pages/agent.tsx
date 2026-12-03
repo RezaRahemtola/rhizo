@@ -83,11 +83,11 @@ export function AgentPage() {
       <ErrorNote error={infoError} />
       <Overview />
       <LedgerTable />
-      <div className="grid items-start gap-6 lg:grid-cols-[1fr_380px]">
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1fr_380px]">
         <DecisionsFeed />
         <HcsLivePanel />
       </div>
-      <div className="grid items-start gap-6 md:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-6 md:grid-cols-2">
         <PositionsCard />
         <BalancesCard />
       </div>

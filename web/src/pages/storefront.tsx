@@ -69,7 +69,7 @@ function Hero() {
         aria-hidden="true"
         className="absolute -top-40 -right-40 size-[520px] rounded-full bg-spore/10 blur-3xl dark:bg-spore/[0.07]"
       />
-      <div className="relative mx-auto grid max-w-6xl gap-10 px-4 py-14 sm:px-6 md:py-20 lg:grid-cols-[1.25fr_1fr] lg:items-center">
+      <div className="relative mx-auto grid max-w-6xl grid-cols-1 gap-10 px-4 py-14 sm:px-6 md:py-20 lg:grid-cols-[1.25fr_1fr] lg:items-center">
         <div className="flex flex-col gap-6">
           <Badge variant="outline" className="gap-2 rounded-full px-3 py-1 text-xs font-normal text-muted-foreground">
             <LiveDot />
@@ -137,7 +137,7 @@ function HowItWorks() {
       <h2 id="how" className="text-sm font-medium tracking-wide text-muted-foreground uppercase">
         How a request works
       </h2>
-      <ol className="mt-6 grid gap-4 md:grid-cols-3">
+      <ol className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-3">
         {STEPS.map((s, i) => (
           <li key={s.title} className="relative flex flex-col gap-3 rounded-xl border bg-card p-5">
             <div className="flex items-center gap-3">
@@ -297,7 +297,7 @@ function VerifyRow({ label, value, href, mirror }: { label: string; value: strin
 function Verify() {
   const { env, network, mirrorBase, info } = useNetwork();
   return (
-    <section aria-labelledby="verify" className="mx-auto grid max-w-6xl items-start gap-8 px-4 py-14 sm:px-6 lg:grid-cols-2">
+    <section aria-labelledby="verify" className="mx-auto grid max-w-6xl grid-cols-1 items-start gap-8 px-4 py-14 sm:px-6 lg:grid-cols-2">
       <div className="flex flex-col gap-4">
         <h2 id="verify" className="text-2xl font-semibold tracking-tight">
           Don't trust the dashboard. Check the chain.
