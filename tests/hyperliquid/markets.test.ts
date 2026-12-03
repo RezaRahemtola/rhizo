@@ -37,4 +37,23 @@ describe("parseDailyBinary", () => {
       }),
     ).toBeNull();
   });
+
+  const desc = (target: string, expiry: string) =>
+    `class:priceBinary|underlying:BTC|expiry:${expiry}|targetPrice:${target}|period:1d`;
+  const parse = (d: string) => parseDailyBinary({ outcome: 1, name: "x", description: d });
+
+  it("rejects blank, missing or non-positive target", () => {
+    expect(parse(desc("", "20261204-0600"))).toBeNull();
+    expect(parse(desc(" ", "20261204-0600"))).toBeNull();
+    expect(parse(desc("0", "20261204-0600"))).toBeNull();
+    expect(parse(desc("-5", "20261204-0600"))).toBeNull();
+    expect(parse("class:priceBinary|underlying:BTC|expiry:20261204-0600|period:1d")).toBeNull();
+  });
+
+  it("rejects out-of-range expiry components", () => {
+    for (const e of ["20261304-0600", "20260230-0600", "20261204-2400", "20261204-0660", "20261200-0600"]) {
+      expect(parse(desc("1", e))).toBeNull();
+    }
+    expect(parse(desc("1", "20240229-2359"))).not.toBeNull();
+  });
 });

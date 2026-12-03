@@ -25,10 +25,18 @@ export function parseDailyBinary(o: {
   const underlying = f.get("underlying");
   const target = Number(f.get("targetPrice"));
   const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/.exec(f.get("expiry") ?? "");
-  if (!underlying || !m || !Number.isFinite(target)) return null;
+  if (!underlying || !m || !Number.isFinite(target) || target <= 0) return null;
   const [, y, mo, d, h, mi] = m.map(Number);
   const expiry = new Date(Date.UTC(y!, mo! - 1, d, h, mi));
-  if (Number.isNaN(expiry.getTime())) return null;
+  if (
+    expiry.getUTCFullYear() !== y ||
+    expiry.getUTCMonth() !== mo! - 1 ||
+    expiry.getUTCDate() !== d ||
+    h! > 23 ||
+    mi! > 59
+  ) {
+    return null;
+  }
   const base = 10 * o.outcome;
   return {
     outcome: o.outcome,

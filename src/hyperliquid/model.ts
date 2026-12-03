@@ -1,7 +1,10 @@
 const HOURS_PER_YEAR = 24 * 365;
 
 // Sample standard deviation of log returns, annualized.
+// Returns NaN for invalid input (non-positive interval, non-finite or non-positive closes).
 export function realizedVolAnnual(closes: number[], intervalHours: number): number {
+  if (!(intervalHours > 0) || !Number.isFinite(intervalHours)) return Number.NaN;
+  if (closes.some((c) => !Number.isFinite(c) || c <= 0)) return Number.NaN;
   const r: number[] = [];
   for (let i = 1; i < closes.length; i++) r.push(Math.log(closes[i]! / closes[i - 1]!));
   if (r.length < 2) return 0;
@@ -10,7 +13,7 @@ export function realizedVolAnnual(closes: number[], intervalHours: number): numb
   return Math.sqrt(variance) * Math.sqrt(HOURS_PER_YEAR / intervalHours);
 }
 
-// Complementary error function, Chebyshev fit (Numerical Recipes erfccheb), relative error below 1.2e-7.
+// Complementary error function, Chebyshev fit (Numerical Recipes erfccheb).
 function erfc(x: number): number {
   const z = Math.abs(x);
   const t = 2 / (2 + z);
@@ -39,7 +42,10 @@ function normalCdf(x: number): number {
 }
 
 // P(price at expiry >= target) under lognormal, zero drift.
+// Returns NaN for invalid input; callers must check isUsableProb before trading on it.
 export function probAbove(spot: number, target: number, hours: number, sigmaAnnual: number): number {
+  if (!(spot > 0) || !(target > 0) || !Number.isFinite(spot) || !Number.isFinite(target)) return Number.NaN;
+  if (!(sigmaAnnual >= 0) || !Number.isFinite(sigmaAnnual) || Number.isNaN(hours)) return Number.NaN;
   if (hours <= 0) return spot >= target ? 1 : 0;
   const t = hours / HOURS_PER_YEAR;
   const s = sigmaAnnual * Math.sqrt(t);
@@ -48,6 +54,11 @@ export function probAbove(spot: number, target: number, hours: number, sigmaAnnu
   return normalCdf(d2);
 }
 
+export function isUsableProb(p: number): boolean {
+  return Number.isFinite(p) && p >= 0 && p <= 1;
+}
+
 export function edge(prob: number, side: "yes" | "no", bestAsk: number): number {
+  if (!Number.isFinite(prob) || !Number.isFinite(bestAsk)) return Number.NaN;
   return (side === "yes" ? prob : 1 - prob) - bestAsk;
 }
