@@ -1,0 +1,37 @@
+import { decodePaymentResponseHeader, wrapFetchWithPayment, x402Client } from "@x402/fetch";
+import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
+import { ExactHederaScheme } from "@x402/hedera/exact/client";
+
+const id = process.env.CLIENT_ACCOUNT;
+const key = process.env.CLIENT_PRIVATE_KEY;
+if (!id || !key) throw new Error("CLIENT_ACCOUNT and CLIENT_PRIVATE_KEY are required");
+const url = process.env.RHIZO_URL ?? "http://localhost:3000";
+const network = process.env.NETWORK === "mainnet" ? "hedera:mainnet" : "hedera:testnet";
+
+const signer = createClientHederaSigner(id, PrivateKey.fromStringECDSA(key), { network });
+const client = new x402Client().register("hedera:*", new ExactHederaScheme(signer));
+const pay = wrapFetchWithPayment(fetch, client);
+
+const res = await pay(`${url}/v1/chat/completions`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({
+    model: process.env.MODEL ?? "nvidia/nemotron-3-super-120b",
+    messages: [{ role: "user", content: process.env.PROMPT ?? "Say hi in 5 words." }],
+  }),
+});
+
+const text = await res.text();
+let reply = text.slice(0, 300);
+try {
+  reply = JSON.parse(text).choices?.[0]?.message?.content ?? reply;
+} catch {}
+console.log("status:", res.status);
+console.log("reply:", reply);
+const header = res.headers.get("PAYMENT-RESPONSE");
+const settled = header ? decodePaymentResponseHeader(header) : null;
+console.log("PAYMENT-RESPONSE:", settled);
+if (settled?.transaction) {
+  const [acct, ts] = settled.transaction.split("@");
+  console.log(`hashscan: https://hashscan.io/testnet/transaction/${acct}-${ts?.replace(".", "-")}`);
+}
