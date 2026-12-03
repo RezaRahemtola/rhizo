@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { createApp } from "../../src/gateway/app.js";
 import { MODELS, type ModelSpec } from "../../src/gateway/models.js";
-import { buildPaymentMiddleware, USDC_ID } from "../../src/gateway/x402.js";
+import { buildPaymentMiddleware, FACILITATOR_RETRY_MS, USDC_ID } from "../../src/gateway/x402.js";
 
 const cfg = loadConfig({
   AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
@@ -151,5 +151,51 @@ describe("multi-network payment offers", () => {
     expect(f[net].settle).toHaveBeenCalledOnce();
     expect(f[other].verify).not.toHaveBeenCalled();
     expect(f[other].settle).not.toHaveBeenCalled();
+  });
+
+  it("boots and answers 503 when every facilitator is unreachable", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const dead = (n: string) => {
+      const f = stubFacilitator(n);
+      f.getSupported = vi.fn(async () => {
+        throw new Error("down");
+      });
+      return f;
+    };
+    const payment = await buildPaymentMiddleware(cfg, { testnet: dead("hedera:testnet"), mainnet: dead("hedera:mainnet") });
+    payment.stop();
+    const app = createApp({ cfg, upstream: vi.fn(), payment, onSettled: () => {} });
+    expect((await request(app).get("/health")).status).toBe(200);
+    const res = await request(app)
+      .post("/v1/chat/completions")
+      .send({ model: "nvidia/nemotron-3-super-120b", messages: [{ role: "user", content: "hi" }] });
+    expect(res.status).toBe(503);
+    expect(res.headers["payment-required"]).toBeUndefined();
+  });
+
+  it("offers a network again once its facilitator recovers", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const mainnet = stubFacilitator("hedera:mainnet");
+    const working = mainnet.getSupported;
+    mainnet.getSupported = vi.fn(async () => {
+      throw new Error("down");
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const payment = await buildPaymentMiddleware(cfg, { testnet: stubFacilitator("hedera:testnet"), mainnet });
+      const app = createApp({ cfg, upstream: vi.fn(), payment, onSettled: () => {} });
+      const model = "nvidia/nemotron-3-super-120b";
+      expect((await offers(app, model)).map((a) => a.network)).toEqual(["hedera:testnet"]);
+
+      mainnet.getSupported = working;
+      await vi.advanceTimersByTimeAsync(FACILITATOR_RETRY_MS);
+      expect((await offers(app, model)).map((a) => a.network)).toEqual(["hedera:testnet", "hedera:mainnet"]);
+      payment.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

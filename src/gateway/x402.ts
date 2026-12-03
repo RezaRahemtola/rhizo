@@ -40,30 +40,31 @@ function subsets(items: Env[]): Env[][] {
   return out;
 }
 
+export const FACILITATOR_RETRY_MS = 60_000;
+
+type Dispatch = { available: Env[]; bySet: Map<string, RequestHandler> };
+
 // One x402ResourceServer holds a facilitator client per network and routes verify/settle by the
 // network of the matched requirement. Route options cannot be filtered per request, so one
-// middleware per network subset is built up front and the model picks which one runs.
-// The server is initialized exactly once, before this resolves: initialize() clears the shared
-// supported-kind maps and must never run while requests are in flight. A network whose
-// facilitator did not report an exact kind is not offered for the life of the process.
-export async function buildPaymentMiddleware(
+// middleware per network subset is built and the model picks which one runs.
+// initialize() clears the server's shared supported-kind maps, so a server is initialized exactly
+// once, before any request reaches it; recovery builds a fresh server instead.
+async function buildDispatch(
   cfg: Config,
-  facilitators: Partial<Record<Env, FacilitatorClient>> = {},
-): Promise<RequestHandler> {
-  const configured = networksWithAccount(cfg).sort((a, b) => NETWORK_ORDER.indexOf(a) - NETWORK_ORDER.indexOf(b));
-  if (configured.length === 0) throw new Error("no enabled network has a Hedera account configured");
-
+  configured: Env[],
+  facilitators: Partial<Record<Env, FacilitatorClient>>,
+): Promise<Dispatch> {
   const server = new x402ResourceServer(
     configured.map((n) => facilitators[n] ?? new HTTPFacilitatorClient({ url: FACILITATOR_URL[n] })),
   );
   for (const n of configured) server.register(CAIP2[n], new ExactHederaScheme());
-  await server.initialize();
-
-  const available = configured.filter((n) => {
-    const ok = server.getSupportedKind(2, CAIP2[n], "exact") !== undefined;
-    if (!ok) console.error(`[x402] facilitator ${FACILITATOR_URL[n]} offers no exact kind for ${CAIP2[n]}; network disabled`);
-    return ok;
-  });
+  try {
+    await server.initialize();
+  } catch (err) {
+    console.error(`[x402] facilitator initialization failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    return { available: [], bySet: new Map() };
+  }
+  const available = configured.filter((n) => server.getSupportedKind(2, CAIP2[n], "exact") !== undefined);
 
   const bySet = new Map<string, RequestHandler>();
   for (const set of subsets(available)) {
@@ -88,8 +89,44 @@ export async function buildPaymentMiddleware(
       ),
     );
   }
+  return { available, bySet };
+}
 
-  return (req, res, next) => {
+// Never rejects for facilitator trouble: unavailable networks are not offered, and while any
+// enabled network is missing a fresh dispatch is retried in the background.
+export async function buildPaymentMiddleware(
+  cfg: Config,
+  facilitators: Partial<Record<Env, FacilitatorClient>> = {},
+): Promise<RequestHandler & { stop: () => void }> {
+  const configured = networksWithAccount(cfg).sort((a, b) => NETWORK_ORDER.indexOf(a) - NETWORK_ORDER.indexOf(b));
+  if (configured.length === 0) throw new Error("no enabled network has a Hedera account configured");
+
+  let current = await buildDispatch(cfg, configured, facilitators);
+  for (const n of configured.filter((c) => !current.available.includes(c))) {
+    console.error(`[x402] ${CAIP2[n]} unavailable via ${FACILITATOR_URL[n]}; retrying every ${FACILITATOR_RETRY_MS / 1000}s`);
+  }
+
+  let timer: NodeJS.Timeout | undefined;
+  let stopped = false;
+  const schedule = () => {
+    if (stopped || current.available.length === configured.length) return;
+    timer = setTimeout(async () => {
+      const fresh = await buildDispatch(cfg, configured, facilitators);
+      if (
+        fresh.available.length > current.available.length &&
+        current.available.every((n) => fresh.available.includes(n))
+      ) {
+        current = fresh;
+        console.log(`[x402] networks available: ${fresh.available.join(", ")}`);
+      }
+      schedule();
+    }, FACILITATOR_RETRY_MS);
+    timer.unref();
+  };
+  schedule();
+
+  const handler: RequestHandler = (req, res, next) => {
+    const { available, bySet } = current;
     const model = (res.locals as Partial<GatewayLocals>).model;
     const set = available.filter((n) => !model || model.networks.includes(n));
     const mw = bySet.get(set.join(","));
@@ -99,4 +136,10 @@ export async function buildPaymentMiddleware(
     }
     return mw(req, res, next);
   };
+  return Object.assign(handler, {
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+    },
+  });
 }
