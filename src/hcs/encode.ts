@@ -1,0 +1,71 @@
+import type { DecisionRow } from "../db/decisions.js";
+import type { LedgerRow } from "../db/ledger.js";
+
+const MAX_BYTES = 1024;
+const ELLIPSIS = "…";
+const TRUNCATABLE = ["why", "p"] as const;
+
+type Message = Record<string, unknown>;
+
+const fits = (m: Message) => Buffer.byteLength(JSON.stringify(m), "utf8") <= MAX_BYTES;
+
+// Drops null/undefined fields, then shortens `why` and `p` (in that order) by code point until the
+// UTF-8 size is within the HCS message budget.
+function compact(m: Message): string {
+  const msg: Message = Object.fromEntries(Object.entries(m).filter(([, v]) => v != null));
+  for (const field of TRUNCATABLE) {
+    if (fits(msg)) break;
+    const value = msg[field];
+    if (typeof value !== "string") continue;
+    const points = Array.from(value);
+    let lo = 0;
+    let hi = points.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (fits({ ...msg, [field]: points.slice(0, mid).join("") + ELLIPSIS })) lo = mid;
+      else hi = mid - 1;
+    }
+    msg[field] = points.slice(0, lo).join("") + ELLIPSIS;
+  }
+  return JSON.stringify(msg);
+}
+
+export function encodeLedger(row: LedgerRow): string {
+  return compact({
+    v: 1,
+    t: row.kind,
+    ts: row.ts,
+    id: row.id,
+    env: row.env,
+    amt: row.amount,
+    asset: row.asset,
+    chain: row.chain,
+    tx: row.txId,
+    why: row.note,
+  });
+}
+
+function paramField(params: string | null, key: "px" | "edge"): number | undefined {
+  if (!params) return undefined;
+  try {
+    const v = (JSON.parse(params) as Record<string, unknown> | null)?.[key];
+    return typeof v === "number" ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function encodeDecision(row: DecisionRow): string {
+  return compact({
+    v: 1,
+    t: "decision",
+    ts: row.ts,
+    id: row.id,
+    env: row.env,
+    act: row.action,
+    p: row.params,
+    px: paramField(row.params, "px"),
+    edge: paramField(row.params, "edge"),
+    why: row.reasoning,
+  });
+}

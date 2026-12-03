@@ -37,3 +37,41 @@ export function insertDecision(db: Db, d: DecisionInput): number {
 export function updateDecisionOutcome(db: Db, id: number, outcome: string, guardResult: string): void {
   db.prepare(`UPDATE decisions SET outcome = ?, guard_result = ? WHERE id = ?`).run(outcome, guardResult, id);
 }
+
+export type DecisionRow = {
+  id: number;
+  cycleId: string;
+  ts: string;
+  env: Env;
+  action: string;
+  /** JSON string. */
+  params: string | null;
+  reasoning: string | null;
+  inputsDigest: string | null;
+  guardResult: string | null;
+  outcome: string | null;
+  hcsTopic: string | null;
+  hcsSeq: number | null;
+};
+
+export function toDecisionRow(r: any): DecisionRow {
+  return {
+    id: r.id,
+    cycleId: r.cycle_id,
+    ts: r.ts,
+    env: r.env,
+    action: r.action,
+    params: r.params,
+    reasoning: r.reasoning,
+    inputsDigest: r.inputs_digest,
+    guardResult: r.guard_result,
+    outcome: r.outcome,
+    hcsTopic: r.hcs_topic,
+    hcsSeq: r.hcs_seq,
+  };
+}
+
+export function getDecision(db: Db, id: number): DecisionRow | undefined {
+  const r = db.prepare(`SELECT * FROM decisions WHERE id = ?`).get(id);
+  return r ? toDecisionRow(r) : undefined;
+}

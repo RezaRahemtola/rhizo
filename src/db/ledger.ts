@@ -1,4 +1,5 @@
 import type { Env } from "../config.js";
+import { toDecisionRow, type DecisionRow } from "./decisions.js";
 import type { Db } from "./index.js";
 
 export type LedgerKind =
@@ -103,10 +104,10 @@ export function setHcsSeq(db: Db, table: "ledger_entries" | "decisions", id: num
 }
 
 export function unpublished(db: Db, table: "ledger_entries", limit: number): LedgerRow[];
-export function unpublished(db: Db, table: "decisions", limit: number): Record<string, unknown>[];
+export function unpublished(db: Db, table: "decisions", limit: number): DecisionRow[];
 export function unpublished(db: Db, table: "ledger_entries" | "decisions", limit: number) {
   const rows = db.prepare(`SELECT * FROM ${table} WHERE hcs_seq IS NULL ORDER BY id LIMIT ?`).all(limit) as Record<string, unknown>[];
-  return table === "ledger_entries" ? rows.map(toLedgerRow) : rows;
+  return table === "ledger_entries" ? rows.map(toLedgerRow) : rows.map(toDecisionRow);
 }
 
 function toLedgerRow(r: any): LedgerRow {
