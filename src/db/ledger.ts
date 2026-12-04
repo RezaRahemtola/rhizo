@@ -78,8 +78,12 @@ export type Summary = {
   revenueUsd: number;
   costsUsd: number;
   tradingPnlUsd: number;
+  /** Owner payments minus refunds. */
   ownerRevenueUsd: number;
   ownerRequests: number;
+  /** Upstream cost of owner requests; excluded from costsUsd. */
+  ownerCostUsd: number;
+  ownerNetUsd: number;
   capitalInUsd: number;
   capitalOutUsd: number;
   netUsd: number;
@@ -190,9 +194,11 @@ const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 // Cost kinds are recorded negative; abs() keeps the sum correct if a caller records them positive.
 // Transfers, owner revenue and capital rows are excluded from revenue, costs, P&L and external counts;
-// owner revenue and capital have their own fields. Sales: usd_value is paid minus refund; their
-// upstream cost (owner sales included, it is spent either way) counts as a cost. Legacy revenue,
-// refund and upstream_cost rows from before sales existed are still summed.
+// owner revenue and capital have their own fields. Sales: usd_value is paid minus refund. Everything
+// about owner requests (payments, refunds, upstream cost) goes to the owner fields, so revenue,
+// costs and net reflect external customers only. Legacy revenue, refund and upstream_cost rows from
+// before sales existed are still summed; a legacy upstream_cost row is an owner cost when its
+// request_id belongs to an owner_revenue row.
 export function summary(db: Db, env: Env): Summary {
   const sum = (where: string) =>
     (db.prepare(`SELECT COALESCE(SUM(usd_value), 0) AS v FROM ledger_entries WHERE env = ? AND ${where}`).get(env) as { v: number }).v;
@@ -211,16 +217,21 @@ export function summary(db: Db, env: Env): Summary {
   const revenueUsd = round6(
     sum("kind IN ('revenue', 'sale')") - sumAbs(`kind = 'refund' AND (note IS NULL OR NOT ${ownerNote})`),
   );
+  const ownerLegacyCost = `kind = 'upstream_cost' AND request_id IN (SELECT request_id FROM ledger_entries WHERE kind = 'owner_revenue' AND request_id IS NOT NULL)`;
   const costsUsd = round6(
-    sumAbs("kind IN ('upstream_cost','agent_inference_cost','hedera_fee','trading_fee','bridge','swap')") +
-      sumText("upstream_cost", "kind IN ('sale', 'owner_sale')"),
+    sumAbs(`kind IN ('upstream_cost','agent_inference_cost','hedera_fee','trading_fee','bridge','swap') AND NOT (${ownerLegacyCost})`) +
+      sumText("upstream_cost", "kind = 'sale'"),
   );
+  const ownerRevenueUsd = round6(sum("kind IN ('owner_revenue', 'owner_sale')") - sumAbs(`kind = 'refund' AND ${ownerNote}`));
+  const ownerCostUsd = round6(sumAbs(ownerLegacyCost) + sumText("upstream_cost", "kind = 'owner_sale'"));
   const tradingPnlUsd = round6(sum("kind IN ('trade_open','trade_close','trade_settlement')"));
   return {
     revenueUsd,
     costsUsd,
     tradingPnlUsd,
-    ownerRevenueUsd: round6(sum("kind IN ('owner_revenue', 'owner_sale')") - sumAbs(`kind = 'refund' AND ${ownerNote}`)),
+    ownerRevenueUsd,
+    ownerCostUsd,
+    ownerNetUsd: round6(ownerRevenueUsd - ownerCostUsd),
     ownerRequests: count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND kind IN ('owner_revenue', 'owner_sale')`),
     capitalInUsd: round6(sumAbs("kind = 'capital_in'")),
     capitalOutUsd: round6(sumAbs("kind = 'capital_out'")),

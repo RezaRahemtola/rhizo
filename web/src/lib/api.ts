@@ -32,6 +32,8 @@ export type Summary = {
   tradingPnlUsd: number;
   ownerRevenueUsd: number;
   ownerRequests: number;
+  ownerCostUsd: number;
+  ownerNetUsd: number;
   capitalInUsd: number;
   capitalOutUsd: number;
   netUsd: number;

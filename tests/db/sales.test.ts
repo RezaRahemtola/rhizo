@@ -133,13 +133,36 @@ describe("summary with sales", () => {
     insertEntry(db, { env: "mainnet", kind: "owner_revenue", chain: "hedera", asset: "USDC", amount: "0.002000", usdValue: 0.002, txId: "0.0.1@4.4", counterparty: "0.0.10975876" });
     const s = summary(db, "mainnet");
     expect(s.revenueUsd).toBe(0.008);
-    expect(s.costsUsd).toBe(0.007);
+    expect(s.costsUsd).toBe(0.002);
+    expect(s.netUsd).toBe(0.006);
     expect(s.ownerRevenueUsd).toBe(0.015517);
+    expect(s.ownerCostUsd).toBe(0.005);
+    expect(s.ownerNetUsd).toBe(0.010517);
     expect(s.ownerRequests).toBe(2);
     expect(s.paidRequests).toBe(2);
     expect(s.uniquePayers).toBe(2);
     expect(s.ownerPayers).toBe(1);
     expect(s.hederaTxCount).toBe(5);
+  });
+});
+
+describe("summary owner split", () => {
+  it("keeps owner sales and legacy owner upstream costs out of external revenue, costs and net", () => {
+    const owner = beginSale(db, start({ owner: true, payer: "0.0.10975876" }));
+    finalizeSale(db, owner, { upstreamCostAtomic: 2000n, upstreamTx: "0xabc", refundAtomic: 9264n, refundTx: "0.0.5678@1.1" });
+    insertEntry(db, { env: "mainnet", kind: "owner_revenue", chain: "hedera", asset: "USDC", amount: "0.013517", usdValue: 0.013517, txId: "0.0.1@7.7", requestId: "legacy-owner", note: "owner payment" });
+    insertEntry(db, { env: "mainnet", kind: "upstream_cost", chain: "base", asset: "USDC", amount: "-0.002000", usdValue: -0.002, requestId: "legacy-owner" });
+    insertEntry(db, { env: "mainnet", kind: "refund", chain: "hedera", asset: "USDC", amount: "-0.010117", usdValue: -0.010117, requestId: "legacy-owner", note: "owner payment" });
+    insertEntry(db, { env: "mainnet", kind: "revenue", chain: "hedera", asset: "USDC", amount: "0.006000", usdValue: 0.006, txId: "0.0.1@8.8", requestId: "legacy-ext", counterparty: "0.0.5" });
+    insertEntry(db, { env: "mainnet", kind: "upstream_cost", chain: "base", asset: "USDC", amount: "-0.005000", usdValue: -0.005, requestId: "legacy-ext" });
+    const s = summary(db, "mainnet");
+    expect(s.revenueUsd).toBe(0.006);
+    expect(s.costsUsd).toBe(0.005);
+    expect(s.netUsd).toBe(0.001);
+    expect(s.ownerRequests).toBe(2);
+    expect(s.ownerRevenueUsd).toBe(0.007653);
+    expect(s.ownerCostUsd).toBe(0.004);
+    expect(s.ownerNetUsd).toBe(0.003653);
   });
 });
 

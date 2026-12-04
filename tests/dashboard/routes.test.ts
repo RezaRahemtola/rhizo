@@ -38,6 +38,8 @@ describe("dashboard api", () => {
       tradingPnlUsd: 0,
       ownerRevenueUsd: 0,
       ownerRequests: 0,
+      ownerCostUsd: 0,
+      ownerNetUsd: 0,
       capitalInUsd: 0,
       capitalOutUsd: 0,
       netUsd: 0.002,
@@ -110,10 +112,10 @@ describe("dashboard api", () => {
         decisionsTopic: "0.0.701",
         usdcToken: "0.0.429274",
         facilitator: "https://x402.org/facilitator",
-        pricePerRequestUsd: 0.002,
+        pricePerRequestUsd: 0.005,
       },
     ]);
-    expect(res.body.pricePerRequestUsd).toBe(0.002);
+    expect(res.body.pricePerRequestUsd).toBe(0.005);
     expect(res.body.publicUrl).toBe(cfg.publicUrl);
     expect(res.body.mirrorNode.mainnet).toBe("https://mainnet.mirrornode.hedera.com");
     expect(JSON.stringify(res.body)).not.toContain("11".repeat(32));
