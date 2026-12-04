@@ -59,7 +59,7 @@ function AmountCell({ row: r }: { row: LedgerEntry }) {
     const net = r.margin == null ? null : Number(r.margin);
     return (
       <TableCell className={cn("text-right font-mono tabular", net != null && (net > 0 ? "text-positive" : net < 0 && "text-negative"))}>
-        <span title={`paid ${r.amount} ${r.asset}`}>{net == null ? "unknown" : usd(net, true)}</span>
+        <span title={`paid ${plainAmount(r.amount)} ${r.asset}`}>{net == null ? "unknown" : usd(net, true)}</span>
       </TableCell>
     );
   }
@@ -129,13 +129,19 @@ function SaleDetails({ row: r }: { row: LedgerEntry }) {
   const upstreamUnknown = r.upstreamCost == null;
   const upstream = n(r.upstreamCost);
   const net = r.margin == null ? null : Number(r.margin);
+  const hbar = r.asset === "HBAR";
+  const paidUsd = r.paidUsd == null ? null : Number(r.paidUsd);
+  const refundUsd = paidUsd != null && n(r.amount) > 0 ? (refund / n(r.amount)) * paidUsd : null;
+  const hbarUsd = (v: number | null) => v != null && <span className="text-xs text-muted-foreground">≈ {exact(v)}</span>;
   return (
     <>
-      <SubRow column label="Customer payment" amount={exact(n(r.amount))}>
+      <SubRow column label="Customer payment" amount={hbar ? `${plainAmount(r.amount)} ℏ` : exact(n(r.amount))}>
+        {hbar && hbarUsd(paidUsd)}
         <TxLink url={r.explorerUrl} tx={r.txId} pending={r.linkStatus === "pending" ? "pending" : undefined} />
       </SubRow>
       {refund > 0 && (
-        <SubRow column label="Refund" amount={exact(-refund)} tone="negative">
+        <SubRow column label="Refund" amount={hbar ? `−${plainAmount(r.refundAmount ?? "0")} ℏ` : exact(-refund)} tone="negative">
+          {hbar && hbarUsd(refundUsd)}
           <TxLink url={r.refundExplorerUrl} tx={r.refundTx} pending="no transaction" />
         </SubRow>
       )}

@@ -63,3 +63,11 @@ curl -i ${apiUrl}/v1/chat/completions \\
   -d '{"model":"${model}","messages":[{"role":"user","content":"hi"}]}'
 `;
 }
+
+export function hbarSnippet(network: string): string {
+  return `// Opt in to HBAR; clients pay USDC by default. maxAmountPerPayment is in tinybars (20 HBAR).
+client
+  .setSpendControls({ allowedAssets: [{ network: "hedera:${network}", asset: "0.0.0", maxAmountPerPayment: "2000000000" }] })
+  .registerPolicy((_v, reqs) => reqs.filter((r) => r.asset === "0.0.0"));
+`;
+}

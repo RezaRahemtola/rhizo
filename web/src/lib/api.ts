@@ -114,6 +114,8 @@ export type LedgerEntry = HcsLinks & {
   asset: string;
   amount: string;
   usdValue: number;
+  /** Sale rows: USD value of the payment. `amount` and `refundAmount` are in `asset` (USDC or HBAR). */
+  paidUsd?: string | null;
   counterparty: string | null;
   txId: string | null;
   explorerUrl: string | null;

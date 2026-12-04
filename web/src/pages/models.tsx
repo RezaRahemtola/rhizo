@@ -193,7 +193,7 @@ export function ModelsPage() {
         <div>
           <h1 className="text-3xl font-semibold tracking-tight">Models</h1>
           <p className="mt-1 text-muted-foreground">
-            {q.data ? `${onEnv.length} models on ${env}.` : `Models on ${env}.`} Pay per call in USDC, no account.
+            {q.data ? `${onEnv.length} models on ${env}.` : `Models on ${env}.`} Pay per call in USDC or HBAR, no account. Prices are in USD; HBAR: USD price +2% at the live rate.
           </p>
         </div>
         <ExternalLink href={`${API_URL}/v1/models`} className="text-sm text-muted-foreground">
@@ -209,7 +209,7 @@ export function ModelsPage() {
         <div className="rounded-lg border bg-card p-4">
           <dt className="font-medium">Usage</dt>
           <dd className="mt-1 text-pretty text-muted-foreground">
-            You pay upfront for the worst case. Rhizo refunds what the call did not use, in the same USDC.
+            You pay upfront for the worst case. Rhizo refunds what the call did not use, in the asset you paid with.
           </dd>
         </div>
         <div className="rounded-lg border bg-card p-4">

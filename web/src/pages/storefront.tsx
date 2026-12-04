@@ -27,7 +27,7 @@ import { compact, hashscan, int, tokens, usd } from "@/lib/format";
 import { featuredModels, onNetwork } from "@/lib/model-filter";
 import { useNetwork } from "@/lib/network";
 import { useModels, useSummary } from "@/lib/queries";
-import { curlSnippet, installSnippet, openaiInstallSnippet, openaiSnippet, tsSnippet } from "@/lib/snippets";
+import { curlSnippet, hbarSnippet, installSnippet, openaiInstallSnippet, openaiSnippet, tsSnippet } from "@/lib/snippets";
 
 const FEATURED = [
   "anthropic/claude-opus-5.5",
@@ -46,8 +46,8 @@ const STEPS = [
   },
   {
     icon: KeyRoundIcon,
-    title: "Sign a USDC payment",
-    body: "Your x402 client signs a USDC transfer on Hedera and retries. A facilitator settles it on-chain in seconds.",
+    title: "Sign a payment",
+    body: "Your x402 client signs a USDC or HBAR transfer on Hedera and retries. HBAR: USD price +2% at the live rate. A facilitator settles it on-chain in seconds.",
   },
   {
     icon: FileCheck2Icon,
@@ -79,7 +79,7 @@ function Hero() {
           </h1>
           <p className="max-w-xl text-lg text-pretty text-muted-foreground">
             Rhizo is an agent with its own Hedera account. It sells OpenAI-compatible chat completions for{" "}
-            <span className="font-mono text-foreground">{priceUsd !== undefined ? usd(priceUsd) : "$0.002"}</span> in USDC per call over
+            <span className="font-mono text-foreground">{priceUsd !== undefined ? usd(priceUsd) : "$0.002"}</span> per call in USDC or HBAR over
             x402, buys inference upstream, and publishes every payment and decision to Hedera Consensus Service.
           </p>
           <div className="flex flex-wrap gap-3">
@@ -252,7 +252,7 @@ function Quickstart() {
           <ul className="flex flex-col gap-2 text-sm text-muted-foreground">
             <li className="flex gap-2">
               <CircleDollarSignIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-spore" />
-              You need a Hedera {env} account with USDC associated and funded.
+              You need a Hedera {env} account with USDC associated and funded, or HBAR.
             </li>
             <li className="flex gap-2">
               <KeyRoundIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-spore" />
@@ -264,6 +264,7 @@ function Quickstart() {
           <TabsList>
             <TabsTrigger value="openai">OpenAI SDK</TabsTrigger>
             <TabsTrigger value="ts">TypeScript (fetch)</TabsTrigger>
+            <TabsTrigger value="hbar">Pay in HBAR</TabsTrigger>
             <TabsTrigger value="curl">curl</TabsTrigger>
           </TabsList>
           <TabsContent value="openai" className="flex flex-col gap-3">
@@ -273,6 +274,12 @@ function Quickstart() {
           <TabsContent value="ts" className="flex flex-col gap-3">
             <CodeBlock code={installSnippet} lang="sh" title="Install" />
             <CodeBlock code={tsSnippet(publicUrl, env, model)} title="pay.ts" />
+          </TabsContent>
+          <TabsContent value="hbar" className="flex flex-col gap-3">
+            <p className="text-sm text-muted-foreground">
+              Prices stay in USD; HBAR: USD price +2% at the live rate. Clients pay USDC by default, so HBAR is an opt-in. Add this to the TypeScript setup.
+            </p>
+            <CodeBlock code={hbarSnippet(env)} title="hbar.ts" />
           </TabsContent>
           <TabsContent value="curl">
             <CodeBlock code={curlSnippet(publicUrl, model)} lang="sh" title="Shell" />
