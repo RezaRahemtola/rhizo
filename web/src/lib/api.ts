@@ -29,10 +29,19 @@ export type GasItem = {
   explorerUrl: string;
 };
 
+export type GasCategory = {
+  key: string;
+  label: string;
+  count: number;
+  feeHbar: string;
+  feeUsd: number;
+};
+
 export type GasDetails = {
   totalHbar: string | null;
   totalUsd: number | null;
   count: number;
+  categories: GasCategory[];
   items: GasItem[];
   truncated: boolean;
 };

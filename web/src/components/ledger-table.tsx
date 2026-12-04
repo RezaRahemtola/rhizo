@@ -110,12 +110,15 @@ function TxLink({ url, tx, pending }: { url: string | null | undefined; tx: stri
 // Full precision with trailing zeros trimmed down to cents, so $0.014264 is not rounded to $0.0143.
 const exact = (v: number, signed = false) => usdExact(v, signed).replace(/(\.\d\d\d*?)0+$/, "$1");
 
-function SubRow({ label, amount, tone, children }: { label: string; amount?: string; tone?: "positive" | "negative"; children?: ReactNode }) {
+// `column` right-aligns the amount in a narrow column so a group of sub-rows lines up.
+function SubRow({ label, amount, tone, column, children }: { label: string; amount?: string; tone?: "positive" | "negative"; column?: boolean; children?: ReactNode }) {
   return (
-    <li className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 py-1.5 text-sm">
-      <span className="w-44 shrink-0 text-muted-foreground">{label}</span>
-      <span className={cn("w-28 shrink-0 font-mono tabular sm:text-right", !amount && "max-sm:hidden", tone === "positive" && "text-positive", tone === "negative" && "text-negative")}>{amount}</span>
-      {children && <span className="min-w-0 break-words">{children}</span>}
+    <li className="grid grid-cols-[8.5rem_minmax(0,1fr)] items-baseline gap-x-3 py-1.5 text-sm sm:grid-cols-[11rem_minmax(0,1fr)]">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+        {amount && <span className={cn("font-mono tabular", column && "min-w-24 sm:text-right", tone === "positive" && "text-positive", tone === "negative" && "text-negative")}>{amount}</span>}
+        {children && <span className="min-w-0 break-words">{children}</span>}
+      </span>
     </li>
   );
 }
@@ -128,20 +131,20 @@ function SaleDetails({ row: r }: { row: LedgerEntry }) {
   const net = r.margin == null ? null : Number(r.margin);
   return (
     <>
-      <SubRow label="Customer payment" amount={exact(n(r.amount))}>
+      <SubRow column label="Customer payment" amount={exact(n(r.amount))}>
         <TxLink url={r.explorerUrl} tx={r.txId} pending={r.linkStatus === "pending" ? "pending" : undefined} />
       </SubRow>
       {refund > 0 && (
-        <SubRow label="Refund" amount={exact(-refund)} tone="negative">
+        <SubRow column label="Refund" amount={exact(-refund)} tone="negative">
           <TxLink url={r.refundExplorerUrl} tx={r.refundTx} pending="no transaction" />
         </SubRow>
       )}
       {(upstreamUnknown || upstream > 0) && (
-        <SubRow label={r.upstreamProvider ? `Upstream (${PROVIDER_NAME[r.upstreamProvider] ?? r.upstreamProvider})` : "Upstream"} amount={upstreamUnknown ? "unknown" : exact(-upstream)} tone={upstreamUnknown ? undefined : "negative"}>
+        <SubRow column label={r.upstreamProvider ? `Upstream (${PROVIDER_NAME[r.upstreamProvider] ?? r.upstreamProvider})` : "Upstream"} amount={upstreamUnknown ? "unknown" : exact(-upstream)} tone={upstreamUnknown ? undefined : "negative"}>
           {!upstreamUnknown && <TxLink url={r.upstreamExplorerUrl} tx={r.upstreamTx} pending="computed, link pending" />}
         </SubRow>
       )}
-      <SubRow label="Net" amount={net == null ? "unknown" : exact(net, true)} tone={net != null && net !== 0 ? (net > 0 ? "positive" : "negative") : undefined} />
+      <SubRow column label="Net" amount={net == null ? "unknown" : exact(net, true)} tone={net != null && net !== 0 ? (net > 0 ? "positive" : "negative") : undefined} />
     </>
   );
 }
@@ -168,7 +171,7 @@ function SetupDetails({ row: r }: { row: LedgerEntry }) {
       <SubRow label="Type">
         <span className="text-xs">
           {r.note}
-          {r.gasType && <span className="ml-1.5 font-mono text-muted-foreground">{r.gasType}</span>}
+          {r.gasType && <span className="ml-1.5 font-mono text-muted-foreground max-sm:ml-0 max-sm:block">{r.gasType}</span>}
         </span>
       </SubRow>
       <SubRow label="Fee" amount={`${plainAmount(r.amount)} ${r.asset}`} />
@@ -208,7 +211,7 @@ function LedgerRow({ row: r, onChain, open, onToggle }: { row: LedgerEntry; onCh
           </time>
         </TableCell>
         <TableCell>
-          {KIND_LABEL[r.kind] ?? r.kind}
+          {isSetup(r) ? (r.note ? `Setup costs (${r.note})` : "Setup costs") : (KIND_LABEL[r.kind] ?? r.kind)}
           {r.saleStatus && r.saleStatus !== "final" && <span className="ml-1 text-xs text-muted-foreground">({r.saleStatus.replace("_", " ")})</span>}
           {r.model && <span className="block font-mono text-xs text-muted-foreground">{r.model}</span>}
         </TableCell>

@@ -81,7 +81,7 @@ export const KIND_LABEL: Record<string, string> = {
   owner_revenue: "Owner revenue",
   capital_in: "Capital in",
   capital_out: "Capital out",
-  setup_cost: "Setup cost",
+  setup_cost: "Setup costs",
 };
 
 // Hedera ids keep the payer account and the nanos tail: 0.0.105…@…6542. Hashes keep 0xd021…fea7.

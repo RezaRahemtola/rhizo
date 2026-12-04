@@ -1,20 +1,20 @@
-import { ExternalLinkIcon, InfoIcon } from "lucide-react";
+import { InfoIcon } from "lucide-react";
 import { useState } from "react";
 import { ExternalLink } from "@/components/external-link";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { type Env } from "@/lib/api";
-import { hashscan, relTime, usd } from "@/lib/format";
+import { hashscan, usd, usdExact } from "@/lib/format";
 import { useGasDetails } from "@/lib/queries";
 
-// Short HBAR amount: at most 4 decimals, trailing zeros trimmed, "<0.0001" below that.
-function shortHbar(v: string): string {
+// HBAR with 2 to 4 decimals.
+function fmtHbar(v: string): string {
   const n = Number(v);
   if (n > 0 && n < 0.0001) return "<0.0001";
-  return n.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+  return n.toFixed(4).replace(/(\.\d\d)0+$/, "$1").replace(/(\.\d\d\d)0$/, "$1");
 }
 
 // Opens on mouse hover and on click or tap (touch has no hover); a click pins it open.
-export function GasInfo({ hbar, env, account }: { hbar: string; env: Env; account?: string }) {
+export function GasInfo({ hbar, usdTotal, env, account }: { hbar: string; usdTotal: number; env: Env; account?: string }) {
   const [hover, setHover] = useState(false);
   const [pinned, setPinned] = useState(false);
   const mouse = (fn: () => void) => (e: React.PointerEvent) => {
@@ -22,7 +22,7 @@ export function GasInfo({ hbar, env, account }: { hbar: string; env: Env; accoun
   };
   const open = hover || pinned;
   const details = useGasDetails(env, open);
-  const items = details.data?.items ?? [];
+  const categories = details.data?.categories ?? [];
   return (
     <Popover
       open={open}
@@ -53,33 +53,29 @@ export function GasInfo({ hbar, env, account }: { hbar: string; env: Env; accoun
         onPointerEnter={mouse(() => setHover(true))}
         onPointerLeave={mouse(() => setHover(false))}
       >
-        <p>
-          ≈ <span className="font-mono">{Number(hbar).toFixed(2)}</span> HBAR paid in network fees by the agent
-        </p>
-        {details.isPending && <p className="mt-2 text-muted-foreground">Loading transactions…</p>}
-        {details.isError && <p className="mt-2 text-muted-foreground">Could not load transactions.</p>}
-        {items.length > 0 && (
-          <ul className="mt-2 max-h-64 divide-y overflow-y-auto overscroll-contain border-y" aria-label="Network fee transactions">
-            {items.map((it) => (
-              <li key={it.explorerUrl} className="flex items-center gap-2 py-1.5">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate">{it.label}</div>
-                  <div className="text-muted-foreground" title={new Date(it.consensusTimestamp).toLocaleString()}>
-                    {relTime(it.consensusTimestamp)}
-                  </div>
-                </div>
-                <div className="text-right font-mono tabular-nums">
-                  <div>{shortHbar(it.feeHbar)} ℏ</div>
-                  <div className="text-muted-foreground">{usd(it.feeUsd)}</div>
-                </div>
-                <ExternalLink href={it.explorerUrl} aria-label={`${it.label} on HashScan`} title="View on HashScan" icon={false} className="p-1 text-muted-foreground">
-                  <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-                </ExternalLink>
+        <p className="font-medium">Network fees paid by the agent</p>
+        {details.isPending && <p className="mt-2 text-muted-foreground">Loading…</p>}
+        {details.isError && <p className="mt-2 text-muted-foreground">Could not load the breakdown.</p>}
+        {categories.length > 0 && (
+          <ul className="mt-2 divide-y border-y font-mono tabular-nums" aria-label="Network fees by category">
+            {categories.map((c) => (
+              <li key={c.key} className="grid grid-cols-[1fr_auto_auto] items-baseline gap-x-3 py-1.5">
+                <span className="font-sans">
+                  {c.label} <span className="text-muted-foreground">×{c.count}</span>
+                </span>
+                <span className="text-right">{fmtHbar(c.feeHbar)} ℏ</span>
+                <span className="w-16 text-right text-muted-foreground">{usd(c.feeUsd)}</span>
               </li>
             ))}
           </ul>
         )}
-        {details.data?.truncated && <p className="mt-1 text-muted-foreground">Showing the latest {items.length} of {details.data.count}.</p>}
+        <p className="mt-2 grid grid-cols-[1fr_auto_auto] items-baseline gap-x-3 font-mono font-medium tabular-nums">
+          <span className="font-sans">Total</span>
+          <span>{fmtHbar(hbar)} ℏ</span>
+          <span className="w-16 text-right">
+            {usdExact(usdTotal)}
+          </span>
+        </p>
         {account && (
           <ExternalLink href={hashscan.account(env, account)} className="mt-2 font-mono">
             {account} on HashScan
