@@ -4,7 +4,7 @@ import { basescanTx } from "../explorer.js";
 import { BASE_USDC } from "./balance.js";
 
 /**
- * Links computed-cost sales (x402 `upto` settles in the background, so no upstream tx is known at
+ * Links computed-cost sales and agent inference costs (x402 `upto` settles in the background, so no upstream tx is known at
  * sale time) to the Base USDC transfer that paid them. Matching is on the Transfer event (from the
  * agent, amount == cost, to == payTo), never on the tx sender: Permit2 or a facilitator may submit it.
  * Database only: the sale was already published to HCS once with its cost.
@@ -75,7 +75,7 @@ export function createUpstreamLinker(deps: LinkerDeps) {
     const rows = db
       .prepare(
         `SELECT id, ts, upstream_cost AS cost, upstream_pay_to AS payTo FROM ledger_entries
-         WHERE env = 'mainnet' AND kind IN ('sale', 'owner_sale') AND upstream_link = 'pending'
+         WHERE env = 'mainnet' AND kind IN ('sale', 'owner_sale', 'agent_inference_cost') AND upstream_link = 'pending'
            AND CAST(upstream_cost AS REAL) > 0 AND upstream_tx IS NULL
          ORDER BY ts, id`,
       )
@@ -163,7 +163,10 @@ export function createUpstreamLinker(deps: LinkerDeps) {
       .all() as Transfer[];
     const used = new Set<string>();
     const link = db.prepare(
-      `UPDATE ledger_entries SET upstream_tx = ?, upstream_explorer_url = ?, upstream_link = 'linked', link_status = 'linked' WHERE id = ?`,
+      `UPDATE ledger_entries SET upstream_tx = @tx, upstream_explorer_url = @url, upstream_link = 'linked', link_status = 'linked',
+         tx_id = CASE WHEN kind = 'agent_inference_cost' THEN @tx ELSE tx_id END,
+         explorer_url = CASE WHEN kind = 'agent_inference_cost' THEN @url ELSE explorer_url END
+       WHERE id = @id`,
     );
     const unmatched = db.prepare(`UPDATE ledger_entries SET upstream_link = 'unmatched' WHERE id = ?`);
     let linked = 0;
@@ -180,7 +183,7 @@ export function createUpstreamLinker(deps: LinkerDeps) {
       const hit = (!s.payTo && fits.find((t) => known.has(t.to_addr))) || fits[0];
       if (hit) {
         used.add(hit.tx_hash);
-        link.run(hit.tx_hash, basescanTx(hit.tx_hash), s.id);
+        link.run({ tx: hit.tx_hash, url: basescanTx(hit.tx_hash), id: s.id });
         linked++;
       } else if (caughtUp && now() - s.ts > UNMATCHED_AFTER_MS) {
         unmatched.run(s.id);

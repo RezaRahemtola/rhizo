@@ -1,24 +1,24 @@
-import type OpenAI from "openai";
 import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { formatUsdc, insertEntry } from "../db/ledger.js";
 import { basescanTx } from "../explorer.js";
-import type { Usage } from "../gateway/pricing.js";
-import type { Payment } from "../base/x402client.js";
+import type { ChatBody, Usage } from "../gateway/pricing.js";
 import { ACTION_ARGS, type Action, type ToolDef } from "./actions.js";
 
-/** USD per token as the upstream bills them. */
-export type TokenPrices = { inPrice: number; outPrice: number; cachedPrice?: number };
+/** What the upstream took for one call, at cost. */
+export type InferenceSpend = { costAtomic: bigint; tx?: string; payTo?: string };
+
+export type Completion = { status: number; json: any; spend?: InferenceSpend };
+
+/** One chat completion through the gateway's upstream routing. A thrown error may carry `spend`. */
+export type CompleteFn = (body: ChatBody) => Promise<Completion>;
 
 export type DecideDeps = {
-  client: OpenAI;
+  complete: CompleteFn;
   model: string;
   db: Db;
   env: Env;
-  /** Fallback for `costUsd` when no settled payment is available. */
-  prices?: TokenPrices;
-  /** Returns the payment settled for the call just made (see `PaidFetch.takePayment`). */
-  takePayment?: () => Payment | undefined;
+  maxTokens?: number;
 };
 
 export type DecideResult = { actions: Action[]; reasoning: string; usage: Usage; costUsd: number };
@@ -35,69 +35,74 @@ function toAction(name: string, rawArgs: string, offered: Set<string>): Action {
   }
 }
 
-function usageCostUsd(usage: Usage, p: TokenPrices): number {
-  const cached = Math.min(usage.prompt_tokens_details?.cached_tokens ?? 0, usage.prompt_tokens);
-  return (
-    (usage.prompt_tokens - cached) * p.inPrice +
-    cached * (p.cachedPrice ?? p.inPrice) +
-    usage.completion_tokens * p.outPrice
+/**
+ * Records the agent's own inference as `agent_inference_cost` at cost (no markup). Without a Base tx
+ * the row stays pending with its pay-to, so the upstream linker can attach the transfer later.
+ */
+export function recordInferenceCost(db: Db, env: Env, model: string, spend: InferenceSpend): number {
+  const id = insertEntry(db, {
+    env,
+    kind: "agent_inference_cost",
+    chain: "base",
+    asset: "USDC",
+    amount: formatUsdc(-spend.costAtomic),
+    usdValue: -Number(spend.costAtomic) / 1e6,
+    txId: spend.tx,
+    explorerUrl: spend.tx ? basescanTx(spend.tx) : undefined,
+    linkStatus: spend.tx ? "linked" : "pending",
+    note: `Agent reasoning: ${model}`,
+  });
+  db.prepare(
+    `UPDATE ledger_entries SET upstream_cost = ?, upstream_pay_to = ?, upstream_tx = ?, upstream_explorer_url = ?, upstream_link = ? WHERE id = ?`,
+  ).run(
+    formatUsdc(spend.costAtomic),
+    spend.payTo ?? null,
+    spend.tx ?? null,
+    spend.tx ? basescanTx(spend.tx) : null,
+    spend.tx ? "linked" : "pending",
+    id,
   );
+  return id;
 }
 
-export async function decide(
-  input: { system: string; state: string; tools: ToolDef[] },
-  deps: DecideDeps,
-): Promise<DecideResult> {
-  deps.takePayment?.();
-  let res: OpenAI.Chat.ChatCompletion | undefined;
-  let failure: unknown;
-  try {
-    res = await deps.client.chat.completions.create({
-      model: deps.model,
-      messages: [
-        { role: "system", content: input.system },
-        { role: "user", content: input.state },
-      ],
-      tools: input.tools.map((t) => ({ type: "function" as const, function: t })),
-      tool_choice: "auto",
-    });
-  } catch (e) {
-    failure = e;
-  }
-  const usage: Usage = {
-    prompt_tokens: res?.usage?.prompt_tokens ?? 0,
-    completion_tokens: res?.usage?.completion_tokens ?? 0,
-    prompt_tokens_details: { cached_tokens: res?.usage?.prompt_tokens_details?.cached_tokens ?? 0 },
+export async function decide(input: { system: string; state: string; tools: ToolDef[] }, deps: DecideDeps): Promise<DecideResult> {
+  const body: ChatBody = {
+    model: deps.model,
+    messages: [
+      { role: "system", content: input.system },
+      { role: "user", content: input.state },
+    ],
+    tools: input.tools.map((t) => ({ type: "function" as const, function: t })),
+    tool_choice: "auto",
+    max_tokens: deps.maxTokens ?? 1024,
   };
-
-  // A payment can settle even when the completion then fails: the cost row is written either way.
-  const payment = deps.takePayment?.();
-  let costUsd = 0;
-  if (payment) costUsd = Number(payment.amountAtomic) / 1e6;
-  else if (deps.prices && !failure) costUsd = usageCostUsd(usage, deps.prices);
-  else if (!failure) console.warn(`decide: no payment or prices for ${deps.model}, recording zero cost`);
-  if (payment || !failure) {
-    const atomic = payment?.amountAtomic ?? BigInt(Math.round(costUsd * 1e6));
-    insertEntry(deps.db, {
-      env: deps.env,
-      kind: "agent_inference_cost",
-      chain: "base",
-      asset: "USDC",
-      amount: formatUsdc(-atomic),
-      usdValue: -costUsd,
-      txId: payment?.transaction,
-      explorerUrl: payment?.transaction ? basescanTx(payment.transaction) : undefined,
-      linkStatus: "pending",
-      note: deps.model,
-    });
+  let out: Completion;
+  try {
+    out = await deps.complete(body);
+  } catch (err) {
+    // A payment can settle even when the completion then fails: the cost row is written either way.
+    const spend = (err as { spend?: InferenceSpend } | null)?.spend;
+    if (spend && spend.costAtomic > 0n) recordInferenceCost(deps.db, deps.env, deps.model, spend);
+    throw err;
   }
-  if (failure) throw failure;
+  if (out.spend && out.spend.costAtomic > 0n) recordInferenceCost(deps.db, deps.env, deps.model, out.spend);
+  const costUsd = Number(out.spend?.costAtomic ?? 0n) / 1e6;
+  if (out.status < 200 || out.status >= 300) {
+    throw new Error(`inference failed with ${out.status}: ${String(out.json?.error?.message ?? "").slice(0, 200)}`);
+  }
 
-  const message = res?.choices[0]?.message;
-  const text = message?.content ?? "";
-  const calls = (message?.tool_calls ?? []).flatMap((c) => (c.type === "function" ? [c.function] : []));
+  const u = out.json?.usage;
+  const usage: Usage = {
+    prompt_tokens: u?.prompt_tokens ?? 0,
+    completion_tokens: u?.completion_tokens ?? 0,
+    prompt_tokens_details: { cached_tokens: u?.prompt_tokens_details?.cached_tokens ?? 0 },
+  };
+  const message = out.json?.choices?.[0]?.message;
+  const text = typeof message?.content === "string" ? message.content : "";
+  const rawCalls: any[] = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+  const calls = rawCalls.flatMap((c) => (c?.type === "function" && c.function ? [c.function as { name: string; arguments: string }] : []));
   const offered = new Set(input.tools.map((t) => t.name));
   const actions =
-    calls.length > 0 ? calls.map((c) => toAction(c.name, c.arguments, offered)) : [hold(text || "no action returned")];
+    calls.length > 0 ? calls.map((c) => toAction(String(c.name), String(c.arguments ?? ""), offered)) : [hold(text || "no action returned")];
   return { actions, reasoning: text, usage, costUsd };
 }

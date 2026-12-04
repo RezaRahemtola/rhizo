@@ -1,0 +1,25 @@
+import { describe, expect, it } from "vitest";
+import { gatewayInference } from "../../src/agent/inference.js";
+
+const cfg = { blockrunApiBase: "https://b", libertaiApiBase: "https://l", agentKey: "0x01", baseRpcUrl: "https://r" } as any;
+
+describe("gatewayInference", () => {
+  it("pays the upstream with the probed ceiling and reports the settled cost", async () => {
+    const seen: any[] = [];
+    const complete = gatewayInference(cfg, "anthropic/claude-haiku-4.5", {
+      probe: async () => 7000n,
+      call: async (_c, model, body, opts) => {
+        seen.push({ model: model.id, body, opts });
+        return { status: 200, json: { choices: [] }, payment: { scheme: "exact", authorizedAtomic: 7000n, settledAtomic: 7000n, transaction: "0xt", payTo: "0xp" } };
+      },
+    });
+    const out = await complete({ model: "x", messages: [{ role: "user", content: "hi" }], max_tokens: 512 });
+    expect(seen[0].opts.maxPaymentAtomic).toBe(7000n);
+    expect(seen[0].body.max_tokens).toBe(512);
+    expect(out.spend).toEqual({ costAtomic: 7000n, tx: "0xt", payTo: "0xp" });
+  });
+
+  it("rejects a free or unknown model", () => {
+    expect(() => gatewayInference(cfg, "nope/nope")).toThrow();
+  });
+});

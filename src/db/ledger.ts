@@ -81,6 +81,8 @@ export type LedgerRow = {
 export type Summary = {
   revenueUsd: number;
   costsUsd: number;
+  /** Part of costsUsd: the agent's own reasoning, paid upstream at cost. */
+  agentInferenceUsd: number;
   tradingPnlUsd: number;
   /** Owner payments minus refunds. */
   ownerRevenueUsd: number;
@@ -198,7 +200,8 @@ export function listEntries(db: Db, env: Env, limit: number, offset: number): Le
 
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
-// Cost kinds are recorded negative; abs() keeps the sum correct if a caller records them positive.
+// Cost kinds are recorded negative; abs() keeps the sum correct if a caller records them positive. A swap's
+// usd_value is its net value change (out minus in at the oracle price), so it is summed with its sign.
 // Transfers, owner revenue and capital rows are excluded from revenue, costs, P&L and external counts;
 // owner revenue and capital have their own fields. Sales: usd_value is paid minus refund. Everything
 // about owner requests (payments, refunds, upstream cost) goes to the owner fields, so revenue,
@@ -228,8 +231,9 @@ export function summary(db: Db, env: Env): Summary {
   const ownerLegacyCost = `kind = 'upstream_cost' AND request_id IS NOT NULL AND request_id IN ${ownerRequestIds}`;
   const notOwnerLegacyCost = `(kind <> 'upstream_cost' OR request_id IS NULL OR request_id NOT IN ${ownerRequestIds})`;
   const costsUsd = round6(
-    sumAbs(`kind IN ('upstream_cost','agent_inference_cost','hedera_fee','trading_fee','bridge','swap') AND ${notOwnerLegacyCost}`) +
-      sumText("upstream_cost", "kind = 'sale'"),
+    sumAbs(`kind IN ('upstream_cost','agent_inference_cost','hedera_fee','trading_fee','bridge') AND ${notOwnerLegacyCost}`) +
+      sumText("upstream_cost", "kind = 'sale'") -
+      sum("kind = 'swap'"),
   );
   const ownerRevenueUsd = round6(sum("kind IN ('owner_revenue', 'owner_sale')") - sumAbs(`kind = 'refund' AND ${ownerNote}`));
   const ownerCostUsd = round6(sumAbs(ownerLegacyCost) + sumText("upstream_cost", "kind = 'owner_sale'"));
@@ -237,6 +241,7 @@ export function summary(db: Db, env: Env): Summary {
   return {
     revenueUsd,
     costsUsd,
+    agentInferenceUsd: round6(sumAbs("kind = 'agent_inference_cost'")),
     tradingPnlUsd,
     ownerRevenueUsd,
     ownerCostUsd,

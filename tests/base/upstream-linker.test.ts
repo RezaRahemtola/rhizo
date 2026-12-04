@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { openDb, type Db } from "../../src/db/index.js";
 import { createUpstreamLinker, type LinkerClient } from "../../src/base/upstream-linker.js";
 import { beginSale, finalizeSale } from "../../src/db/sales.js";
+import { recordInferenceCost } from "../../src/agent/llm.js";
 
 const AGENT = "0x8a78f67eFf03A5900fc2A156A5F0E71247F8FF51" as const;
 const PAY_TO = "0x1111111111111111111111111111111111111111";
@@ -53,6 +54,16 @@ describe("upstream linker", () => {
     ]);
     expect(await linker(client).run()).toBe(1);
     expect(row(id)).toMatchObject({ tx: hash(2), link: "linked", ls: "linked", url: `https://basescan.org/tx/${hash(2)}` });
+  });
+
+  it("links a pending agent inference cost and sets its own tx", async () => {
+    const id = recordInferenceCost(db, "mainnet", "m", { costAtomic: 4321n, payTo: PAY_TO });
+    db.prepare(`UPDATE ledger_entries SET ts = ? WHERE id = ?`).run(new Date(T0).toISOString(), id);
+    const { client } = stub([{ block: 950, tsMs: T0 + 60_000, hash: hash(7), value: 4321n }]);
+    expect(await linker(client).run()).toBe(1);
+    expect(row(id)).toMatchObject({ tx: hash(7), link: "linked", ls: "linked" });
+    const r = db.prepare(`SELECT tx_id, explorer_url FROM ledger_entries WHERE id = ?`).get(id) as any;
+    expect(r).toEqual({ tx_id: hash(7), explorer_url: `https://basescan.org/tx/${hash(7)}` });
   });
 
   it("ignores transfers outside [ts, ts + 30 min]", async () => {

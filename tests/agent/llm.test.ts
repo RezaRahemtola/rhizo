@@ -1,21 +1,28 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type OpenAI from "openai";
-import { decide, type DecideDeps } from "../../src/agent/llm.js";
+import { decide, type Completion, type DecideDeps } from "../../src/agent/llm.js";
 import type { ToolDef } from "../../src/agent/actions.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { listEntries } from "../../src/db/ledger.js";
 
 const tools: ToolDef[] = [
   { name: "hold", description: "do nothing", parameters: { type: "object", properties: { reason: { type: "string" } } } },
-  { name: "open_position", description: "open", parameters: { type: "object" } },
+  { name: "swap_hbar_to_usdc", description: "swap", parameters: { type: "object" } },
 ];
 
-function fakeClient(message: Record<string, unknown>, usage: Record<string, unknown> = { prompt_tokens: 1000, completion_tokens: 200 }) {
-  const calls: unknown[] = [];
-  const client = {
-    chat: { completions: { create: async (body: unknown) => (calls.push(body), { choices: [{ message }], usage }) } },
-  } as unknown as OpenAI;
-  return { client, calls };
+const completion = (message: Record<string, unknown>, spend?: Completion["spend"]): Completion => ({
+  status: 200,
+  json: { choices: [{ message }], usage: { prompt_tokens: 1000, completion_tokens: 200 } },
+  spend,
+});
+
+function fake(out: Completion | Error) {
+  const calls: any[] = [];
+  const complete = async (body: unknown) => {
+    calls.push(body);
+    if (out instanceof Error) throw out;
+    return out;
+  };
+  return { complete, calls };
 }
 
 const toolCall = (name: string, args: string) => ({ id: "c", type: "function", function: { name, arguments: args } });
@@ -25,153 +32,91 @@ beforeEach(() => {
   db = openDb(":memory:");
 });
 
-const deps = (client: OpenAI, extra: Partial<DecideDeps> = {}): DecideDeps => ({
-  client,
-  model: "test/model",
-  db,
-  env: "testnet",
-  prices: { inPrice: 1e-6, outPrice: 4e-6 },
-  ...extra,
-});
+const deps = (complete: DecideDeps["complete"]): DecideDeps => ({ complete, model: "anthropic/claude-haiku-4.5", db, env: "mainnet" });
 
 describe("decide", () => {
-  it("maps tool calls to typed actions", async () => {
-    const { client, calls } = fakeClient({
-      content: "going long",
-      tool_calls: [
-        toolCall("open_position", JSON.stringify({ coin: "#10", asset: 10, side: "yes", shares: 5, limitPx: 0.42 })),
-        toolCall("hold", JSON.stringify({ reason: "enough" })),
-      ],
-    });
-    const r = await decide({ system: "s", state: "st", tools }, deps(client));
+  it("maps tool calls to typed actions and sends tools with a bounded max_tokens", async () => {
+    const { complete, calls } = fake(
+      completion({
+        content: "HBAR is low",
+        tool_calls: [toolCall("swap_hbar_to_usdc", JSON.stringify({ hbar: 5, reason: "x" })), toolCall("hold", JSON.stringify({ reason: "enough" }))],
+      }),
+    );
+    const r = await decide({ system: "s", state: "st", tools }, deps(complete));
     expect(r.actions).toEqual([
-      { type: "open_position", coin: "#10", asset: 10, side: "yes", shares: 5, limitPx: 0.42 },
+      { type: "swap_hbar_to_usdc", hbar: 5, reason: "x" },
       { type: "hold", reason: "enough" },
     ]);
-    expect(r.reasoning).toBe("going long");
-    expect(r.usage.prompt_tokens).toBe(1000);
-    const body = calls[0] as any;
-    expect(body.model).toBe("test/model");
-    expect(body.tools[0]).toEqual({ type: "function", function: tools[0] });
-    expect(body.messages).toEqual([
+    expect(r.reasoning).toBe("HBAR is low");
+    expect(calls[0].tools[0]).toEqual({ type: "function", function: tools[0] });
+    expect(calls[0].max_tokens).toBe(1024);
+    expect(calls[0].messages).toEqual([
       { role: "system", content: "s" },
       { role: "user", content: "st" },
     ]);
   });
 
-  it("maps an unknown tool to hold", async () => {
-    const { client } = fakeClient({ content: null, tool_calls: [toolCall("rm_rf", "{}")] });
-    const r = await decide({ system: "s", state: "st", tools }, deps(client));
-    expect(r.actions).toEqual([{ type: "hold", reason: "invalid tool: rm_rf" }]);
+  it("maps unknown tools, bad JSON and wrong shapes to hold", async () => {
+    for (const [name, args] of [
+      ["rm_rf", "{}"],
+      ["swap_hbar_to_usdc", "{nope"],
+      ["swap_hbar_to_usdc", JSON.stringify({ hbar: "lots" })],
+    ]) {
+      const { complete } = fake(completion({ content: null, tool_calls: [toolCall(name!, args!)] }));
+      const r = await decide({ system: "s", state: "st", tools }, deps(complete));
+      expect(r.actions).toHaveLength(1);
+      expect(r.actions[0]!.type).toBe("hold");
+    }
   });
 
-  it("maps invalid JSON arguments to hold with the parse error", async () => {
-    const { client } = fakeClient({ content: null, tool_calls: [toolCall("open_position", "{nope")] });
-    const r = await decide({ system: "s", state: "st", tools }, deps(client));
-    expect(r.actions).toHaveLength(1);
-    const a = r.actions[0]!;
-    expect(a.type).toBe("hold");
-    expect(a.type === "hold" && a.reason).toMatch(/^invalid arguments for open_position: /);
+  it("maps a malformed response with no message to hold", async () => {
+    const { complete } = fake({ status: 200, json: { garbage: true } });
+    const r = await decide({ system: "s", state: "st", tools }, deps(complete));
+    expect(r.actions).toEqual([{ type: "hold", reason: "no action returned" }]);
   });
 
-  it("maps arguments of the wrong shape to hold", async () => {
-    const { client } = fakeClient({ content: null, tool_calls: [toolCall("open_position", JSON.stringify({ coin: "#1" }))] });
-    const r = await decide({ system: "s", state: "st", tools }, deps(client));
-    expect(r.actions[0]).toMatchObject({ type: "hold" });
-  });
-
-  it("maps no tool call to hold with the message text", async () => {
-    const { client } = fakeClient({ content: "I would wait." });
-    const r = await decide({ system: "s", state: "st", tools }, deps(client));
-    expect(r.actions).toEqual([{ type: "hold", reason: "I would wait." }]);
-  });
-
-  it("costs from usage and prices and records a pending base ledger row", async () => {
-    const { client } = fakeClient({ content: "x" });
-    const r = await decide({ system: "s", state: "st", tools }, deps(client));
-    expect(r.costUsd).toBeCloseTo(0.0018, 9);
-    const rows = listEntries(db, "testnet", 10, 0);
+  it("records the upstream payment at cost with its Base tx", async () => {
+    const { complete } = fake(completion({ content: "x" }, { costAtomic: 7380n, tx: "0xabc", payTo: "0xpay" }));
+    const r = await decide({ system: "s", state: "st", tools }, deps(complete));
+    expect(r.costUsd).toBeCloseTo(0.00738, 9);
+    const rows = listEntries(db, "mainnet", 10, 0);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       kind: "agent_inference_cost",
       chain: "base",
       asset: "USDC",
-      amount: "-0.001800",
-      usdValue: -0.0018,
-      linkStatus: "pending",
-      note: "test/model",
+      amount: "-0.007380",
+      usdValue: -0.00738,
+      txId: "0xabc",
+      explorerUrl: "https://basescan.org/tx/0xabc",
+      linkStatus: "linked",
+      upstreamCost: "0.007380",
     });
   });
 
-  it("prefers the amount actually paid and records its transaction", async () => {
-    const { client } = fakeClient({ content: "x" });
-    const r = await decide(
-      { system: "s", state: "st", tools },
-      deps(client, { takePayment: () => ({ amountAtomic: 2500n, transaction: "0xabc" }) }),
-    );
-    expect(r.costUsd).toBeCloseTo(0.0025, 9);
-    const row = listEntries(db, "testnet", 10, 0)[0]!;
-    expect(row.amount).toBe("-0.002500");
-    expect(row.txId).toBe("0xabc");
-    expect(row.explorerUrl).toBe("https://basescan.org/tx/0xabc");
-    expect(row.linkStatus).toBe("pending");
+  it("leaves a computed cost pending for the upstream linker", async () => {
+    const { complete } = fake(completion({ content: "x" }, { costAtomic: 5000n, payTo: "0xPay" }));
+    await decide({ system: "s", state: "st", tools }, deps(complete));
+    const row = listEntries(db, "mainnet", 10, 0)[0]!;
+    expect(row).toMatchObject({ linkStatus: "pending", upstreamLink: "pending", upstreamCost: "0.005000", txId: null });
   });
 
-  it("discounts cached prompt tokens", async () => {
-    const { client } = fakeClient(
-      { content: "x" },
-      { prompt_tokens: 1000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 500 } },
-    );
-    const r = await decide(
-      { system: "s", state: "st", tools },
-      deps(client, { prices: { inPrice: 1e-6, outPrice: 4e-6, cachedPrice: 1e-7 } }),
-    );
-    expect(r.costUsd).toBeCloseTo(500e-6 + 500e-7, 9);
-  });
-});
-
-describe("decide failure and tool filtering", () => {
-  it("records the cost row when the call throws after payment, then rethrows", async () => {
-    const client = {
-      chat: { completions: { create: async () => { throw new Error("upstream 500"); } } },
-    } as unknown as OpenAI;
-    await expect(
-      decide(
-        { system: "s", state: "st", tools },
-        deps(client, { takePayment: () => ({ amountAtomic: 1000n, transaction: "0xdead" }) }),
-      ),
-    ).rejects.toThrow("upstream 500");
-    const rows = listEntries(db, "testnet", 10, 0);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ amount: "-0.001000", txId: "0xdead", linkStatus: "pending" });
+  it("records the cost when the call throws after payment, then rethrows", async () => {
+    const err = Object.assign(new Error("upstream 500"), { spend: { costAtomic: 1000n, payTo: "0xp" } });
+    const { complete } = fake(err);
+    await expect(decide({ system: "s", state: "st", tools }, deps(complete))).rejects.toThrow("upstream 500");
+    expect(listEntries(db, "mainnet", 10, 0)[0]).toMatchObject({ amount: "-0.001000", linkStatus: "pending" });
   });
 
-  it("writes no row when the call throws without a payment", async () => {
-    const client = {
-      chat: { completions: { create: async () => { throw new Error("network down"); } } },
-    } as unknown as OpenAI;
-    await expect(decide({ system: "s", state: "st", tools }, deps(client))).rejects.toThrow("network down");
-    expect(listEntries(db, "testnet", 10, 0)).toHaveLength(0);
+  it("writes no row when the call fails without a payment", async () => {
+    const { complete } = fake(new Error("network down"));
+    await expect(decide({ system: "s", state: "st", tools }, deps(complete))).rejects.toThrow("network down");
+    expect(listEntries(db, "mainnet", 10, 0)).toHaveLength(0);
   });
 
-  it("discards a stale payment from before the call", async () => {
-    const { client } = fakeClient({ content: "x" });
-    let pending: { amountAtomic: bigint } | undefined = { amountAtomic: 999999n };
-    const takePayment = () => {
-      const p = pending;
-      pending = undefined;
-      return p;
-    };
-    const r = await decide({ system: "s", state: "st", tools }, deps(client, { takePayment }));
-    expect(r.costUsd).toBeCloseTo(0.0018, 9);
-  });
-
-  it("maps a tool that was not offered to hold", async () => {
-    const { client } = fakeClient({
-      content: null,
-      tool_calls: [toolCall("fund_hyperliquid", JSON.stringify({ usd: 100 }))],
-    });
-    const r = await decide({ system: "s", state: "st", tools }, deps(client));
-    expect(r.actions).toEqual([{ type: "hold", reason: "invalid tool: fund_hyperliquid" }]);
+  it("throws on a non-2xx answer but still records what was paid", async () => {
+    const { complete } = fake({ status: 502, json: { error: { message: "bad" } }, spend: { costAtomic: 2000n, tx: "0x1" } });
+    await expect(decide({ system: "s", state: "st", tools }, deps(complete))).rejects.toThrow(/502/);
+    expect(listEntries(db, "mainnet", 10, 0)).toHaveLength(1);
   });
 });

@@ -35,6 +35,7 @@ describe("dashboard api", () => {
     expect(res.body).toEqual({
       revenueUsd: 0.002,
       costsUsd: 0,
+      agentInferenceUsd: 0,
       tradingPnlUsd: 0,
       ownerRevenueUsd: 0,
       ownerRequests: 0,
