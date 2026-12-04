@@ -52,7 +52,7 @@ export function GasInfo({
         <button
           type="button"
           aria-label="Gas amount in HBAR"
-          className="ml-1.5 inline-flex size-5 items-center justify-center rounded-full align-middle text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="ml-1.5 inline-flex cursor-pointer size-5 items-center justify-center rounded-full align-middle text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
           onPointerEnter={mouse(() => setHover(true))}
           onPointerLeave={mouse(() => setHover(false))}
           onClick={(e) => {

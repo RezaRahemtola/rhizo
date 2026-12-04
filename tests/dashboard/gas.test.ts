@@ -116,6 +116,35 @@ describe("/api/summary gas fields", () => {
   });
 });
 
+describe("/api/summary capitalBreakdown", () => {
+  const cfg = loadConfig({ AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`, ENABLED_NETWORKS: "testnet,mainnet", HEDERA_TESTNET_ACCOUNT: "0.0.1234", HEDERA_MAINNET_ACCOUNT: ACCOUNT });
+
+  it("nets capital per chain and asset, labels them and skips zero and other envs", async () => {
+    const db = openDb(":memory:");
+    const e = (env: "testnet" | "mainnet", kind: "capital_in" | "capital_out", chain: string, asset: string, amount: string, usdValue: number) =>
+      insertEntry(db, { env, kind, chain, asset, amount, usdValue });
+    e("mainnet", "capital_in", "hedera", "HBAR", "100.5", 10);
+    e("mainnet", "capital_out", "hedera", "HBAR", "-0.5", -0.05);
+    e("mainnet", "capital_in", "hedera", "USDC", "5", 5);
+    e("mainnet", "capital_in", "base", "USDC", "7", 7);
+    e("mainnet", "capital_in", "base", "ETH", "0.01", 30);
+    e("mainnet", "capital_in", "base", "WBTC", "0.001", 100);
+    e("mainnet", "capital_in", "hedera", "SAUCE", "3", 1);
+    e("mainnet", "capital_out", "hedera", "SAUCE", "-3", -1);
+    e("testnet", "capital_in", "hedera", "HBAR", "1", 0.1);
+    const app = createApp({ cfg, db, upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {} });
+    const main = (await request(app).get("/api/summary?env=mainnet")).body.capitalBreakdown;
+    expect(main).toEqual([
+      { chain: "hedera", asset: "HBAR", label: "HBAR", amount: "100", usd: 9.95 },
+      { chain: "hedera", asset: "USDC", label: "USDC (Hedera)", amount: "5", usd: 5 },
+      { chain: "base", asset: "USDC", label: "USDC (Base)", amount: "7", usd: 7 },
+      { chain: "base", asset: "ETH", label: "ETH (Base)", amount: "0.01", usd: 30 },
+      { chain: "base", asset: "WBTC", label: "WBTC (Base)", amount: "0.001", usd: 100 },
+    ]);
+    expect((await request(app).get("/api/summary?env=testnet")).body.capitalBreakdown).toHaveLength(1);
+  });
+});
+
 describe("gas tracker page cap", () => {
   it("resumes from the next link after hitting the page cap", async () => {
     const next = (ts: string) => `/api/v1/transactions?account.id=${ACCOUNT}&limit=100&order=asc&timestamp=gt:${ts}`;

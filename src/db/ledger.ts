@@ -264,3 +264,60 @@ export function summary(db: Db, env: Env): Summary {
       count(`SELECT COUNT(*) AS n FROM decisions WHERE env = ? AND hcs_seq IS NOT NULL`),
   };
 }
+
+export type CapitalBreakdownItem = {
+  chain: string;
+  asset: string;
+  label: string;
+  /** Net native amount (in minus out), decimal string. */
+  amount: string;
+  usd: number;
+};
+
+const CAPITAL_LABELS: Record<string, string> = {
+  "hedera:HBAR": "HBAR",
+  "hedera:USDC": "USDC (Hedera)",
+  "base:USDC": "USDC (Base)",
+  "base:ETH": "ETH (Base)",
+};
+const SCALE = 18;
+
+function toScaled(dec: string): bigint {
+  const neg = dec.startsWith("-");
+  const [i, f = ""] = dec.replace(/^[-+]/, "").split(".");
+  const v = BigInt(i || "0") * 10n ** BigInt(SCALE) + BigInt(f.slice(0, SCALE).padEnd(SCALE, "0"));
+  return neg ? -v : v;
+}
+
+function fromScaled(v: bigint): string {
+  const neg = v < 0n;
+  const abs = neg ? -v : v;
+  const frac = (abs % 10n ** BigInt(SCALE)).toString().padStart(SCALE, "0").replace(/0+$/, "");
+  return `${neg ? "-" : ""}${abs / 10n ** BigInt(SCALE)}${frac ? `.${frac}` : ""}`;
+}
+
+/** Net capital per (chain, asset), non-zero entries only. Direction comes from the kind, not the amount's sign. */
+export function capitalBreakdown(db: Db, env: Env): CapitalBreakdownItem[] {
+  const rows = db
+    .prepare(`SELECT kind, chain, asset, amount, usd_value AS usd FROM ledger_entries WHERE env = ? AND kind IN ('capital_in', 'capital_out') ORDER BY id`)
+    .all(env) as { kind: string; chain: string; asset: string; amount: string; usd: number }[];
+  const groups = new Map<string, { chain: string; asset: string; amount: bigint; usd: number }>();
+  for (const r of rows) {
+    const key = `${r.chain}:${r.asset}`;
+    const g = groups.get(key) ?? { chain: r.chain, asset: r.asset, amount: 0n, usd: 0 };
+    const sign = r.kind === "capital_in" ? 1 : -1;
+    const n = toScaled(r.amount);
+    g.amount += BigInt(sign) * (n < 0n ? -n : n);
+    g.usd += sign * Math.abs(r.usd);
+    groups.set(key, g);
+  }
+  return [...groups.values()]
+    .map((g) => ({
+      chain: g.chain,
+      asset: g.asset,
+      label: CAPITAL_LABELS[`${g.chain}:${g.asset}`] ?? `${g.asset} (${g.chain.charAt(0).toUpperCase()}${g.chain.slice(1)})`,
+      amount: fromScaled(g.amount),
+      usd: round6(g.usd),
+    }))
+    .filter((g) => g.amount !== "0");
+}

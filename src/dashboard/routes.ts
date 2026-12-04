@@ -2,7 +2,7 @@ import { Router, type RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
 import { listDecisions, type DecisionRow } from "../db/decisions.js";
 import type { Db } from "../db/index.js";
-import { listEntries, summary, type LedgerRow } from "../db/ledger.js";
+import { capitalBreakdown, listEntries, summary, type LedgerRow } from "../db/ledger.js";
 import type { BaseBalanceReader } from "../base/balance.js";
 import type { GasByEnv, GasItem } from "./gas.js";
 import { FLAT_PRICE_ATOMIC } from "../gateway/models.js";
@@ -143,6 +143,7 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: GasByEnv, baseBalance
       const operatingGasUsd = d ? d.operatingUsd : null;
       return {
         ...s,
+        capitalBreakdown: capitalBreakdown(db, env),
         gasUsd,
         gasHbar,
         netAfterGasUsd: gasUsd === null ? null : round6(s.netUsd - gasUsd),

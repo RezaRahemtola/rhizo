@@ -3,6 +3,7 @@ import { type ComponentProps, useEffect, useState } from "react";
 import { DecisionsFeed } from "@/components/decisions-feed";
 import { ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
+import { CapitalInfo } from "@/components/capital-info";
 import { GasInfo } from "@/components/gas-info";
 import { HcsLivePanel } from "@/components/hcs-live";
 import { LedgerTable } from "@/components/ledger-table";
@@ -92,7 +93,20 @@ function Overview({ includeSetup }: { includeSetup: boolean }) {
           title={d && usdExact(d.ownerRevenueUsd)}
           hint={d && `${plural(d.ownerRequests, "request")} paid · cost ${usd(d.ownerCostUsd)} · net ${usd(d.ownerNetUsd, true)}`}
         />
-        <Cell label="Capital provided" loading={s.isPending} value={d && usd(capital(d))} title={d && usdExact(capital(d))} hint="owner funding, not revenue" />
+        <Cell
+          label="Capital provided"
+          loading={s.isPending}
+          value={
+            d && (
+              <>
+                {usd(capital(d))}
+                <CapitalInfo items={d.capitalBreakdown ?? []} usdTotal={capital(d)} />
+              </>
+            )
+          }
+          title={d && usdExact(capital(d))}
+          hint="owner funding, not revenue"
+        />
       </dl>
     </div>
   );

@@ -51,6 +51,7 @@ describe("dashboard api", () => {
       netAfterOperatingGasUsd: null,
       capitalInUsd: 0,
       capitalOutUsd: 0,
+      capitalBreakdown: [],
       netUsd: 0.002,
       uniquePayers: 1,
       ownerPayers: 0,

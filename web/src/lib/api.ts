@@ -92,6 +92,8 @@ export type Summary = {
   netAfterOperatingGasUsd?: number | null;
   capitalInUsd: number;
   capitalOutUsd: number;
+  /** Net capital per chain and asset, non-zero only. */
+  capitalBreakdown: { chain: string; asset: string; label: string; amount: string; usd: number }[];
   netUsd: number;
   uniquePayers: number;
   ownerPayers: number;
