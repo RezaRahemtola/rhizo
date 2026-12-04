@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+import { checkAction, DEFAULT_LIMITS } from "../../src/agent/guards.js";
+import { state } from "./fixtures.js";
+
+const NOW = Date.parse("2026-12-04T12:00:00.000Z");
+const check = (a: Parameters<typeof checkAction>[0], s = state(), l = DEFAULT_LIMITS) => checkAction(a, s, l, NOW);
+const reason = (r: ReturnType<typeof checkAction>) => (r.ok ? "" : r.reason);
+
+describe("checkAction", () => {
+  it("always accepts hold", () => {
+    expect(check({ type: "hold", reason: "x" })).toEqual({ ok: true });
+  });
+
+  it("accepts a valid swap each way", () => {
+    expect(check({ type: "swap_hbar_to_usdc", hbar: 50, reason: "" })).toEqual({ ok: true });
+    expect(check({ type: "swap_usdc_to_hbar", usdc: 5, reason: "" })).toEqual({ ok: true });
+  });
+
+  it("keeps the HBAR reserve", () => {
+    const r = check({ type: "swap_hbar_to_usdc", hbar: 90, reason: "" });
+    expect(reason(r)).toMatch(/reserve is 15 HBAR/);
+  });
+
+  it("rejects when SaucerSwap and Chainlink differ by more than 2%", () => {
+    const s = state({ prices: { chainlinkHbarUsd: 0.05, chainlinkUpdatedAt: null, saucerHbarUsd: 0.0515, deviation: 0.03 } });
+    expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 5, reason: "" }, s))).toMatch(/deviates 3%/);
+  });
+
+  it("rejects without a fresh Chainlink price", () => {
+    const s = state({ prices: { chainlinkHbarUsd: null, chainlinkUpdatedAt: null, saucerHbarUsd: 0.05, deviation: null } });
+    expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 5, reason: "" }, s))).toMatch(/Chainlink/);
+  });
+
+  it("caps the swap size in USD", () => {
+    expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 25, reason: "" }))).toMatch(/exceeds max 20 USD/);
+    const s = state({ hedera: { hbar: 1000, usdc: 0 } });
+    expect(reason(check({ type: "swap_hbar_to_usdc", hbar: 500, reason: "" }, s))).toMatch(/25 USD exceeds/);
+  });
+
+  it("caps swaps per day", () => {
+    const s = state({ counters: { swapsToday: 4, lastStakeAt: null } });
+    expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 1, reason: "" }, s))).toMatch(/4 swaps today/);
+  });
+
+  it("rejects selling more USDC than held and non-positive amounts", () => {
+    expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 19.5, reason: "" }, state({ hedera: { hbar: 100, usdc: 2 } })))).toMatch(/only 2 USDC/);
+    expect(check({ type: "swap_usdc_to_hbar", usdc: 0, reason: "" }).ok).toBe(false);
+    expect(check({ type: "swap_hbar_to_usdc", hbar: Number.NaN, reason: "" }).ok).toBe(false);
+  });
+
+  it("refuses a slippage limit above 1%", () => {
+    expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 1, reason: "" }, state(), { ...DEFAULT_LIMITS, slippage: 0.05 }))).toMatch(/slippage/);
+  });
+
+  it("stakes only to a listed node not already staked to, once per day", () => {
+    expect(check({ type: "stake_hbar", nodeId: 3, reason: "" })).toEqual({ ok: true });
+    expect(reason(check({ type: "stake_hbar", nodeId: 2, reason: "" }))).toMatch(/not in the network node list/);
+    const staked = state({ staking: { stakedNodeId: 3, pendingRewardHbar: 0, declineReward: false, stakePeriodStart: null } });
+    expect(reason(check({ type: "stake_hbar", nodeId: 3, reason: "" }, staked))).toMatch(/already staked/);
+    const recent = state({ counters: { swapsToday: 0, lastStakeAt: "2026-12-04T01:00:00.000Z" } });
+    expect(reason(check({ type: "stake_hbar", nodeId: 5, reason: "" }, recent))).toMatch(/once per day/);
+    const older = state({ counters: { swapsToday: 0, lastStakeAt: "2026-12-03T11:00:00.000Z" } });
+    expect(check({ type: "stake_hbar", nodeId: 5, reason: "" }, older)).toEqual({ ok: true });
+  });
+
+  it("never executes a bridge and explains the fee share", () => {
+    expect(reason(check({ type: "bridge_to_base", usdc: 10, reason: "" }))).toMatch(/evaluation only.*fee share 31\.2% > 3%/);
+    expect(reason(check({ type: "bridge_to_base", usdc: 10000, reason: "" }))).toMatch(/runway 8\.3 days >= 3 days/);
+    expect(check({ type: "bridge_to_base", usdc: 10000, reason: "" }, state({ baseRunwayDays: 1 })).ok).toBe(false);
+  });
+});

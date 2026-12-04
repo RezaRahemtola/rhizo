@@ -12,7 +12,10 @@ import { createBaseBalanceReader } from "./base/balance.js";
 import { startUpstreamLinker } from "./base/upstream-linker.js";
 import { createGasTracker, type GasByEnv } from "./dashboard/gas.js";
 import { createHederaSubmit } from "./hcs/client.js";
-import { startPublisher } from "./hcs/publisher.js";
+import { publishDecisionNow, startPublisher } from "./hcs/publisher.js";
+import { createAgentRuntime } from "./agent/runtime.js";
+import { startLoop } from "./agent/loop.js";
+import { cachedTreasury, treasuryRoutes } from "./dashboard/treasury.js";
 import { createApp } from "./gateway/app.js";
 import { startCatalogSync } from "./gateway/catalog-sync.js";
 import { createQuoter } from "./gateway/quote.js";
@@ -94,9 +97,19 @@ const hedera = cfg.hcs.testnet || cfg.hcs.mainnet ? createHederaSubmit(cfg) : un
 const stopPublisher = hedera
   ? startPublisher({ db, submit: hedera.submit, topics: cfg.hcs, intervalMs: 5000 })
   : undefined;
+const agentRuntime =
+  cfg.hedera.mainnet && cfg.enabledNetworks.includes("mainnet")
+    ? createAgentRuntime(cfg, db, { publish: publishDecisionNow, gas: gas.mainnet, baseBalance })
+    : undefined;
+app.use("/api", treasuryRoutes(cfg, db, agentRuntime && cachedTreasury(agentRuntime.observe)));
+const stopAgent =
+  agentRuntime && cfg.agent.enabled ? startLoop(agentRuntime.deps, cfg.agent.intervalMs) : undefined;
+if (stopAgent) console.log(`[agent] loop started every ${cfg.agent.intervalMs / 60_000} min, model ${cfg.agentModel}, ${cfg.agent.dryRun ? "dry run" : "LIVE"}`);
 const stopCapitalDetector = startCapitalDetector({ db, cfg });
 const stopUpstreamLinker = baseWallet && startUpstreamLinker({ db, publicClient: baseWallet.publicClient, address: baseWallet.address });
 const shutdown = () => {
+  stopAgent?.();
+  agentRuntime?.close();
   stopCapitalDetector();
   stopUpstreamLinker?.();
   payment.stop();

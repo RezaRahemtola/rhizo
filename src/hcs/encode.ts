@@ -3,7 +3,7 @@ import type { LedgerRow } from "../db/ledger.js";
 
 const MAX_BYTES = 1024;
 const ELLIPSIS = "…";
-const TRUNCATABLE = ["why", "p"] as const;
+const TRUNCATABLE = ["why", "p", "g"] as const;
 
 type Message = Record<string, unknown>;
 
@@ -82,6 +82,7 @@ export function encodeLedger(row: LedgerRow): string {
     asset: row.asset,
     chain: row.chain,
     tx: row.txId,
+    dec: row.decisionId,
     why: row.note,
     corr: correctionRef(row.note),
   });
@@ -108,6 +109,8 @@ export function encodeDecision(row: DecisionRow): string {
     p: row.params,
     px: paramField(row.params, "px"),
     edge: paramField(row.params, "edge"),
+    g: row.guardResult,
+    d: row.inputsDigest,
     why: row.reasoning,
   });
 }

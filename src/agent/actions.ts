@@ -1,11 +1,10 @@
 import { z } from "zod";
 
 export type Action =
-  | { type: "open_position"; coin: string; asset: number; side: "yes" | "no"; shares: number; limitPx: number }
-  | { type: "close_position"; coin: string; asset: number; shares: number; limitPx: number }
-  | { type: "fund_hyperliquid"; usd: number }
-  | { type: "swap_usdc_to_hbar"; usdc: number }
-  | { type: "bridge_to_base"; usdc: number }
+  | { type: "stake_hbar"; nodeId: number; reason: string }
+  | { type: "swap_hbar_to_usdc"; hbar: number; reason: string }
+  | { type: "swap_usdc_to_hbar"; usdc: number; reason: string }
+  | { type: "bridge_to_base"; usdc: number; reason: string }
   | { type: "hold"; reason: string };
 
 export type ToolDef = {
@@ -16,18 +15,60 @@ export type ToolDef = {
 };
 
 const num = z.number().finite();
+const reason = z.string().default("");
 
 export const ACTION_ARGS = {
-  open_position: z.object({
-    coin: z.string(),
-    asset: z.number().int(),
-    side: z.enum(["yes", "no"]),
-    shares: num,
-    limitPx: num,
-  }),
-  close_position: z.object({ coin: z.string(), asset: z.number().int(), shares: num, limitPx: num }),
-  fund_hyperliquid: z.object({ usd: num }),
-  swap_usdc_to_hbar: z.object({ usdc: num }),
-  bridge_to_base: z.object({ usdc: num }),
+  stake_hbar: z.object({ nodeId: z.number().int(), reason }),
+  swap_hbar_to_usdc: z.object({ hbar: num, reason }),
+  swap_usdc_to_hbar: z.object({ usdc: num, reason }),
+  bridge_to_base: z.object({ usdc: num, reason }),
   hold: z.object({ reason: z.string() }),
 } satisfies Record<Action["type"], z.ZodType>;
+
+const reasonProp = { type: "string", description: "One or two sentences: why, citing the numbers from the state." };
+
+export const TOOL_DEFS: ToolDef[] = [
+  {
+    name: "stake_hbar",
+    description:
+      "Stake the agent account's whole HBAR balance to a consensus node (native Hedera staking, no lock-up, HBAR stays spendable). Rewards accrue daily.",
+    parameters: {
+      type: "object",
+      properties: { nodeId: { type: "integer", description: "Node id from the node list in the state." }, reason: reasonProp },
+      required: ["nodeId", "reason"],
+    },
+  },
+  {
+    name: "swap_hbar_to_usdc",
+    description: "Swap HBAR for USDC on SaucerSwap V2 (Hedera mainnet).",
+    parameters: {
+      type: "object",
+      properties: { hbar: { type: "number", description: "HBAR to sell." }, reason: reasonProp },
+      required: ["hbar", "reason"],
+    },
+  },
+  {
+    name: "swap_usdc_to_hbar",
+    description: "Swap USDC for HBAR on SaucerSwap V2 (Hedera mainnet). HBAR pays gas, HCS messages and refunds.",
+    parameters: {
+      type: "object",
+      properties: { usdc: { type: "number", description: "USDC to sell." }, reason: reasonProp },
+      required: ["usdc", "reason"],
+    },
+  },
+  {
+    name: "bridge_to_base",
+    description:
+      "Bridge Hedera USDC to Base, where upstream inference is paid. Evaluation only: the bridge fee is flat, so it is refused unless the fee share is small and Base runway is short.",
+    parameters: {
+      type: "object",
+      properties: { usdc: { type: "number", description: "USDC to bridge." }, reason: reasonProp },
+      required: ["usdc", "reason"],
+    },
+  },
+  {
+    name: "hold",
+    description: "Do nothing this cycle.",
+    parameters: { type: "object", properties: { reason: reasonProp }, required: ["reason"] },
+  },
+];
