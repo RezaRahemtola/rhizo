@@ -7,7 +7,6 @@ export type ModelSpec = {
   upstream: "blockrun" | "libertai";
   upstreamId: string;
   billing: "flat" | "metered";
-  flatPriceAtomic?: bigint;
   inPrice?: number;
   outPrice?: number;
   cachedPrice?: number;
@@ -27,7 +26,12 @@ export type ModelSpec = {
 export const MARKUP_NUM = 120n;
 export const MARKUP_DEN = 100n;
 export const MARKUP = Number(MARKUP_NUM) / Number(MARKUP_DEN);
-const FLAT_PRICE_ATOMIC = 2000n;
+/** Minimum margin per metered request; covers the refund transfer and the HCS message. */
+export const FIXED_FEE_ATOMIC = 3000n;
+/** Price of one request to a flat (free upstream) model, per network. */
+export const FLAT_PRICE_ATOMIC: Record<Env, bigint> = { testnet: 2000n, mainnet: 3000n };
+
+const usdString = (atomic: bigint) => (Number(atomic) / 1e6).toString();
 
 const BASE_PARAMS = ["max_tokens", "temperature", "top_p", "stop", "tools", "tool_choice"];
 
@@ -40,7 +44,6 @@ function free(id: string, name: string, contextLength: number, caps: Caps, maxOu
     upstream: "blockrun",
     upstreamId: id,
     billing: "flat",
-    flatPriceAtomic: FLAT_PRICE_ATOMIC,
     contextLength,
     maxOutput,
     networks: ["testnet", "mainnet"],
@@ -156,10 +159,14 @@ function perToken(usd: number): string {
   return usd.toFixed(12).replace(/0+$/, "").replace(/\.$/, "");
 }
 
-export function toOpenRouterModel(m: ModelSpec): Record<string, unknown> {
+// `pricing.request` is the price on the most expensive listed network; `rhizo.request_by_network`
+// has each network's price. Metered prices are per token, with a minimum margin of FIXED_FEE_ATOMIC.
+export function toOpenRouterModel(m: ModelSpec, networks: readonly Env[] = m.networks): Record<string, unknown> {
+  const listed = m.networks.filter((n) => networks.includes(n));
+  const byNetwork = Object.fromEntries(listed.map((n) => [n, usdString(FLAT_PRICE_ATOMIC[n])]));
   const pricing =
     m.billing === "flat"
-      ? { request: (Number(m.flatPriceAtomic ?? 0n) / 1e6).toString() }
+      ? { request: usdString(listed.map((n) => FLAT_PRICE_ATOMIC[n]).reduce((a, b) => (a > b ? a : b), 0n)) }
       : {
           prompt: perToken((m.inPrice ?? 0) * MARKUP),
           completion: perToken((m.outPrice ?? 0) * MARKUP),
@@ -182,6 +189,10 @@ export function toOpenRouterModel(m: ModelSpec): Record<string, unknown> {
     supported_parameters: m.supportedParameters,
     pricing,
     // Extension field, not part of the OpenRouter schema.
-    ...(m.slow ? { rhizo: { slow: true } } : {}),
+    rhizo: {
+      networks: listed,
+      ...(m.billing === "flat" ? { request_by_network: byNetwork } : { min_fee: usdString(FIXED_FEE_ATOMIC) }),
+      ...(m.slow ? { slow: true } : {}),
+    },
   };
 }

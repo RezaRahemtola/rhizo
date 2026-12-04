@@ -7,8 +7,9 @@ import {
   maxUpstreamFor,
   normalizeBody,
   usageCostAtomic,
+  priceAtomic,
   quoteAtomic,
-  refundAtomic,
+  settleAmounts,
 } from "../../src/gateway/pricing.js";
 import { toOpenRouterModel } from "../../src/gateway/models.js";
 
@@ -85,28 +86,48 @@ describe("normalizeBody", () => {
 });
 
 describe("pricing", () => {
-  it("flat quote ignores body", () => {
+  it("flat price is per network and ignores the body", () => {
     const { body, model } = normalizeBody({ model: id, messages: msgs }, "testnet");
-    expect(quoteAtomic(body, model)).toBe(2000n);
-    expect(chargeAtomic({ prompt_tokens: 1e6, completion_tokens: 1e6 }, model)).toBe(2000n);
+    expect(quoteAtomic(body, model, "testnet")).toBe(2000n);
+    expect(quoteAtomic(body, model, "mainnet")).toBe(3000n);
+    expect(chargeAtomic({ prompt_tokens: 1e6, completion_tokens: 1e6 }, model, "mainnet")).toBe(3000n);
   });
-  it("metered charge applies floor and markup", () => {
-    expect(chargeAtomic({ prompt_tokens: 1000, completion_tokens: 1000 }, metered)).toBe(6000n);
-    expect(chargeAtomic({ prompt_tokens: 100000, completion_tokens: 100000 }, metered)).toBe(78000n);
+  it("price(c) = max(ceil(c * 1.2), c + 3000)", () => {
+    expect(markupAtomic(6272n)).toBe(7527n);
+    expect(priceAtomic(0n)).toBe(3000n);
+    expect(priceAtomic(2000n)).toBe(5000n);
+    expect(priceAtomic(6272n)).toBe(9272n);
+    expect(priceAtomic(15000n)).toBe(18000n);
+    expect(priceAtomic(15001n)).toBe(18002n);
+    expect(priceAtomic(20000n)).toBe(24000n);
+  });
+  it("the ceiling keeps price(auth) within paid", () => {
+    expect(maxUpstreamFor(9272n)).toBe(6272n);
+    expect(maxUpstreamFor(24000n)).toBe(20000n);
+    expect(maxUpstreamFor(2999n)).toBe(0n);
+    for (const up of [0n, 1n, 999n, 2000n, 2264n, 6272n, 11257n, 15000n, 15001n, 50000n]) {
+      const paid = priceAtomic(up);
+      expect(maxUpstreamFor(paid)).toBeGreaterThanOrEqual(up);
+      expect(priceAtomic(maxUpstreamFor(paid))).toBeLessThanOrEqual(paid);
+    }
+  });
+  it("charge is price(actual) capped at paid, refund is the rest", () => {
+    expect(settleAmounts(13517n, 2000n)).toEqual({ chargeAtomic: 5000n, refundAtomic: 8517n });
+    expect(settleAmounts(9272n, 6272n)).toEqual({ chargeAtomic: 9272n, refundAtomic: 0n });
+    expect(settleAmounts(9272n, 9000n)).toEqual({ chargeAtomic: 9272n, refundAtomic: 0n });
+    expect(settleAmounts(8000n, 5000n)).toEqual({ chargeAtomic: 8000n, refundAtomic: 0n });
+  });
+  it("metered charge applies the floor and the price formula", () => {
+    expect(chargeAtomic({ prompt_tokens: 1000, completion_tokens: 1000 }, metered, "mainnet")).toBe(8000n);
+    expect(chargeAtomic({ prompt_tokens: 100000, completion_tokens: 100000 }, metered, "mainnet")).toBe(78000n);
   });
   it("treats NaN and negative usage as 0, floor still applies", () => {
-    expect(chargeAtomic({ prompt_tokens: Number.NaN, completion_tokens: -5 }, metered)).toBe(6000n);
-    expect(chargeAtomic({ prompt_tokens: 100000, completion_tokens: Number.NaN }, metered)).toBe(18000n);
-    expect(chargeAtomic({} as never, metered)).toBe(6000n);
+    expect(chargeAtomic({ prompt_tokens: Number.NaN, completion_tokens: -5 }, metered, "mainnet")).toBe(8000n);
+    expect(chargeAtomic({ prompt_tokens: 100000, completion_tokens: Number.NaN }, metered, "mainnet")).toBe(18000n);
+    expect(chargeAtomic({} as never, metered, "mainnet")).toBe(8000n);
     expect(
-      chargeAtomic({ prompt_tokens: 100000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: -1 } }, metered),
+      chargeAtomic({ prompt_tokens: 100000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: -1 } }, metered, "mainnet"),
     ).toBe(18000n);
-  });
-  it("markup is ceil(x * 1.2) and the upstream ceiling stays covered", () => {
-    expect(markupAtomic(5000n)).toBe(6000n);
-    expect(markupAtomic(6272n)).toBe(7527n);
-    expect(maxUpstreamFor(7527n)).toBe(6272n);
-    for (const up of [1n, 999n, 2000n, 2264n, 6272n, 11257n]) expect(maxUpstreamFor(markupAtomic(up))).toBeGreaterThanOrEqual(up);
   });
   it("usage cost follows the LibertAI formula, floor $0.005, capped at the authorization", () => {
     expect(usageCostAtomic({ prompt_tokens: 100, completion_tokens: 10 }, metered, 20000n)).toBe(5000n);
@@ -115,21 +136,18 @@ describe("pricing", () => {
   });
   it("cached tokens use cachedPrice", () => {
     const m = { ...metered, cachedPrice: 0 };
-    const full = chargeAtomic({ prompt_tokens: 100000, completion_tokens: 0 }, m);
+    const full = chargeAtomic({ prompt_tokens: 100000, completion_tokens: 0 }, m, "mainnet");
     const cached = chargeAtomic(
       { prompt_tokens: 100000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 100000 } },
       m,
+      "mainnet",
     );
     expect(full).toBe(18000n);
-    expect(cached).toBe(6000n);
+    expect(cached).toBe(8000n);
   });
-  it("metered quote is at least the floor with markup", () => {
+  it("metered catalog quote is at least the floor priced", () => {
     const body = { model: metered.id, messages: msgs, max_tokens: 1024 };
-    expect(quoteAtomic(body, metered)).toBe(6000n);
-  });
-  it("refund", () => {
-    expect(refundAtomic(20000n, 5750n, 1000n)).toBe(13250n);
-    expect(refundAtomic(6000n, 5750n, 1000n)).toBe(0n);
+    expect(quoteAtomic(body, metered, "mainnet")).toBe(8000n);
   });
 });
 
@@ -139,7 +157,9 @@ describe("toOpenRouterModel", () => {
     expect(o.id).toBe(MODELS[0]!.id);
     expect(o.object).toBe("model");
     expect(o.context_length).toBe(MODELS[0]!.contextLength);
-    expect(o.pricing.request).toBe("0.002");
+    expect(o.pricing.request).toBe("0.003");
+    expect(o.rhizo.request_by_network).toEqual({ testnet: "0.002", mainnet: "0.003" });
+    expect((toOpenRouterModel(MODELS[0]!, ["testnet"]) as any).pricing.request).toBe("0.002");
     expect(typeof o.description).toBe("string");
     expect(o.architecture).toEqual({
       modality: "text+image->text",
@@ -147,17 +167,17 @@ describe("toOpenRouterModel", () => {
       output_modalities: ["text"],
     });
     expect(o.supported_parameters).toContain("reasoning");
-    expect(o.rhizo).toBeUndefined();
+    expect(o.rhizo.slow).toBeUndefined();
   });
   it("text-only and slow", () => {
     const o = toOpenRouterModel(MODELS.find((m) => m.slow)!) as any;
     expect(o.architecture.modality).toBe("text->text");
-    expect(o.rhizo).toEqual({ slow: true });
+    expect(o.rhizo.slow).toBe(true);
   });
   it("metered", () => {
     const o = toOpenRouterModel(metered) as any;
     expect(o.pricing.prompt).toBe("0.00000018");
     expect(o.pricing.completion).toBe("0.0000006");
-    expect(typeof o.pricing.completion).toBe("string");
+    expect(o.rhizo).toMatchObject({ min_fee: "0.003", networks: ["testnet"] });
   });
 });

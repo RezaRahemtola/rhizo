@@ -2,7 +2,7 @@ import { getEncoding } from "js-tiktoken";
 import { z } from "zod";
 import type { Env } from "../config.js";
 import { HttpError } from "./errors.js";
-import { MARKUP_DEN, MARKUP_NUM, findModel, type ModelSpec } from "./models.js";
+import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP_DEN, MARKUP_NUM, findModel, type ModelSpec } from "./models.js";
 
 export type ChatBody = {
   model: string;
@@ -65,13 +65,30 @@ export function markupAtomic(upstreamAtomic: bigint): bigint {
   return (upstreamAtomic * MARKUP_NUM + MARKUP_DEN - 1n) / MARKUP_DEN;
 }
 
-/** Most the upstream may take so that it stays covered by what the customer paid. */
+/** Customer price for an upstream amount: the markup, but at least the fixed fee on top. */
+export function priceAtomic(upstreamAtomic: bigint): bigint {
+  const marked = markupAtomic(upstreamAtomic);
+  const fixed = upstreamAtomic + FIXED_FEE_ATOMIC;
+  return marked > fixed ? marked : fixed;
+}
+
+/** Most the upstream may take so that priceAtomic(it) stays within what the customer paid. */
 export function maxUpstreamFor(paidAtomic: bigint): bigint {
-  return (paidAtomic * MARKUP_DEN) / MARKUP_NUM;
+  const byMarkup = (paidAtomic * MARKUP_DEN) / MARKUP_NUM;
+  const byFee = paidAtomic - FIXED_FEE_ATOMIC;
+  const max = byMarkup < byFee ? byMarkup : byFee;
+  return max > 0n ? max : 0n;
+}
+
+/** charge = priceAtomic(cost) capped at paid; refund is the rest. */
+export function settleAmounts(paidAtomic: bigint, upstreamCostAtomic: bigint): { chargeAtomic: bigint; refundAtomic: bigint } {
+  const price = priceAtomic(upstreamCostAtomic);
+  const chargeAtomic = price < paidAtomic ? price : paidAtomic;
+  return { chargeAtomic, refundAtomic: paidAtomic - chargeAtomic };
 }
 
 function unitsToRhizoAtomic(units: number): bigint {
-  return markupAtomic(BigInt(Math.max(units, MIN_UNITS)) * 10n);
+  return priceAtomic(BigInt(Math.max(units, MIN_UNITS)) * 10n);
 }
 
 let encoder: ReturnType<typeof getEncoding> | undefined;
@@ -80,8 +97,8 @@ function countTokens(text: string): number {
   return encoder.encode(text).length;
 }
 
-export function quoteAtomic(body: ChatBody, model: ModelSpec): bigint {
-  if (model.billing === "flat") return model.flatPriceAtomic ?? 0n;
+export function quoteAtomic(body: ChatBody, model: ModelSpec, env: Env): bigint {
+  if (model.billing === "flat") return FLAT_PRICE_ATOMIC[env];
   const inTokens = countTokens(JSON.stringify(body));
   const cost = inTokens * (model.inPrice ?? 0) + (body.max_tokens ?? DEFAULT_MAX_TOKENS) * (model.outPrice ?? 0);
   return unitsToRhizoAtomic(Math.round(cost * 1e5));
@@ -110,12 +127,7 @@ export function usageCostAtomic(usage: Usage, model: ModelSpec, authorizedAtomic
   return atomic < authorizedAtomic ? atomic : authorizedAtomic;
 }
 
-export function chargeAtomic(usage: Usage, model: ModelSpec): bigint {
-  if (model.billing === "flat") return model.flatPriceAtomic ?? 0n;
+export function chargeAtomic(usage: Usage, model: ModelSpec, env: Env): bigint {
+  if (model.billing === "flat") return FLAT_PRICE_ATOMIC[env];
   return unitsToRhizoAtomic(usageUnits(usage, model));
-}
-
-export function refundAtomic(paid: bigint, charge: bigint, refundFee: bigint): bigint {
-  const net = paid - charge - refundFee;
-  return net > 0n ? net : 0n;
 }

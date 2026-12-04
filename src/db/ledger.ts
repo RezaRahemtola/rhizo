@@ -2,8 +2,6 @@ import type { Env } from "../config.js";
 import { toDecisionRow, type DecisionRow } from "./decisions.js";
 import type { Db } from "./index.js";
 
-export const REFUND_PENDING_NOTE = "refund_pending";
-
 export type LedgerKind =
   | "revenue"
   | "refund"
@@ -19,7 +17,24 @@ export type LedgerKind =
   | "transfer"
   | "owner_revenue"
   | "capital_in"
-  | "capital_out";
+  | "capital_out"
+  | "sale"
+  | "owner_sale";
+
+/** Present on `sale` / `owner_sale` rows (see db/sales.ts); null on other kinds. */
+export type SaleFields = {
+  model: string | null;
+  upstreamProvider: string | null;
+  upstreamCost: string | null;
+  upstreamTx: string | null;
+  upstreamExplorerUrl: string | null;
+  upstreamLink: "linked" | "pending" | null;
+  refundAmount: string | null;
+  refundTx: string | null;
+  refundExplorerUrl: string | null;
+  margin: string | null;
+  saleStatus: "pending" | "final" | "refund_owed" | null;
+};
 
 export type LedgerEntryInput = {
   ts?: string;
@@ -57,7 +72,7 @@ export type LedgerRow = {
   note: string | null;
   hcsTopic: string | null;
   hcsSeq: number | null;
-};
+} & SaleFields;
 
 export type Summary = {
   revenueUsd: number;
@@ -108,28 +123,6 @@ export function insertEntry(db: Db, e: LedgerEntryInput): number {
   return Number(r.lastInsertRowid);
 }
 
-export function updateEntry(
-  db: Db,
-  id: number,
-  e: Pick<LedgerEntryInput, "amount" | "usdValue" | "txId" | "explorerUrl" | "linkStatus" | "note">,
-): void {
-  db.prepare(
-    `UPDATE ledger_entries SET amount = ?, usd_value = ?, tx_id = ?, explorer_url = ?, link_status = ?, note = ? WHERE id = ?`,
-  ).run(e.amount, e.usdValue, e.txId ?? null, e.explorerUrl ?? null, e.linkStatus ?? "linked", e.note ?? null, id);
-}
-
-export function deleteEntry(db: Db, id: number): void {
-  db.prepare(`DELETE FROM ledger_entries WHERE id = ? AND hcs_seq IS NULL`).run(id);
-}
-
-/** Whether a customer payment with this transaction id is already in the ledger. */
-export function hasRevenueTx(db: Db, txId: string): boolean {
-  return (
-    db.prepare(`SELECT 1 FROM ledger_entries WHERE tx_id = ? AND kind IN ('revenue', 'owner_revenue') LIMIT 1`).get(txId) !==
-    undefined
-  );
-}
-
 // Table names are interpolated into SQL: the union type is the only guard, never pass user input.
 export function setHcsSeq(db: Db, table: "ledger_entries" | "decisions", id: number, topic: string, seq: number): void {
   db.prepare(`UPDATE ${table} SET hcs_topic = ?, hcs_seq = ? WHERE id = ?`).run(topic, seq, id);
@@ -145,10 +138,10 @@ export function unpublished(db: Db, table: "decisions", limit: number, envs?: En
 export function unpublished(db: Db, table: "ledger_entries" | "decisions", limit: number, envs?: Env[]) {
   if (envs && envs.length === 0) return [];
   const filter = envs ? ` AND env IN (${envs.map(() => "?").join(",")})` : "";
-  // A reserved refund is rewritten once the request ends; it is published in its final form.
-  const pendingRefund = table === "ledger_entries" ? ` AND NOT (kind = 'refund' AND COALESCE(note, '') LIKE '%${REFUND_PENDING_NOTE}%')` : "";
+  // A pending sale is still being served; it is published once, in its final form.
+  const pendingSale = table === "ledger_entries" ? ` AND COALESCE(sale_status, '') <> 'pending'` : "";
   const rows = db
-    .prepare(`SELECT * FROM ${table} WHERE hcs_seq IS NULL AND hcs_error IS NULL${pendingRefund}${filter} ORDER BY id LIMIT ?`)
+    .prepare(`SELECT * FROM ${table} WHERE hcs_seq IS NULL AND hcs_error IS NULL${pendingSale}${filter} ORDER BY id LIMIT ?`)
     .all(...(envs ?? []), limit) as Record<string, unknown>[];
   return table === "ledger_entries" ? rows.map(toLedgerRow) : rows.map(toDecisionRow);
 }
@@ -172,6 +165,17 @@ function toLedgerRow(r: any): LedgerRow {
     note: r.note,
     hcsTopic: r.hcs_topic,
     hcsSeq: r.hcs_seq,
+    model: r.model ?? null,
+    upstreamProvider: r.upstream_provider ?? null,
+    upstreamCost: r.upstream_cost ?? null,
+    upstreamTx: r.upstream_tx ?? null,
+    upstreamExplorerUrl: r.upstream_explorer_url ?? null,
+    upstreamLink: r.upstream_link ?? null,
+    refundAmount: r.refund_amount ?? null,
+    refundTx: r.refund_tx ?? null,
+    refundExplorerUrl: r.refund_explorer_url ?? null,
+    margin: r.margin ?? null,
+    saleStatus: r.sale_status ?? null,
   };
 }
 
@@ -186,39 +190,51 @@ const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 // Cost kinds are recorded negative; abs() keeps the sum correct if a caller records them positive.
 // Transfers, owner revenue and capital rows are excluded from revenue, costs, P&L and external counts;
-// owner revenue and capital have their own fields.
+// owner revenue and capital have their own fields. Sales: usd_value is paid minus refund; their
+// upstream cost (owner sales included, it is spent either way) counts as a cost. Legacy revenue,
+// refund and upstream_cost rows from before sales existed are still summed.
 export function summary(db: Db, env: Env): Summary {
   const sum = (where: string) =>
     (db.prepare(`SELECT COALESCE(SUM(usd_value), 0) AS v FROM ledger_entries WHERE env = ? AND ${where}`).get(env) as { v: number }).v;
   const sumAbs = (where: string) =>
     (db.prepare(`SELECT COALESCE(SUM(ABS(usd_value)), 0) AS v FROM ledger_entries WHERE env = ? AND ${where}`).get(env) as { v: number }).v;
+  const sumText = (col: string, where: string) =>
+    (
+      db
+        .prepare(`SELECT COALESCE(SUM(CAST(${col} AS REAL)), 0) AS v FROM ledger_entries WHERE env = ? AND ${where}`)
+        .get(env) as { v: number }
+    ).v;
   const count = (sql: string) => (db.prepare(sql).get(env) as { n: number }).n;
 
-  // Refunds to owner payers carry the owner payment note and reduce owner revenue instead.
+  // Legacy refunds to owner payers carry the owner payment note and reduce owner revenue instead.
   const ownerNote = "note LIKE 'owner payment%'";
-  const revenueUsd = round6(sum("kind = 'revenue'") - sumAbs(`kind = 'refund' AND (note IS NULL OR NOT ${ownerNote})`));
+  const revenueUsd = round6(
+    sum("kind IN ('revenue', 'sale')") - sumAbs(`kind = 'refund' AND (note IS NULL OR NOT ${ownerNote})`),
+  );
   const costsUsd = round6(
-    sumAbs("kind IN ('upstream_cost','agent_inference_cost','hedera_fee','trading_fee','bridge','swap')"),
+    sumAbs("kind IN ('upstream_cost','agent_inference_cost','hedera_fee','trading_fee','bridge','swap')") +
+      sumText("upstream_cost", "kind IN ('sale', 'owner_sale')"),
   );
   const tradingPnlUsd = round6(sum("kind IN ('trade_open','trade_close','trade_settlement')"));
   return {
     revenueUsd,
     costsUsd,
     tradingPnlUsd,
-    ownerRevenueUsd: round6(sum("kind = 'owner_revenue'") - sumAbs(`kind = 'refund' AND ${ownerNote}`)),
-    ownerRequests: count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND kind = 'owner_revenue'`),
+    ownerRevenueUsd: round6(sum("kind IN ('owner_revenue', 'owner_sale')") - sumAbs(`kind = 'refund' AND ${ownerNote}`)),
+    ownerRequests: count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND kind IN ('owner_revenue', 'owner_sale')`),
     capitalInUsd: round6(sumAbs("kind = 'capital_in'")),
     capitalOutUsd: round6(sumAbs("kind = 'capital_out'")),
     netUsd: round6(revenueUsd - costsUsd + tradingPnlUsd),
     uniquePayers: count(
-      `SELECT COUNT(DISTINCT counterparty) AS n FROM ledger_entries WHERE env = ? AND kind = 'revenue' AND counterparty IS NOT NULL`,
+      `SELECT COUNT(DISTINCT counterparty) AS n FROM ledger_entries WHERE env = ? AND kind IN ('revenue', 'sale') AND counterparty IS NOT NULL`,
     ),
     ownerPayers: count(
-      `SELECT COUNT(DISTINCT counterparty) AS n FROM ledger_entries WHERE env = ? AND kind = 'owner_revenue' AND counterparty IS NOT NULL`,
+      `SELECT COUNT(DISTINCT counterparty) AS n FROM ledger_entries WHERE env = ? AND kind IN ('owner_revenue', 'owner_sale') AND counterparty IS NOT NULL`,
     ),
-    paidRequests: count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND kind = 'revenue'`),
+    paidRequests: count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND kind IN ('revenue', 'sale')`),
     hederaTxCount:
       count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND chain = 'hedera' AND tx_id IS NOT NULL`) +
+      count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND refund_tx IS NOT NULL`) +
       count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND hcs_seq IS NOT NULL`) +
       count(`SELECT COUNT(*) AS n FROM decisions WHERE env = ? AND hcs_seq IS NOT NULL`),
   };

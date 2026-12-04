@@ -8,7 +8,7 @@ describe("models", () => {
     for (const m of free) {
       expect(m.upstream).toBe("blockrun");
       expect(m.billing).toBe("flat");
-      expect(m.flatPriceAtomic).toBe(2000n);
+      expect(m.networks).toContain("mainnet");
       expect(m.upstreamId).toBe(m.id);
       expect(m.networks).toEqual(["testnet", "mainnet"]);
     }

@@ -15,6 +15,8 @@ export type NetworkInfo = {
   decisionsTopic?: string;
   usdcToken: string;
   facilitator: string;
+  /** Flat price of a free-upstream model on this network. */
+  pricePerRequestUsd?: number;
 };
 
 export type Info = {
@@ -54,7 +56,9 @@ export type LedgerKind =
   | "transfer"
   | "owner_revenue"
   | "capital_in"
-  | "capital_out";
+  | "capital_out"
+  | "sale"
+  | "owner_sale";
 
 type HcsLinks = { hcsTopic: string | null; hcsSeq: number | null; hcsExplorerUrl: string | null; hcsMirrorUrl: string | null };
 
@@ -74,6 +78,18 @@ export type LedgerEntry = HcsLinks & {
   requestId: string | null;
   decisionId: number | null;
   note: string | null;
+  /** Sale rows only: one row per paid request. */
+  model?: string | null;
+  upstreamProvider?: string | null;
+  upstreamCost?: string | null;
+  upstreamTx?: string | null;
+  upstreamExplorerUrl?: string | null;
+  upstreamLink?: "linked" | "pending" | null;
+  refundAmount?: string | null;
+  refundTx?: string | null;
+  refundExplorerUrl?: string | null;
+  margin?: string | null;
+  saleStatus?: "pending" | "final" | "refund_owed" | null;
 };
 
 export type Decision = HcsLinks & {
@@ -96,7 +112,7 @@ export type Model = {
   description?: string;
   architecture?: { input_modalities?: string[] };
   supported_parameters?: string[];
-  rhizo?: { slow?: boolean };
+  rhizo?: { slow?: boolean; networks?: Env[]; request_by_network?: Partial<Record<Env, string>>; min_fee?: string };
   top_provider?: { context_length: number; max_completion_tokens: number };
   pricing: { request?: string; prompt?: string; completion?: string; input_cache_read?: string };
 };

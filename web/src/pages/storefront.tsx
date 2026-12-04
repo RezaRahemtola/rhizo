@@ -19,16 +19,21 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { API_URL, httpsOnly, type Model } from "@/lib/api";
+import { API_URL, httpsOnly, type Env, type Model } from "@/lib/api";
 import { compact, hashscan, int, tokens, usd } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
 import { useModels, useSummary } from "@/lib/queries";
 import { curlSnippet, installSnippet, openaiInstallSnippet, openaiSnippet, tsSnippet } from "@/lib/snippets";
 
-function price(m: Model): { main: string; unit: string } {
-  if (m.pricing.request !== undefined) return { main: usd(Number(m.pricing.request)), unit: "per request" };
+function price(m: Model, env: Env): { main: string; unit: string } {
+  if (m.pricing.request !== undefined) {
+    const onEnv = m.rhizo?.request_by_network?.[env] ?? m.pricing.request;
+    return { main: usd(Number(onEnv)), unit: `per request on ${env}` };
+  }
   const perM = (v: string | undefined) => usd(Number(v ?? 0) * 1e6);
-  return { main: `${perM(m.pricing.prompt)} / ${perM(m.pricing.completion)}`, unit: "per 1M tokens in / out" };
+  const min = m.rhizo?.min_fee ? `, min ${usd(Number(m.rhizo.min_fee))} margin` : "";
+  const where = m.rhizo?.networks && !m.rhizo.networks.includes(env) ? ", mainnet only" : "";
+  return { main: `${perM(m.pricing.prompt)} / ${perM(m.pricing.completion)}`, unit: `per 1M tokens in / out${min}${where}` };
 }
 
 function capabilityBadges(m: Model): Array<{ label: string; muted?: boolean }> {
@@ -61,7 +66,7 @@ const STEPS = [
 function Hero() {
   const { env, info } = useNetwork();
   const s = useSummary();
-  const priceUsd = info?.pricePerRequestUsd;
+  const priceUsd = info?.networks.find((n) => n.env === env)?.pricePerRequestUsd ?? info?.pricePerRequestUsd;
   return (
     <section className="relative overflow-hidden border-b">
       <div aria-hidden="true" className="bg-grid absolute inset-0 [mask-image:radial-gradient(ellipse_at_top_left,black_30%,transparent_75%)]" />
@@ -157,6 +162,7 @@ function HowItWorks() {
 
 function Models() {
   const q = useModels();
+  const { env } = useNetwork();
   return (
     <section aria-labelledby="models" className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -191,7 +197,7 @@ function Models() {
                   </TableRow>
                 ))
               : q.data?.map((m) => {
-                  const p = price(m);
+                  const p = price(m, env);
                   return (
                     <TableRow key={m.id}>
                       <TableCell className="pl-5 whitespace-normal">

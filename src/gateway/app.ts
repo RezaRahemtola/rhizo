@@ -4,14 +4,15 @@ import express, { type ErrorRequestHandler, type Express, type RequestHandler } 
 import type { Config, Env } from "../config.js";
 import { corsFor, dashboardRoutes } from "../dashboard/routes.js";
 import type { Db } from "../db/index.js";
+import { SaleReplayError, type SaleFinal, type SaleStart } from "../db/sales.js";
 import { HttpError } from "./errors.js";
 import { buildLlmsTxt } from "./llms.js";
 import { PriceCeilingError, signedPaymentOf } from "../base/x402client.js";
 import { MODELS, servedMatches, toOpenRouterModel, type ModelSpec } from "./models.js";
-import { maxUpstreamFor, normalizeBody, usageCostAtomic } from "./pricing.js";
+import { maxUpstreamFor, normalizeBody, settleAmounts, usageCostAtomic } from "./pricing.js";
 import { catalogQuote, type Quote } from "./quote.js";
 import { createRateLimiter } from "./ratelimit.js";
-import type { RefundInput, RefundOutcome, UpstreamCost } from "./refunds.js";
+import type { RefundSender } from "./refunds.js";
 import { UPSTREAM_TIMEOUT_MS, type UpstreamFn, type UpstreamResult } from "./upstream.js";
 import {
   flowFor,
@@ -36,22 +37,26 @@ export type RequestRecorder = {
   ) => void;
 };
 
+/** The one ledger row of a metered request; see db/sales.ts. */
+export type SaleHooks = {
+  /** Inserts the pending sale. Throws SaleReplayError on a replayed payment; any other error fails the request closed. */
+  begin: (s: Omit<SaleStart, "owner">) => number;
+  finalize: (id: number, f: SaleFinal) => void;
+};
+
 export type AppDeps = {
   cfg: Config;
   upstream: UpstreamFn;
   payment: RequestHandler;
+  /** Flat-priced payments, once settled (on response finish). */
   onSettled: (e: SettledPayment) => void;
   requests?: RequestRecorder;
   /** Prices a validated request; must match the payment middleware's price. Defaults to catalog prices. */
   quote?: Quote;
-  /** Called synchronously whenever a metered upstream was (or may have been) paid, whether or not the response is then served. */
-  onUpstreamCost?: (c: UpstreamCost) => void;
-  /** Sends the refund for a metered request before the response goes out; must not throw. */
-  refund?: (r: Omit<RefundInput, "owner">) => Promise<RefundOutcome>;
-  /** Records the worst-case refund before the upstream call; the id is passed back to `refund`. */
-  reserveRefund?: (r: Omit<RefundInput, "owner" | "upstreamCostAtomic" | "pendingId">) => number | undefined;
-  /** Whether a customer payment transaction was already recorded; guards against replayed settlements. */
-  alreadySettled?: (txId: string) => boolean;
+  /** Required to serve metered models. */
+  sales?: SaleHooks;
+  /** Sends a refund transfer before the response goes out. */
+  sendRefund?: RefundSender;
   /** Reads the settlement of an upfront payment from its PAYMENT-SIGNATURE header. */
   takeSettlement?: (paymentSignature: string | undefined) => UpfrontSettlement | undefined;
   /** Metered requests that miss the quote cache (and so may probe the upstream) allowed per client IP per minute. */
@@ -79,19 +84,22 @@ function paidNetwork(header: string | undefined): Env | undefined {
 
 const ok = (status: number) => status >= 200 && status < 300;
 
+type UpstreamSpend = { costAtomic: bigint; tx?: string };
+
 // What the upstream took: its settled amount when reported, else computed from usage (LibertAI
 // formula). A success without payment info counts as the full ceiling.
-function upstreamCost(model: ModelSpec, out: UpstreamResult, ceiling: bigint): bigint | undefined {
+function upstreamSpend(model: ModelSpec, out: UpstreamResult, ceiling: bigint): UpstreamSpend | undefined {
   const p = out.payment;
-  if (!p) return ok(out.status) ? ceiling : undefined;
-  if (p.settledAtomic !== undefined) return p.settledAtomic;
+  if (!p) return ok(out.status) ? { costAtomic: ceiling } : undefined;
+  if (p.settledAtomic !== undefined) return { costAtomic: p.settledAtomic, tx: p.transaction };
   if (!ok(out.status)) return undefined;
-  return usageCostAtomic(out.json?.usage ?? {}, model, p.authorizedAtomic);
+  return { costAtomic: usageCostAtomic(out.json?.usage ?? {}, model, p.authorizedAtomic) };
 }
 
-type Outcome =
-  | { ok: true; json: any; cost?: bigint }
-  | { ok: false; status: number; message: string; type: string; record: "upstream_error" | "timeout"; cost?: bigint };
+type Outcome = { spend?: UpstreamSpend } & (
+  | { ok: true; json: any }
+  | { ok: false; status: number; message: string; type: string; record: "upstream_error" | "timeout" }
+);
 
 function isTimeout(err: unknown): boolean {
   return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
@@ -130,7 +138,7 @@ export function createApp(deps: AppDeps): Express {
 
   app.get("/v1/models", (_req, res) => {
     const listed = MODELS.filter((m) => m.networks.some((n) => validationNetworks.includes(n)));
-    res.json({ object: "list", data: listed.map(toOpenRouterModel) });
+    res.json({ object: "list", data: listed.map((m) => toOpenRouterModel(m, validationNetworks)) });
   });
 
   const quote = deps.quote ?? catalogQuote;
@@ -149,9 +157,11 @@ export function createApp(deps: AppDeps): Express {
     if (model.billing === "metered" && quote.peek?.(body, model) === undefined && !probeLimit(req.ip ?? "unknown")) {
       throw new HttpError(429, "too many requests to price, retry in a minute", "rate_limit_exceeded");
     }
-    locals.amountAtomic = await quote(body, model);
     // Upfront (metered) payments are recorded by the handler, which knows they settled.
-    if (flowFor(model) === "upfront") return next();
+    if (flowFor(model) === "upfront") {
+      locals.amountAtomic = await quote(body, model, "mainnet");
+      return next();
+    }
     res.on("finish", () => {
       if (res.statusCode >= 400) return;
       try {
@@ -165,6 +175,8 @@ export function createApp(deps: AppDeps): Express {
           txId: settled.transaction,
           amountAtomic: locals.amountAtomic,
           requestId: locals.requestId,
+          model: locals.model.id,
+          provider: locals.model.upstream,
         });
       } catch (err) {
         console.error(`[settled] handler failed request=${locals.requestId}: ${err instanceof Error ? err.message : "unknown error"}`);
@@ -174,20 +186,16 @@ export function createApp(deps: AppDeps): Express {
   };
 
   // Never throws: every upstream failure becomes an Outcome.
-  async function callUpstream(model: ModelSpec, body: Locals["body"], requestId: string, network: Env, ceiling?: bigint): Promise<Outcome> {
+  async function callUpstream(model: ModelSpec, body: Locals["body"], requestId: string, ceiling?: bigint): Promise<Outcome> {
     const metered = model.billing === "metered";
-    const recordCost = (costAtomic: bigint, payTo: string, transaction?: string) =>
-      record(() =>
-        deps.onUpstreamCost?.({ env: network, requestId, provider: model.upstream, model: model.id, costAtomic, payTo, transaction }),
-      );
+    let spend: UpstreamSpend | undefined;
     try {
       const out = await deps.upstream(model, body, {
         timeoutMs: UPSTREAM_TIMEOUT_MS,
         ...(ceiling !== undefined ? { maxPaymentAtomic: ceiling } : {}),
       });
-      const cost = metered && ceiling !== undefined ? upstreamCost(model, out, ceiling) : undefined;
-      if (cost !== undefined) recordCost(cost, out.payment?.payTo ?? "unknown", out.payment?.transaction);
-      const fail = (message: string) => ({ ok: false as const, status: 502, message, type: "upstream_error", record: "upstream_error" as const, cost });
+      spend = metered && ceiling !== undefined ? upstreamSpend(model, out, ceiling) : undefined;
+      const fail = (message: string) => ({ ok: false as const, status: 502, message, type: "upstream_error", record: "upstream_error" as const, spend });
       if (!ok(out.status)) {
         const detail = out.json?.error?.message ?? out.json?.error;
         const text = typeof detail === "string" && detail ? detail.slice(0, 200) : "";
@@ -203,26 +211,29 @@ export function createApp(deps: AppDeps): Express {
         console.error(`[upstream] ${model.id} request=${requestId} served ${served}`);
         return fail("upstream served a different model");
       }
-      return { ok: true, json: out.json, cost };
+      return { ok: true, json: out.json, spend };
     } catch (err) {
       const signed = signedPaymentOf(err);
-      if (metered && signed) recordCost(signed.authorizedAtomic, signed.payTo);
+      // Signed but no answer: the upstream may have taken up to the authorization.
+      if (metered && signed) spend = { costAtomic: signed.authorizedAtomic };
       if (err instanceof PriceCeilingError) {
         quote.invalidate?.(body, model);
         console.error(`[upstream] ${model.id} request=${requestId}: ${err.message}`);
         return { ok: false, status: 502, message: "upstream price changed, retry the request", type: "upstream_error", record: "upstream_error" };
       }
-      if (isTimeout(err)) return { ok: false, status: 504, message: "upstream timed out", type: "upstream_timeout", record: "timeout" };
+      if (isTimeout(err)) return { ok: false, status: 504, message: "upstream timed out", type: "upstream_timeout", record: "timeout", spend };
       console.error(`[upstream] ${model.id} request=${requestId}: ${err instanceof Error ? err.message : "unknown error"}`);
-      return { ok: false, status: 502, message: "upstream request failed", type: "upstream_error", record: "upstream_error" };
+      return { ok: false, status: 502, message: "upstream request failed", type: "upstream_error", record: "upstream_error", spend };
     }
   }
 
   app.post("/v1/chat/completions", validate, deps.payment, async (req, res) => {
     const locals = res.locals as Locals;
-    const { body, model, requestId, amountAtomic } = locals;
+    const { body, model, requestId } = locals;
     const signature = req.header("payment-signature");
     const network = paidNetwork(signature) ?? modelNetworks(cfg, model)[0] ?? "testnet";
+    if (flowFor(model) === "authorization") locals.amountAtomic = signedAmount(signature) ?? (await quote(body, model, network));
+    const amountAtomic = locals.amountAtomic;
     record(() =>
       deps.requests?.start({ id: requestId, env: network, model: model.id, provider: model.upstream, priceAtomic: amountAtomic }),
     );
@@ -243,7 +254,7 @@ export function createApp(deps: AppDeps): Express {
     };
 
     if (flowFor(model) === "authorization") {
-      reply(await callUpstream(model, body, requestId, network));
+      reply(await callUpstream(model, body, requestId));
       return;
     }
 
@@ -257,36 +268,68 @@ export function createApp(deps: AppDeps): Express {
       openAiError(res, 500, "payment state unknown, contact the operator", "internal_error");
       return;
     }
-    let replay = false;
-    record(() => {
-      replay = deps.alreadySettled?.(settled.txId) ?? false;
-    });
-    if (replay) {
-      console.error(`[upfront] request=${requestId} settlement ${settled.txId} was already served, refusing the replay`);
+    if (!deps.sales) {
+      console.error(`[upfront] request=${requestId} no sale store configured; customer tx ${settled.txId} is unrecorded`);
       finish({ status: "upstream_error" });
-      openAiError(res, 409, "this payment was already used", "payment_replayed");
+      openAiError(res, 503, "paid models are unavailable", "service_unavailable");
       return;
     }
     const paid = signedAmount(signature) ?? settled.amountAtomic;
-    const refundTo = { env: settled.network, payer: settled.payer, paidAtomic: paid, requestId };
-    record(() =>
-      deps.onSettled({ network: settled.network, payer: settled.payer, txId: settled.txId, amountAtomic: paid, requestId }),
-    );
-    let pendingId: number | undefined;
-    record(() => {
-      pendingId = deps.reserveRefund?.(refundTo);
-    });
+    let saleId: number;
+    try {
+      saleId = deps.sales.begin({
+        env: settled.network,
+        payer: settled.payer,
+        paidAtomic: paid,
+        customerTx: settled.txId,
+        requestId,
+        model: model.id,
+        provider: model.upstream,
+      });
+    } catch (err) {
+      finish({ status: "upstream_error" });
+      if (err instanceof SaleReplayError) {
+        console.error(`[upfront] request=${requestId} settlement ${settled.txId} was already served, refusing the replay`);
+        openAiError(res, 409, "this payment was already used", "payment_replayed");
+      } else {
+        // Fail closed: without a ledger row the payment could be replayed, so nothing is served.
+        console.error(
+          `[upfront] request=${requestId} could not record customer tx ${settled.txId} (payer ${settled.payer}, ${paid} atomic): ${err instanceof Error ? err.message : "unknown error"}`,
+        );
+        openAiError(res, 503, "ledger unavailable, contact the operator with your payment transaction", "service_unavailable");
+      }
+      return;
+    }
+
     const outcome: Outcome =
       paid === amountAtomic
-        ? await callUpstream(model, body, requestId, settled.network, maxUpstreamFor(paid))
+        ? await callUpstream(model, body, requestId, maxUpstreamFor(paid))
         : { ok: false, status: 409, message: "payment does not match the current price, retry", type: "price_mismatch", record: "upstream_error" };
-    const refund = await deps.refund?.({
-      ...refundTo,
-      upstreamCostAtomic: outcome.ok ? (outcome.cost ?? maxUpstreamFor(paid)) : 0n,
-      pendingId,
-    });
-    if (refund?.refundAtomic) res.setHeader(REFUND_AMOUNT_HEADER, refund.refundAtomic.toString());
-    if (refund?.txId) res.setHeader(REFUND_TX_HEADER, refund.txId);
+    // Failures are refunded in full; an upstream cost already incurred stays ours.
+    const spend = outcome.spend ?? { costAtomic: 0n };
+    const { refundAtomic } = outcome.ok ? settleAmounts(paid, spend.costAtomic) : { refundAtomic: paid };
+    let refundTx: string | undefined;
+    let owed = false;
+    if (refundAtomic > 0n) {
+      try {
+        if (!deps.sendRefund) throw new Error("no refund sender configured");
+        refundTx = await deps.sendRefund(settled.network, settled.payer, refundAtomic);
+      } catch (err) {
+        owed = true;
+        const txId = (err as { txId?: unknown } | null)?.txId;
+        refundTx = typeof txId === "string" ? txId : undefined;
+        console.error(
+          `[refund] ${settled.network} request=${requestId} to=${settled.payer} amount=${refundAtomic} failed (owed, tx ${refundTx ?? "none"}): ${err instanceof Error ? err.message : "unknown error"}`,
+        );
+      }
+    }
+    try {
+      deps.sales.finalize(saleId, { upstreamCostAtomic: spend.costAtomic, upstreamTx: spend.tx, refundAtomic, refundTx, owed });
+    } catch (err) {
+      console.error(`[sale] request=${requestId} finalizing sale ${saleId} failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    }
+    if (refundAtomic > 0n) res.setHeader(REFUND_AMOUNT_HEADER, refundAtomic.toString());
+    if (refundTx && !owed) res.setHeader(REFUND_TX_HEADER, refundTx);
     reply(outcome);
   });
 

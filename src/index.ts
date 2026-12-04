@@ -1,15 +1,15 @@
 import { loadConfig } from "./config.js";
 import { openDb } from "./db/index.js";
-import { isOwner, reclassifyOwnerPayments, settlementEntry } from "./db/capital.js";
-import { formatUsdc, hasRevenueTx, insertEntry } from "./db/ledger.js";
+import { isOwner, reclassifyOwnerPayments } from "./db/capital.js";
+import { formatUsdc } from "./db/ledger.js";
+import { beginSale, finalizeSale, markStaleSales, recordFlatSale } from "./db/sales.js";
 import { insertRequest, updateRequest } from "./db/requests.js";
-import { hashscanTx } from "./explorer.js";
 import { createHederaSubmit } from "./hcs/client.js";
 import { startPublisher } from "./hcs/publisher.js";
 import { createApp } from "./gateway/app.js";
 import { startCatalogSync } from "./gateway/catalog-sync.js";
 import { createQuoter } from "./gateway/quote.js";
-import { createRefundSender, recordUpstreamCost, reserveRefund, settleRefund } from "./gateway/refunds.js";
+import { createRefundSender } from "./gateway/refunds.js";
 import { callUpstream, probeUpstreamPrice } from "./gateway/upstream.js";
 import { buildPaymentMiddleware } from "./gateway/x402.js";
 
@@ -18,6 +18,12 @@ const db = openDb(cfg.dbPath);
 if (cfg.ownerAddresses.length > 0) {
   const n = reclassifyOwnerPayments(db, cfg.ownerAddresses);
   if (n > 0) console.log(`[owner] reclassified ${n} owner payment(s) to owner_revenue`);
+}
+// A pending sale this old was cut off mid-request (crash or restart): its refund is owed.
+for (const s of markStaleSales(db, 10 * 60_000)) {
+  console.error(
+    `[sale] STALE pending sale id=${s.id} ${s.env} customer tx ${s.txId} payer ${s.payer} paid ${s.amount} USDC at ${s.ts}: marked refund_owed`,
+  );
 }
 const quote = createQuoter({ probe: (model, body) => probeUpstreamPrice(cfg, model, body) });
 const stopCatalogSync = cfg.hedera.mainnet && cfg.enabledNetworks.includes("mainnet") ? startCatalogSync(cfg) : undefined;
@@ -29,19 +35,16 @@ const app = createApp({
   upstream: (model, body, opts) => callUpstream(cfg, model, body, opts),
   payment,
   quote,
-  alreadySettled: (txId) => hasRevenueTx(db, txId),
-  reserveRefund: (r) => reserveRefund(db, { ...r, owner: isOwner(cfg.ownerAddresses, r.payer) }),
-  refund: async (r) => {
-    const out = await settleRefund(db, refunds.send, { ...r, owner: isOwner(cfg.ownerAddresses, r.payer) });
-    console.log(
-      `[refund] ${r.env} request=${r.requestId} charge=${out.chargeAtomic} refund=${out.refundAtomic} tx=${out.txId ?? (out.owed ? "owed" : "none")}`,
-    );
-    return out;
+  sales: {
+    begin: (sale) => beginSale(db, { ...sale, owner: isOwner(cfg.ownerAddresses, sale.payer) }),
+    finalize: (id, f) => {
+      finalizeSale(db, id, f);
+      console.log(
+        `[sale] id=${id} upstream=${f.upstreamCostAtomic} (${f.upstreamTx ?? "computed"}) refund=${f.refundAtomic} tx=${f.refundTx ?? "none"}${f.owed ? " OWED" : ""}`,
+      );
+    },
   },
-  onUpstreamCost: (c) => {
-    recordUpstreamCost(db, c);
-    console.log(`[upstream] ${c.provider} request=${c.requestId} cost=${c.costAtomic} tx=${c.transaction ?? "pending"}`);
-  },
+  sendRefund: refunds.send,
   requests: {
     start: (r) =>
       insertRequest(db, { id: r.id, env: r.env, model: r.model, provider: r.provider, price: formatUsdc(r.priceAtomic) }),
@@ -49,24 +52,18 @@ const app = createApp({
   },
   // Must stay synchronous: app.ts guards it with a try/catch that an async handler would escape.
   onSettled: (e) => {
-    insertEntry(
-      db,
-      settlementEntry(
-        {
-          env: e.network,
-          amount: formatUsdc(e.amountAtomic),
-          payer: e.payer,
-          txId: e.txId,
-          explorerUrl: hashscanTx(e.network, e.txId),
-          requestId: e.requestId,
-        },
-        cfg.ownerAddresses,
-      ),
-    );
+    recordFlatSale(db, {
+      env: e.network,
+      payer: e.payer,
+      paidAtomic: e.amountAtomic,
+      customerTx: e.txId,
+      requestId: e.requestId,
+      model: e.model,
+      provider: e.provider,
+      owner: isOwner(cfg.ownerAddresses, e.payer),
+    });
     updateRequest(db, e.requestId, { payer: e.payer, settleTx: e.txId });
-    console.log(
-      `[settled] ${e.network} request=${e.requestId} payer=${e.payer} tx=${e.txId} amount=${e.amountAtomic}`,
-    );
+    console.log(`[settled] ${e.network} request=${e.requestId} payer=${e.payer} tx=${e.txId} amount=${e.amountAtomic}`);
   },
 });
 

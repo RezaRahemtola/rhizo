@@ -3,7 +3,7 @@ import type { Config, Env } from "../config.js";
 import { listDecisions, type DecisionRow } from "../db/decisions.js";
 import type { Db } from "../db/index.js";
 import { listEntries, summary, type LedgerRow } from "../db/ledger.js";
-import { MODELS } from "../gateway/models.js";
+import { FLAT_PRICE_ATOMIC } from "../gateway/models.js";
 import { FACILITATOR_URL, USDC_ID } from "../gateway/x402.js";
 
 const MIRROR_NODE: Record<Env, string> = {
@@ -100,7 +100,6 @@ export function dashboardRoutes(cfg: Config, db: Db): Router {
   router.get(
     "/info",
     wrap(() => {
-      const flat = MODELS.find((m) => m.flatPriceAtomic !== undefined)?.flatPriceAtomic ?? 0n;
       return {
         networks: enabled.flatMap((env) => {
           const account = cfg.hedera[env]?.account;
@@ -113,10 +112,12 @@ export function dashboardRoutes(cfg: Config, db: Db): Router {
               decisionsTopic: cfg.hcs[env]?.decisionsTopic,
               usdcToken: USDC_ID[env],
               facilitator: FACILITATOR_URL[env],
+              pricePerRequestUsd: Number(FLAT_PRICE_ATOMIC[env]) / 1e6,
             },
           ];
         }),
-        pricePerRequestUsd: Number(flat) / 1e6,
+        // Highest enabled network's flat price; each network entry has its own.
+        pricePerRequestUsd: Math.max(0, ...enabled.map((e) => Number(FLAT_PRICE_ATOMIC[e]) / 1e6)),
         publicUrl: cfg.publicUrl,
         mirrorNode: MIRROR_NODE,
       };

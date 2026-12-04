@@ -21,6 +21,17 @@ const ledger: LedgerRow = {
   note: "paid call",
   hcsTopic: null,
   hcsSeq: null,
+  model: null,
+  upstreamProvider: null,
+  upstreamCost: null,
+  upstreamTx: null,
+  upstreamExplorerUrl: null,
+  upstreamLink: null,
+  refundAmount: null,
+  refundTx: null,
+  refundExplorerUrl: null,
+  margin: null,
+  saleStatus: null,
 };
 
 const decision: DecisionRow = {

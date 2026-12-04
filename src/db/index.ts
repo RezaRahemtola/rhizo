@@ -15,6 +15,23 @@ export function openDb(path: string): Db {
   db.exec(SCHEMA);
   addColumnIfMissing(db, "ledger_entries", "hcs_error", "TEXT");
   addColumnIfMissing(db, "decisions", "hcs_error", "TEXT");
+  // Sale rows (kind sale / owner_sale): one row per paid request, see db/sales.ts.
+  for (const col of [
+    "model",
+    "upstream_provider",
+    "upstream_cost",
+    "upstream_tx",
+    "upstream_explorer_url",
+    "upstream_link",
+    "refund_amount",
+    "refund_tx",
+    "refund_explorer_url",
+    "margin",
+    "sale_status",
+  ]) {
+    addColumnIfMissing(db, "ledger_entries", col, "TEXT");
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_tx ON ledger_entries (tx_id)`);
   return db;
 }
 

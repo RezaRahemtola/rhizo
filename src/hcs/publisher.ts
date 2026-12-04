@@ -37,7 +37,8 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 // Every publish goes through one promise chain, so the poller and publishDecisionNow never submit the
-// same row twice and messages reach each topic in row id order.
+// same row twice. Messages reach each topic in row id order, except sales: a sale is skipped while
+// pending and published once final, so it can land after rows inserted later.
 export function startPublisher(deps: PublisherDeps): () => void {
   let chain: Promise<unknown> = Promise.resolve();
   let stopped = false;

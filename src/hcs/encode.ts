@@ -40,7 +40,32 @@ function correctionRef(note: string | null): string | undefined {
   return note?.match(/\(was (\d+\.\d+\.\d+#\d+)\)/)?.[1];
 }
 
+// One message per paid request: customer payment, upstream cost (Base tx, or "computed" when the
+// cost comes from usage and is not linked yet), refund and margin.
+function encodeSale(row: LedgerRow): string {
+  const cost = row.upstreamCost ?? "0.000000";
+  return compact({
+    v: 1,
+    t: row.kind,
+    ts: row.ts,
+    id: row.id,
+    env: row.env,
+    paid: row.amount,
+    tx: row.txId,
+    payer: row.counterparty,
+    model: row.model,
+    up: row.upstreamProvider,
+    uc: cost,
+    utx: row.upstreamTx ?? (Number(cost) > 0 ? "computed" : undefined),
+    rf: row.refundAmount,
+    rtx: row.refundTx,
+    net: row.margin,
+    st: row.saleStatus === "final" ? undefined : row.saleStatus,
+  });
+}
+
 export function encodeLedger(row: LedgerRow): string {
+  if (row.kind === "sale" || row.kind === "owner_sale") return encodeSale(row);
   return compact({
     v: 1,
     t: row.kind,

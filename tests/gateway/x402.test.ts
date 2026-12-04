@@ -4,11 +4,11 @@ import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { createApp } from "../../src/gateway/app.js";
-import { MODELS, type ModelSpec } from "../../src/gateway/models.js";
+import { FLAT_PRICE_ATOMIC, MODELS, type ModelSpec } from "../../src/gateway/models.js";
 import { buildPaymentMiddleware, FACILITATOR_RETRY_MS, USDC_ID } from "../../src/gateway/x402.js";
-import { settlementEntry } from "../../src/db/capital.js";
 import { openDb } from "../../src/db/index.js";
-import { hasRevenueTx, insertEntry } from "../../src/db/ledger.js";
+import { listEntries } from "../../src/db/ledger.js";
+import { beginSale, finalizeSale, type SaleFinal, type SaleStart } from "../../src/db/sales.js";
 
 const cfg = loadConfig({
   AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
@@ -71,7 +71,7 @@ describe("multi-network payment offers", () => {
     const byNet = Object.fromEntries(accepts.map((a) => [a.network, a]));
     expect(Object.keys(byNet).sort()).toEqual(["hedera:mainnet", "hedera:testnet"]);
     expect(byNet["hedera:testnet"]).toMatchObject({ asset: USDC_ID.testnet, payTo: "0.0.1234", amount: "2000" });
-    expect(byNet["hedera:mainnet"]).toMatchObject({ asset: USDC_ID.mainnet, payTo: "0.0.5678", amount: "2000" });
+    expect(byNet["hedera:mainnet"]).toMatchObject({ asset: USDC_ID.mainnet, payTo: "0.0.5678", amount: "3000" });
   });
 
   it("offers mainnet only for a mainnet-only model", async () => {
@@ -292,79 +292,89 @@ describe("hollow payer hint", () => {
 
 describe("upfront flow for metered models", () => {
   const body = { model: "anthropic/claude-haiku-4.5", messages: [{ role: "user", content: "hi" }] };
-  const quote = Object.assign(async (_b: unknown, m: ModelSpec) => (m.billing === "metered" ? 7527n : 2000n), { invalidate: () => {} });
+  const quote = Object.assign(async (_b: unknown, m: ModelSpec, env: "testnet" | "mainnet") => (m.billing === "metered" ? 9272n : FLAT_PRICE_ATOMIC[env]), {
+    invalidate: () => {},
+  });
 
   async function setup(upstreamStatus: number) {
+    const db = openDb(":memory:");
     const f = { testnet: stubFacilitator("hedera:testnet"), mainnet: stubFacilitator("hedera:mainnet") };
     const payment = await buildPaymentMiddleware(cfg, f, quote);
     const onSettled = vi.fn();
-    const refund = vi.fn(async (_r: { payer: string; paidAtomic: bigint; upstreamCostAtomic: bigint }) => ({ chargeAtomic: 2400n, refundAtomic: 4127n, txId: "0.0.5678@1.1" }));
+    const sendRefund = vi.fn(async () => "0.0.5678@1.1");
     const upstream = vi.fn(async () => ({
       status: upstreamStatus,
       json: { model: "claude-haiku-4-5-20251001", choices: [] },
       payment: { scheme: "upto" as const, authorizedAtomic: 6272n, settledAtomic: 2000n, transaction: "0xabc", payTo: "0xbr" },
     }));
-    const app = createApp({ cfg, upstream, payment, onSettled, quote, refund });
+    const sales = {
+      begin: (s: Omit<SaleStart, "owner">) => beginSale(db, { ...s, owner: false }),
+      finalize: (id: number, fin: SaleFinal) => finalizeSale(db, id, fin),
+    };
+    const app = createApp({ cfg, upstream, payment, onSettled, quote, sales, sendRefund });
     payment.stop();
-    return { app, f, onSettled, refund, upstream };
+    return { app, f, onSettled, sendRefund, upstream, db };
   }
+
+  const pay = (app: Awaited<ReturnType<typeof setup>>["app"], accepted: unknown, n: number) =>
+    request(app)
+      .post("/v1/chat/completions")
+      .set("payment-signature", encodePaymentSignatureHeader({ x402Version: 2, accepted, payload: { transaction: `t${n}` } } as never))
+      .send(body);
 
   it("offers metered models with paymentFlow upfront on mainnet only, free models without it", async () => {
     const { app } = await setup(200);
     const accepts = await offers(app, body.model);
     expect(accepts).toHaveLength(1);
-    expect(accepts[0]).toMatchObject({ network: "hedera:mainnet", amount: "7527" });
+    expect(accepts[0]).toMatchObject({ network: "hedera:mainnet", amount: "9272" });
     expect(accepts[0]!.extra?.paymentFlow).toBe("upfront");
     const free = await offers(app, "nvidia/nemotron-3-super-120b");
     expect(free.every((a) => a.extra?.paymentFlow === undefined)).toBe(true);
   });
 
   it.each([
-    [200, 200],
-    [500, 502],
-  ])("settles before the upstream call, records revenue and sends the refund header (upstream %i)", async (upstreamStatus, expected) => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const { app, f, onSettled, refund, upstream } = await setup(upstreamStatus);
-    const accepted = (await offers(app, body.model))[0]!;
-    f.mainnet.settle = vi.fn(async () => {
-      expect(upstream).not.toHaveBeenCalled();
-      return { success: true, transaction: "0.0.1@1.2", network: "hedera:mainnet", payer: "0.0.9" };
-    }) as never;
-    const header = encodePaymentSignatureHeader({ x402Version: 2, accepted, payload: { transaction: "abc" } } as never);
-    const res = await request(app).post("/v1/chat/completions").set("payment-signature", header).send(body);
-    expect(res.status).toBe(expected);
-    expect(f.mainnet.settle).toHaveBeenCalledOnce();
-    expect(upstream).toHaveBeenCalledOnce();
-    expect(onSettled).toHaveBeenCalledWith(expect.objectContaining({ network: "mainnet", payer: "0.0.9", txId: "0.0.1@1.2", amountAtomic: 7527n }));
-    expect(refund.mock.calls[0]![0]).toMatchObject({ payer: "0.0.9", paidAtomic: 7527n, upstreamCostAtomic: upstreamStatus === 200 ? 2000n : 0n });
-    expect(res.headers["x-rhizo-refund-tx"]).toBe("0.0.5678@1.1");
-  });
+    [200, 200, "0.002000", "0.004272"],
+    [500, 502, "0.002000", "0.009272"],
+  ])(
+    "settles before the upstream call and leaves one final sale row with the refund header (upstream %i)",
+    async (upstreamStatus, expected, cost, refund) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { app, f, onSettled, sendRefund, upstream, db } = await setup(upstreamStatus);
+      const accepted = (await offers(app, body.model))[0]!;
+      f.mainnet.settle = vi.fn(async () => {
+        expect(upstream).not.toHaveBeenCalled();
+        return { success: true, transaction: "0.0.1@1.2", network: "hedera:mainnet", payer: "0.0.9" };
+      }) as never;
+      const res = await pay(app, accepted, 1);
+      expect(res.status).toBe(expected);
+      expect(f.mainnet.settle).toHaveBeenCalledOnce();
+      expect(upstream).toHaveBeenCalledOnce();
+      expect(onSettled).not.toHaveBeenCalled();
+      expect(sendRefund).toHaveBeenCalledWith("mainnet", "0.0.9", BigInt(refund.replace(".", "")));
+      expect(res.headers["x-rhizo-refund-tx"]).toBe("0.0.5678@1.1");
+      const rows = listEntries(db, "mainnet", 10, 0);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        kind: "sale",
+        amount: "0.009272",
+        txId: "0.0.1@1.2",
+        counterparty: "0.0.9",
+        upstreamCost: cost,
+        upstreamTx: "0xabc",
+        refundAmount: refund,
+        refundTx: "0.0.5678@1.1",
+        saleStatus: "final",
+      });
+    },
+  );
 
   it("refuses a second request whose settlement tx is already in the ledger", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const db = openDb(":memory:");
-    const f = { testnet: stubFacilitator("hedera:testnet"), mainnet: stubFacilitator("hedera:mainnet") };
-    const payment = await buildPaymentMiddleware(cfg, f, quote);
-    payment.stop();
-    const upstream = vi.fn(async () => ({ status: 200, json: { choices: [] }, payment: { scheme: "upto" as const, authorizedAtomic: 6272n, settledAtomic: 2000n, payTo: "0xbr" } }));
-    const app = createApp({
-      cfg,
-      upstream,
-      payment,
-      quote,
-      onSettled: (e) =>
-        void insertEntry(db, settlementEntry({ env: e.network, amount: "0.007527", payer: e.payer, txId: e.txId, explorerUrl: "x", requestId: e.requestId }, [])),
-      alreadySettled: (tx) => hasRevenueTx(db, tx),
-      refund: async () => ({ chargeAtomic: 0n, refundAtomic: 0n }),
-    });
+    const { app, upstream, db } = await setup(200);
     const accepted = (await offers(app, body.model))[0]!;
-    const send = (n: number) =>
-      request(app)
-        .post("/v1/chat/completions")
-        .set("payment-signature", encodePaymentSignatureHeader({ x402Version: 2, accepted, payload: { transaction: `t${n}` } } as never))
-        .send(body);
-    expect((await send(1)).status).toBe(200);
-    expect((await send(2)).status).toBe(409);
+    expect((await pay(app, accepted, 1)).status).toBe(200);
+    expect((await pay(app, accepted, 2)).status).toBe(409);
     expect(upstream).toHaveBeenCalledOnce();
+    expect(listEntries(db, "mainnet", 10, 0)).toHaveLength(1);
   });
 });

@@ -15,6 +15,8 @@ export type SettledPayment = {
   txId: string;
   amountAtomic: bigint;
   requestId: string;
+  model: string;
+  provider: string;
 };
 
 export const USDC_ID: Record<Env, string> = { testnet: "0.0.429274", mainnet: "0.0.456858" };
@@ -168,7 +170,7 @@ async function buildDispatchUnsafe(
       price: async (ctx: { adapter: { getBody?(): unknown } }) => {
         // The body was already validated and quoted by app.ts; normalizing again is idempotent.
         const { body, model } = normalizeBody(ctx.adapter.getBody?.(), n);
-        return { amount: (await quote(body, model)).toString(), asset: USDC_ID[n] };
+        return { amount: (await quote(body, model, n)).toString(), asset: USDC_ID[n] };
       },
     }));
     bySet.set(

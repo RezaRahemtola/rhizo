@@ -53,6 +53,8 @@ export function shortId(s: string, head = 6, tail = 4): string {
 }
 
 export const KIND_LABEL: Record<string, string> = {
+  sale: "Sale",
+  owner_sale: "Owner sale",
   revenue: "Revenue",
   refund: "Refund",
   upstream_cost: "Upstream cost",

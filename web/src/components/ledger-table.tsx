@@ -49,6 +49,40 @@ function HcsCell({ row, onChain }: { row: LedgerEntry; onChain: boolean | undefi
   );
 }
 
+// A sale's amount column shows paid minus refund; this lists paid, refund, upstream cost and margin.
+function SaleBreakdown({ row }: { row: LedgerEntry }) {
+  const n = (v: string | null | undefined) => Number(v ?? 0);
+  return (
+    <span className="block text-xs font-normal text-muted-foreground">
+      paid {usd(n(row.amount))}
+      {n(row.refundAmount) > 0 && <> · refund {usd(n(row.refundAmount))}</>}
+      {n(row.upstreamCost) > 0 && <> · upstream {usd(n(row.upstreamCost))}</>} · net {usd(n(row.margin))}
+    </span>
+  );
+}
+
+function SaleLinks({ row }: { row: LedgerEntry }) {
+  const up = httpsOnly(row.upstreamExplorerUrl);
+  const refund = httpsOnly(row.refundExplorerUrl);
+  const computed = !up && Number(row.upstreamCost ?? 0) > 0;
+  if (!up && !refund && !computed) return null;
+  return (
+    <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+      {up && (
+        <ExternalLink href={up} className="font-mono" title={row.upstreamTx ?? undefined}>
+          upstream {shortId(row.upstreamTx ?? "", 8, 4)}
+        </ExternalLink>
+      )}
+      {computed && <span>upstream computed, link pending</span>}
+      {refund && (
+        <ExternalLink href={refund} className="font-mono" title={row.refundTx ?? undefined}>
+          refund {shortId(row.refundTx ?? "", 8, 4)}
+        </ExternalLink>
+      )}
+    </span>
+  );
+}
+
 export function LedgerTable() {
   const { env, network, info } = useNetwork();
   const [kind, setKind] = useState(ALL);
@@ -146,10 +180,17 @@ export function LedgerTable() {
                       {relTime(r.ts)}
                     </time>
                   </TableCell>
-                  <TableCell>{KIND_LABEL[r.kind] ?? r.kind}</TableCell>
+                  <TableCell>
+                    {KIND_LABEL[r.kind] ?? r.kind}
+                    {r.saleStatus && r.saleStatus !== "final" && (
+                      <span className="ml-1 text-xs text-muted-foreground">({r.saleStatus.replace("_", " ")})</span>
+                    )}
+                    {r.model && <span className="block font-mono text-xs text-muted-foreground">{r.model}</span>}
+                  </TableCell>
                   <TableCell className={cn("text-right font-mono tabular", r.usdValue > 0 ? "text-positive" : r.usdValue < 0 && "text-negative")}>
                     <span title={`${r.amount} ${r.asset}`}>{usd(r.usdValue, true)}</span>
                     <span className="ml-1 text-xs text-muted-foreground">{r.asset}</span>
+                    {r.saleStatus && <SaleBreakdown row={r} />}
                   </TableCell>
                   <TableCell>{CHAIN_LABEL[r.chain] ?? r.chain}</TableCell>
                   <TableCell className="font-mono text-xs">{r.counterparty ?? <span className="text-muted-foreground">-</span>}</TableCell>
@@ -165,6 +206,7 @@ export function LedgerTable() {
                     ) : (
                       <span className="text-xs text-muted-foreground">{r.linkStatus === "pending" ? "pending" : "-"}</span>
                     )}
+                    {r.saleStatus && <SaleLinks row={r} />}
                   </TableCell>
                   <TableCell className="pr-5">
                     <HcsCell row={r} onChain={onChain(r)} />

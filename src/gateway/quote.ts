@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import type { Env } from "../config.js";
 import { HttpError } from "./errors.js";
 import type { ModelSpec } from "./models.js";
-import { markupAtomic, quoteAtomic, type ChatBody } from "./pricing.js";
+import { priceAtomic, quoteAtomic, type ChatBody } from "./pricing.js";
 
-export type Quote = ((body: ChatBody, model: ModelSpec) => Promise<bigint>) & {
+/** Price of a request on a network. Metered models are priced from the upstream, whatever the network. */
+export type Quote = ((body: ChatBody, model: ModelSpec, env: Env) => Promise<bigint>) & {
   /** Drops a cached quote, e.g. after the upstream asked more than it. */
   invalidate?: (body: ChatBody, model: ModelSpec) => void;
   /** The cached quote, if any, without probing. */
@@ -32,8 +34,8 @@ export function createQuoter(deps: QuoterDeps): Quote {
   const keyOf = (body: ChatBody, model: ModelSpec) =>
     createHash("sha256").update(`${model.upstream}\n${model.upstreamId}\n${JSON.stringify(body)}`).digest("hex");
 
-  const quote: Quote = async (body, model) => {
-    if (model.billing === "flat") return quoteAtomic(body, model);
+  const quote: Quote = async (body, model, env) => {
+    if (model.billing === "flat") return quoteAtomic(body, model, env);
     const key = keyOf(body, model);
     const t = now();
     const hit = cache.get(key);
@@ -49,7 +51,7 @@ export function createQuoter(deps: QuoterDeps): Quote {
     } finally {
       inFlight--;
     }
-    const atomic = markupAtomic(upstream);
+    const atomic = priceAtomic(upstream);
     if (cache.size >= MAX_ENTRIES) {
       for (const [k, v] of cache) if (v.expires <= t) cache.delete(k);
       if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value!);
@@ -67,4 +69,4 @@ export function createQuoter(deps: QuoterDeps): Quote {
 }
 
 /** Quotes from the catalog prices alone; for tests and setups without an upstream probe. */
-export const catalogQuote: Quote = async (body, model) => quoteAtomic(body, model);
+export const catalogQuote: Quote = async (body, model, env) => quoteAtomic(body, model, env);

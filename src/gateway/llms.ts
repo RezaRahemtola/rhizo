@@ -1,5 +1,6 @@
 import type { Config } from "../config.js";
-import { MARKUP, MODELS, type ModelSpec } from "./models.js";
+import type { Env } from "../config.js";
+import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP, MODELS, type ModelSpec } from "./models.js";
 import { FACILITATOR_URL, USDC_ID } from "./x402.js";
 
 function usd(atomic: bigint): string {
@@ -19,10 +20,13 @@ function perToken(usd = 0): string {
   return (usd * MARKUP).toFixed(12).replace(/0+$/, "").replace(/\.$/, "");
 }
 
-function priceLine(m: ModelSpec): string {
+function priceLine(m: ModelSpec, networks: readonly Env[]): string {
   const price =
     m.billing === "flat"
-      ? `$${usd(m.flatPriceAtomic ?? 0n)} per request`
+      ? m.networks
+          .filter((n) => networks.includes(n))
+          .map((n) => `$${usd(FLAT_PRICE_ATOMIC[n])} per request on ${n}`)
+          .join(", ")
       : `metered, $${perToken(m.inPrice)}/token in, $${perToken(m.outPrice)}/token out, mainnet only`;
   return `- ${m.id}: ${price}, ${m.contextLength} token context (${m.upstream === "blockrun" ? "BlockRun" : "LibertAI"})\n  ${m.description}\n  Capabilities: ${capabilities(m).join(", ")}`;
 }
@@ -50,13 +54,13 @@ No API key and no account: a request without payment returns HTTP 402 with the p
 - Protocol: x402 v2, scheme "exact"
 ${networks}
 - The 402 response states the exact price. Free upstream models cost a flat amount per request.
-- Metered models (mainnet only): the 402 asks the upstream's maximum for your request (sized by max_tokens, with the upstream's minimum charge) plus ${Math.round((MARKUP - 1) * 100)}%. After the call you pay the upstream's actual cost plus ${Math.round((MARKUP - 1) * 100)}%; the rest, minus a $0.001 transfer fee, is refunded in USDC to the paying account. Metered payments settle before the model runs; if the call fails, everything but the fee is refunded. The refund transaction id is in the X-Rhizo-Refund-Tx response header.
+- Metered models (mainnet only): price(c) = the larger of c plus ${Math.round((MARKUP - 1) * 100)}% and c plus $${usd(FIXED_FEE_ATOMIC)}, where c is the upstream amount. The 402 asks price(upstream maximum for your request, sized by max_tokens). Payment settles before the model runs. After the call you are charged price(actual upstream cost) and the rest is refunded in USDC to the paying account; if the call fails, the whole payment is refunded. The refund transaction id is in the X-Rhizo-Refund-Tx response header.
 
 ## Models
 
 Free upstream models are served through BlockRun and resold at a flat price. Metered models are served by BlockRun or LibertAI, paid per token.
 
-${models.map(priceLine).join("\n")}
+${models.map((m) => priceLine(m, cfg.enabledNetworks)).join("\n")}
 
 ## Client example
 

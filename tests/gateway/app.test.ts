@@ -283,3 +283,35 @@ describe("request env follows the paid network", () => {
     expect(start.mock.calls[0]![0].env).toBe(env);
   });
 });
+
+describe("flat price per network", () => {
+  const both = loadConfig({
+    AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
+    ENABLED_NETWORKS: "testnet,mainnet",
+    HEDERA_TESTNET_ACCOUNT: "0.0.1234",
+    HEDERA_MAINNET_ACCOUNT: "0.0.5678",
+  });
+  it.each([
+    ["testnet", 2000n],
+    ["mainnet", 3000n],
+  ] as const)("records a %s flat payment at its network price", async (env, amount) => {
+    const settled = vi.fn();
+    const payment: RequestHandler = (_req, res, next) => {
+      res.setHeader(
+        "PAYMENT-RESPONSE",
+        encodePaymentResponseHeader({ success: true, payer: "0.0.99", transaction: "0.0.99@1.2", network: `hedera:${env}` }),
+      );
+      next();
+    };
+    const app = createApp({ cfg: both, upstream: async () => ({ status: 200, json: {} }), payment, onSettled: settled });
+    const sig = encodePaymentSignatureHeader({ x402Version: 2, accepted: { network: `hedera:${env}`, amount: String(amount) }, payload: {} } as never);
+    await request(app).post("/v1/chat/completions").set("payment-signature", sig).send(validBody).expect(200);
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+    expect(settled.mock.calls[0]![0]).toMatchObject({
+      network: env,
+      amountAtomic: amount,
+      model: "nvidia/nemotron-3-super-120b",
+      provider: "blockrun",
+    });
+  });
+});
