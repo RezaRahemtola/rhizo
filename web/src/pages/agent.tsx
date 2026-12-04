@@ -7,7 +7,8 @@ import { GasInfo } from "@/components/gas-info";
 import { HcsLivePanel } from "@/components/hcs-live";
 import { LedgerTable } from "@/components/ledger-table";
 import { LiveDot } from "@/components/live-dot";
-import { BalancesCard, PositionsCard } from "@/components/positions-balances";
+import { BalancesCard } from "@/components/balances-card";
+import { TreasuryCard } from "@/components/treasury-card";
 import { Stat, toneOf } from "@/components/stat";
 import { Card } from "@/components/ui/card";
 import { hashscan, int, plural, usd, usdExact } from "@/lib/format";
@@ -55,12 +56,12 @@ function Overview({ includeSetup }: { includeSetup: boolean }) {
           tone={toneOf(net)}
           value={net !== undefined ? usd(net, true) : undefined}
           title={net !== undefined ? usdExact(net, true) : undefined}
-          hint={gas === null ? "revenue − costs + trading" : excl ? "excl. one-time setup" : "revenue − costs − gas + trading"}
+          hint={gas === null ? "revenue − costs" : excl ? "excl. one-time setup" : "revenue − costs − gas"}
         />
       </Card>
       <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Cell label="External revenue" loading={s.isPending} value={d && usd(d.revenueUsd)} title={d && usdExact(d.revenueUsd)} hint={d && plural(d.paidRequests, "paid request")} />
-        <Cell label="Costs" loading={s.isPending} value={d && usd(d.costsUsd)} title={d && usdExact(d.costsUsd)} hint="customers only · owner costs in Owner usage" />
+        <Cell label="Costs" loading={s.isPending} value={d && usd(d.costsUsd)} title={d && usdExact(d.costsUsd)} hint={d?.agentInferenceUsd ? `incl. agent reasoning ${usd(d.agentInferenceUsd)} · owner costs in Owner usage` : "customers only · owner costs in Owner usage"} />
         {gas !== null && (
           <Cell
             label="Gas (Hedera)"
@@ -74,7 +75,7 @@ function Overview({ includeSetup }: { includeSetup: boolean }) {
             hint={excl ? `excl. setup ${usd(d!.setupGasUsd ?? 0)}` : env === "mainnet" ? "network fees paid, mainnet" : "network fees paid, valued at the mainnet HBAR rate"}
           />
         )}
-        <Cell label="Trading" loading={s.isPending} tone={toneOf(d?.tradingPnlUsd)} value={d && usd(d.tradingPnlUsd, true)} title={d && usdExact(d.tradingPnlUsd, true)} hint="prediction markets" />
+        <Cell label="Agent reasoning" loading={s.isPending} value={d && usd(d.agentInferenceUsd ?? 0)} title={d && usdExact(d.agentInferenceUsd ?? 0)} hint="its own LLM calls, paid upstream at cost · in Costs" />
         <Cell label="Hedera txs" loading={s.isPending} value={d && int(d.hederaTxCount)} hint="payments + HCS messages" />
         <Cell
           label="Owner usage"
@@ -127,7 +128,7 @@ export function AgentPage() {
         <HcsLivePanel />
       </div>
       <div className="grid grid-cols-1 items-start gap-6 md:grid-cols-2">
-        <PositionsCard />
+        <TreasuryCard />
         <BalancesCard />
       </div>
     </div>

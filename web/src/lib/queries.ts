@@ -16,8 +16,9 @@ export function useDecisions(limit = 25) {
   return useQuery({ queryKey: ["decisions", env, limit], queryFn: () => api.decisions(env, limit), enabled: !!info });
 }
 
-export function usePositions() {
-  return useQuery({ queryKey: ["positions"], queryFn: api.positions });
+export function useTreasury() {
+  const { env, info } = useNetwork();
+  return useQuery({ queryKey: ["treasury", env], queryFn: () => api.treasury(env), enabled: !!info && env === "mainnet", refetchInterval: 60_000 });
 }
 
 export function useTopicMessages(topic: string | undefined, limit = 25) {

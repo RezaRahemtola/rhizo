@@ -1,4 +1,4 @@
-import { BrainCircuitIcon, CheckCircle2Icon, ShieldCheckIcon } from "lucide-react";
+import { BrainCircuitIcon, CheckCircle2Icon, ChevronRightIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react";
 import { useMemo } from "react";
 import { EmptyState, ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
@@ -19,35 +19,52 @@ function prettyParams(params: string | null): string | null {
   }
 }
 
-function DecisionItem({ d, verified }: { d: Decision; verified: boolean | undefined }) {
+const ACTION_LABEL: Record<string, string> = {
+  stake_hbar: "Stake HBAR",
+  swap_hbar_to_usdc: "Swap HBAR → USDC",
+  swap_usdc_to_hbar: "Swap USDC → HBAR",
+  bridge_to_base: "Bridge to Base",
+  hold: "Hold",
+};
+
+type Cycle = { id: string; ts: string; items: Decision[] };
+
+// Rows arrive newest first; a cycle keeps its actions in the order they were decided.
+function byCycle(rows: Decision[]): Cycle[] {
+  const map = new Map<string, Cycle>();
+  for (const d of rows) {
+    const c = map.get(d.cycleId) ?? { id: d.cycleId, ts: d.ts, items: [] };
+    c.items.unshift(d);
+    map.set(d.cycleId, c);
+  }
+  return [...map.values()];
+}
+
+function ActionRow({ d, verified }: { d: Decision; verified: boolean | undefined }) {
   const params = prettyParams(d.params);
   const hcsHref = httpsOnly(d.hcsMirrorUrl) ?? httpsOnly(d.hcsExplorerUrl);
+  const rejected = d.guardResult?.startsWith("rejected");
   return (
-    <li className="flex flex-col gap-2 rounded-lg border p-4">
+    <li className="flex flex-col gap-2 rounded-md border p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="spore" className="font-mono">
-          {d.action}
-        </Badge>
+        <Badge variant="spore">{ACTION_LABEL[d.action] ?? d.action}</Badge>
         {d.guardResult && (
-          <Badge variant="outline" className="gap-1">
-            <ShieldCheckIcon aria-hidden="true" />
-            {d.guardResult}
+          <Badge variant="outline" className="gap-1" title={d.guardResult}>
+            {rejected ? <ShieldAlertIcon aria-hidden="true" /> : <ShieldCheckIcon aria-hidden="true" />}
+            {rejected ? "blocked by guard" : "guard ok"}
           </Badge>
         )}
-        {d.outcome && <Badge variant="secondary">{d.outcome}</Badge>}
-        <time dateTime={d.ts} title={dateTime(d.ts)} className="ml-auto text-xs text-muted-foreground">
-          {relTime(d.ts)}
-        </time>
+        {d.outcome && <Badge variant="secondary">{d.outcome.length > 60 ? `${d.outcome.slice(0, 60)}…` : d.outcome}</Badge>}
       </div>
-      {d.reasoning && <p className="text-sm text-pretty">{d.reasoning}</p>}
+      {rejected && <p className="text-xs text-muted-foreground">{d.guardResult}</p>}
+      {d.outcome && d.outcome.length > 60 && <p className="text-xs break-all text-muted-foreground">{d.outcome}</p>}
       {params && (
-        <details className="group text-xs">
+        <details className="text-xs">
           <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">Parameters</summary>
           <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono">{params}</pre>
         </details>
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span className="font-mono">cycle {d.cycleId.slice(0, 8)}</span>
         {d.hcsSeq != null ? (
           <span className="inline-flex items-center gap-1">
             {verified && <CheckCircle2Icon aria-label="Matches the mirror node" className="size-3.5 text-spore" />}
@@ -62,42 +79,80 @@ function DecisionItem({ d, verified }: { d: Decision; verified: boolean | undefi
         ) : (
           <span>HCS: queued</span>
         )}
+        {d.inputsDigest && (
+          <span className="font-mono" title={`sha256 of the state the agent saw: ${d.inputsDigest}`}>
+            inputs {d.inputsDigest.slice(0, 10)}
+          </span>
+        )}
       </div>
+    </li>
+  );
+}
+
+function CycleItem({ c, verified, open }: { c: Cycle; verified: (d: Decision) => boolean | undefined; open: boolean }) {
+  const reasoning = c.items[0]?.reasoning;
+  return (
+    <li>
+      <details open={open} className="group rounded-lg border">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 p-4 select-none [&::-webkit-details-marker]:hidden">
+          <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 transition-transform group-open:rotate-90" />
+          {c.items.map((d) => (
+            <Badge key={d.id} variant={d.guardResult?.startsWith("rejected") ? "outline" : "spore"}>
+              {ACTION_LABEL[d.action] ?? d.action}
+            </Badge>
+          ))}
+          <time dateTime={c.ts} title={dateTime(c.ts)} className="ml-auto text-xs text-muted-foreground">
+            {relTime(c.ts)}
+          </time>
+        </summary>
+        <div className="flex flex-col gap-3 px-4 pb-4">
+          {reasoning && <p className="text-sm whitespace-pre-line text-pretty">{reasoning}</p>}
+          <ol className="flex flex-col gap-2">
+            {c.items.map((d) => (
+              <ActionRow key={d.id} d={d} verified={verified(d)} />
+            ))}
+          </ol>
+          <span className="font-mono text-xs text-muted-foreground">cycle {c.id.slice(0, 8)}</span>
+        </div>
+      </details>
     </li>
   );
 }
 
 export function DecisionsFeed() {
   const { network } = useNetwork();
-  const q = useDecisions(20);
+  const q = useDecisions(60);
   const mirror = useTopicMessages(network?.decisionsTopic, 50);
   const verified = useMemo(() => {
     const ids = new Map<number, unknown>();
     for (const m of mirror.data ?? []) ids.set(m.seq, m.body?.id);
     return (d: Decision) => (d.hcsSeq == null || !mirror.data ? undefined : ids.get(d.hcsSeq) === d.id);
   }, [mirror.data]);
+  const cycles = useMemo(() => byCycle(q.data ?? []), [q.data]);
 
   return (
     <Card className="gap-4">
       <CardHeader>
         <CardTitle>Decisions</CardTitle>
-        <CardDescription>What the agent decided, why, and whether its guardrails allowed it. Each one is published to HCS.</CardDescription>
+        <CardDescription>
+          Each cycle the agent reads its treasury, reasons, and picks actions. Every action passes hard guardrails and is published to HCS before it runs.
+        </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <ErrorNote error={q.error} />
         {q.isPending ? (
           <Skeleton className="h-28 w-full" />
-        ) : q.data && q.data.length > 0 ? (
+        ) : cycles.length > 0 ? (
           <ol className="flex flex-col gap-3">
-            {q.data.map((d) => (
-              <DecisionItem key={d.id} d={d} verified={verified(d)} />
+            {cycles.map((c, i) => (
+              <CycleItem key={c.id} c={c} verified={verified} open={i === 0} />
             ))}
           </ol>
         ) : (
-          <EmptyState icon={BrainCircuitIcon} title="The agent loop is not running yet">
-            Next, Rhizo starts a decision loop: it reads prediction markets, sizes positions against hard risk limits and trades
-            with the money it earned. Every decision, including the ones its guardrails block, lands here and on the HCS
-            decisions topic.
+          <EmptyState icon={BrainCircuitIcon} title="No decisions yet">
+            The agent manages its own treasury: it stakes idle HBAR, swaps on SaucerSwap when it needs gas money, and evaluates the
+            bridge to Base where it pays for inference. Every decision, including the ones its guardrails block, lands here and on
+            the HCS decisions topic.
           </EmptyState>
         )}
       </CardContent>

@@ -1,37 +1,10 @@
-import { LandmarkIcon, LineChartIcon } from "lucide-react";
-import { EmptyState, ErrorNote } from "@/components/empty-state";
+import { ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
-import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { hashscan, shortId } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
-import { useAccountBalance, useBaseBalance, usePositions } from "@/lib/queries";
-
-export function PositionsCard() {
-  const q = usePositions();
-  const count = q.data?.length ?? 0;
-  return (
-    <Card className="gap-4">
-      <CardHeader>
-        <CardTitle>Open positions</CardTitle>
-        <CardDescription>Prediction market positions the agent holds with its own money.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <ErrorNote error={q.error} />
-        {q.isPending ? (
-          <Skeleton className="h-24 w-full" />
-        ) : count === 0 ? (
-          <EmptyState icon={LineChartIcon} title="No open positions">
-            Trading starts with the agent loop. Positions will show entry, size and live P&amp;L.
-          </EmptyState>
-        ) : (
-          <p className="text-sm">{count} open positions</p>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
+import { useAccountBalance, useBaseBalance } from "@/lib/queries";
 
 const fmtHbar = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 const fmtEth = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
@@ -99,15 +72,6 @@ export function BalancesCard() {
             </dl>
           </div>
         )}
-        {(env === "mainnet" ? ["Hyperliquid"] : ["Base", "Hyperliquid"]).map((chain) => (
-          <div key={chain} className="flex items-center justify-between rounded-lg border border-dashed p-3">
-            <span className="text-sm text-muted-foreground">{chain}</span>
-            <Badge variant="outline" className="gap-1 text-muted-foreground">
-              <LandmarkIcon aria-hidden="true" />
-              with the agent loop
-            </Badge>
-          </div>
-        ))}
       </CardContent>
     </Card>
   );

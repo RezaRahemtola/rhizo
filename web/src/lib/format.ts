@@ -57,6 +57,7 @@ export const hashscan = {
   account: (env: Env, id: string) => `https://hashscan.io/${env}/account/${id}`,
   topic: (env: Env, id: string) => `https://hashscan.io/${env}/topic/${id}`,
   token: (env: Env, id: string) => `https://hashscan.io/${env}/token/${id}`,
+  node: (env: Env, id: number) => `https://hashscan.io/${env}/node/${id}`,
 };
 
 export function shortId(s: string, head = 6, tail = 4): string {
@@ -69,7 +70,7 @@ export const KIND_LABEL: Record<string, string> = {
   revenue: "Revenue",
   refund: "Refund",
   upstream_cost: "Upstream cost",
-  agent_inference_cost: "Agent inference",
+  agent_inference_cost: "Agent reasoning",
   hedera_fee: "Hedera fee",
   trade_open: "Trade open",
   trade_close: "Trade close",

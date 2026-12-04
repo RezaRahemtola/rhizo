@@ -58,6 +58,8 @@ export type Info = {
 export type Summary = {
   revenueUsd: number;
   costsUsd: number;
+  /** Part of costsUsd: the agent's own reasoning, paid upstream at cost. */
+  agentInferenceUsd?: number;
   tradingPnlUsd: number;
   ownerRevenueUsd: number;
   ownerRequests: number;
@@ -152,6 +154,41 @@ export type Decision = HcsLinks & {
   outcome: string | null;
 };
 
+export type TreasuryState = {
+  at: string;
+  account: string;
+  hedera: { hbar: number; usdc: number } | null;
+  base: { usdc: number | null; eth: number | null } | null;
+  pnl24h: { revenueUsd: number; upstreamUsd: number; inferenceUsd: number; otherCostsUsd: number; gasUsd: number | null; netUsd: number };
+  avgDailyBaseSpendUsd: number;
+  baseRunwayDays: number | null;
+  prices: { chainlinkHbarUsd: number | null; chainlinkUpdatedAt: string | null; saucerHbarUsd: number | null; deviation: number | null };
+  staking: { stakedNodeId: number | null; pendingRewardHbar: number; declineReward: boolean; stakePeriodStart: string | null } | null;
+  nodes: { nodeId: number; description: string; rewardRateStart: number }[];
+  bestNodeId: number | null;
+  bridge: { amountUsdc: number; feeHbar: number; feeUsd: number; feeShare: number; at: string } | null;
+  counters: { swapsToday: number; lastStakeAt: string | null };
+  errors: string[];
+};
+
+export type SwapRow = {
+  id: number;
+  ts: string;
+  asset: string;
+  amount: string;
+  usdValue: number;
+  txId: string | null;
+  explorerUrl: string | null;
+  decisionId: number | null;
+  note: string | null;
+};
+
+export type Treasury = {
+  state: TreasuryState | null;
+  swaps: SwapRow[];
+  agent: { enabled: boolean; dryRun: boolean; intervalMs: number; model: string };
+};
+
 export type Model = {
   id: string;
   name: string;
@@ -188,7 +225,7 @@ export const api = {
   balances: (env: Env) => getJson<{ base: BaseBalance | null }>(`${API_URL}/api/balances?env=${env}`),
   gas: (env: Env) => getJson<GasDetails>(`${API_URL}/api/gas?env=${env}`),
   decisions: (env: Env, limit: number) => getJson<Decision[]>(`${API_URL}/api/decisions?env=${env}&limit=${limit}`),
-  positions: () => getJson<unknown[]>(`${API_URL}/api/positions`),
+  treasury: (env: Env) => getJson<Treasury>(`${API_URL}/api/treasury?env=${env}`),
   models: async () => (await getJson<{ data: Model[] }>(`${API_URL}/v1/models`)).data,
 };
 
