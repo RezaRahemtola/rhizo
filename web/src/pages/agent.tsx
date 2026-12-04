@@ -11,6 +11,7 @@ import { Stat, toneOf } from "@/components/stat";
 import { Card } from "@/components/ui/card";
 import { hashscan, int, usd } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
+import { cn } from "@/lib/utils";
 import { useSummary } from "@/lib/queries";
 
 function useUpdatedAgo(updatedAt: number): string {
@@ -27,21 +28,32 @@ function useUpdatedAgo(updatedAt: number): string {
 function Overview() {
   const s = useSummary();
   const d = s.data;
+  // Mainnet only: the API returns null gas on testnet and before its first mirror node read.
+  const gas = d?.gasUsd ?? null;
+  const net = d?.netAfterGasUsd ?? d?.netUsd;
   return (
     <Card className="gap-0 py-0">
       <ErrorNote error={s.error} />
-      <dl className="grid grid-cols-2 divide-border md:grid-cols-[1.4fr_1fr_1fr_1fr_1fr_1fr_1fr] md:divide-x">
+      <dl
+        className={cn(
+          "grid grid-cols-2 divide-border md:divide-x",
+          gas === null ? "md:grid-cols-[1.4fr_1fr_1fr_1fr_1fr_1fr_1fr]" : "md:grid-cols-[1.4fr_1fr_1fr_1fr_1fr_1fr_1fr_1fr]",
+        )}
+      >
         <Stat
           size="lg"
           className="col-span-2 border-b p-5 md:col-span-1 md:border-b-0"
           label="Net P&L"
           loading={s.isPending}
-          tone={toneOf(d?.netUsd)}
-          value={d && usd(d.netUsd, true)}
-          hint="revenue − costs + trading"
+          tone={toneOf(net)}
+          value={net !== undefined ? usd(net, true) : undefined}
+          hint={gas === null ? "revenue − costs + trading" : "revenue − costs − gas + trading"}
         />
         <Stat className="border-b p-5 md:border-b-0" label="External revenue" loading={s.isPending} value={d && usd(d.revenueUsd)} hint={d && `${int(d.paidRequests)} paid requests`} />
-        <Stat className="border-b border-l p-5 md:border-b-0 md:border-l-0" label="Costs" loading={s.isPending} value={d && usd(d.costsUsd)} hint="upstream, fees, gas" />
+        <Stat className="border-b border-l p-5 md:border-b-0 md:border-l-0" label="Costs" loading={s.isPending} value={d && usd(d.costsUsd)} hint="upstream, fees" />
+        {gas !== null && (
+          <Stat className="border-b p-5 md:border-b-0" label="Gas (Hedera)" loading={s.isPending} value={usd(gas)} hint="network fees paid, mainnet" />
+        )}
         <Stat className="p-5" label="Trading" loading={s.isPending} tone={toneOf(d?.tradingPnlUsd)} value={d && usd(d.tradingPnlUsd, true)} hint="prediction markets" />
         <Stat className="border-b border-l p-5 md:border-b-0 md:border-l-0" label="Hedera txs" loading={s.isPending} value={d && int(d.hederaTxCount)} hint="payments + HCS messages" />
         <Stat

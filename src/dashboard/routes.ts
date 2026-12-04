@@ -3,6 +3,7 @@ import type { Config, Env } from "../config.js";
 import { listDecisions, type DecisionRow } from "../db/decisions.js";
 import type { Db } from "../db/index.js";
 import { listEntries, summary, type LedgerRow } from "../db/ledger.js";
+import type { GasTracker } from "./gas.js";
 import { FLAT_PRICE_ATOMIC } from "../gateway/models.js";
 import { FACILITATOR_URL, USDC_ID } from "../gateway/x402.js";
 
@@ -52,7 +53,10 @@ function intParam(v: unknown, name: string, def: number, min: number, max: numbe
   return Math.min(Math.max(Number(v), min), max);
 }
 
-export function dashboardRoutes(cfg: Config, db: Db): Router {
+const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+
+/** `gas` covers mainnet only; testnet gas is not counted. */
+export function dashboardRoutes(cfg: Config, db: Db, gas?: Pick<GasTracker, "current">): Router {
   const router = Router();
   const enabled = cfg.enabledNetworks;
 
@@ -77,7 +81,15 @@ export function dashboardRoutes(cfg: Config, db: Db): Router {
       }
     };
 
-  router.get("/summary", wrap((q) => summary(db, envOf(q.env))));
+  router.get(
+    "/summary",
+    wrap((q) => {
+      const env = envOf(q.env);
+      const s = summary(db, env);
+      const gasUsd = env === "mainnet" ? (gas?.current() ?? null) : null;
+      return { ...s, gasUsd, netAfterGasUsd: gasUsd === null ? null : round6(s.netUsd - gasUsd) };
+    }),
+  );
   router.get(
     "/entries",
     wrap((q) => {

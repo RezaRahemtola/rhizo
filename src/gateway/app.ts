@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { decodePaymentResponseHeader, decodePaymentSignatureHeader } from "@x402/core/http";
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
+import type { GasTracker } from "../dashboard/gas.js";
 import { corsFor, dashboardRoutes } from "../dashboard/routes.js";
 import type { Db } from "../db/index.js";
 import { SaleReplayError, type SaleFinal, type SaleStart } from "../db/sales.js";
@@ -63,6 +64,8 @@ export type AppDeps = {
   unpaidMeteredPerMinute?: number;
   /** Enables the read-only `/api/*` dashboard routes. */
   db?: Db;
+  /** Mainnet Hedera fees paid by the agent account, for /api/summary. */
+  gas?: Pick<GasTracker, "current">;
 };
 
 function openAiError(res: express.Response, status: number, message: string, type: string) {
@@ -126,7 +129,7 @@ export function createApp(deps: AppDeps): Express {
   const cors = corsFor(cfg.corsOrigins);
   app.use(["/api", "/v1/models", "/llms.txt"], cors);
   app.use(express.json({ limit: "1mb" }));
-  if (deps.db) app.use("/api", dashboardRoutes(cfg, deps.db));
+  if (deps.db) app.use("/api", dashboardRoutes(cfg, deps.db, deps.gas));
 
   app.get("/health", (_req, res) => {
     res.json({ ok: true });

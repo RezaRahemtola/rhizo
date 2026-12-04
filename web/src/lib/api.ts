@@ -34,6 +34,9 @@ export type Summary = {
   ownerRequests: number;
   ownerCostUsd: number;
   ownerNetUsd: number;
+  /** Mainnet only: Hedera fees paid by the agent account; null on testnet or before the first mirror read. */
+  gasUsd?: number | null;
+  netAfterGasUsd?: number | null;
   capitalInUsd: number;
   capitalOutUsd: number;
   netUsd: number;

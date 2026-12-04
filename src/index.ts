@@ -4,6 +4,7 @@ import { isOwner, reclassifyOwnerPayments } from "./db/capital.js";
 import { formatUsdc } from "./db/ledger.js";
 import { beginSale, finalizeSale, markPendingSalesOwed, recordFlatSale } from "./db/sales.js";
 import { insertRequest, updateRequest } from "./db/requests.js";
+import { createGasTracker } from "./dashboard/gas.js";
 import { createHederaSubmit } from "./hcs/client.js";
 import { startPublisher } from "./hcs/publisher.js";
 import { createApp } from "./gateway/app.js";
@@ -28,10 +29,14 @@ for (const s of markPendingSalesOwed(db)) {
 const quote = createQuoter({ probe: (model, body) => probeUpstreamPrice(cfg, model, body) });
 const stopCatalogSync = cfg.hedera.mainnet && cfg.enabledNetworks.includes("mainnet") ? startCatalogSync(cfg) : undefined;
 const refunds = createRefundSender(cfg);
+const mainnetAccount = cfg.enabledNetworks.includes("mainnet") ? cfg.hedera.mainnet?.account : undefined;
+const gas = mainnetAccount ? createGasTracker({ account: mainnetAccount }) : undefined;
+void gas?.refresh();
 const payment = await buildPaymentMiddleware(cfg, {}, quote);
 const app = createApp({
   cfg,
   db,
+  gas,
   upstream: (model, body, opts) => callUpstream(cfg, model, body, opts),
   payment,
   quote,
