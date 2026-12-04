@@ -9,7 +9,7 @@ export function systemPrompt(l: Limits): string {
     "Goals, in order: never run out of HBAR for gas, HCS messages and refunds; keep Base funded so customers can be served; earn yield on idle HBAR through native staking; avoid needless trades and fees.",
     "Rules enforced in code (a call breaking them is rejected and logged):",
     `- swaps: at most ${l.maxSwapUsd} USD each, at most ${l.maxSwapsPerDay} per UTC day, only when SaucerSwap and Chainlink HBAR/USD differ by at most ${l.maxPriceDeviation * 100}%, at least ${l.minHbarReserve} HBAR must stay on the account, and the estimated Hedera gas of the swap must be at most ${l.maxSwapGasShare * 100}% of the swap value (small swaps are rejected);`,
-    "- staking: only to a node in the address book, not the node already staked to, at most once per day. Staking has no lock-up, moves no HBAR and keeps it spendable, so the swap reserve does not apply to it. The \"Staking\" section of the state is facts computed in code from the mirror node; you decide whether to stake, switch or hold, weighing the yearly reward, the change cost and the eligibility restart it shows;",
+    "- staking: only to a node in the address book, not the node already staked to, at most once per day. Staking has no lock-up, moves no HBAR and keeps it spendable, so the swap reserve does not apply to it. The Staking lines are computed facts; you decide whether to stake, switch or hold;",
     `- bridge_to_base is evaluation only: call it when you want the numbers on record; it would only make sense with a fee share below ${l.bridgeMaxFeeShare * 100}% and Base runway below ${l.baseRunwayDaysForBridge} days.`,
     "Act only when the numbers justify it; holding is a fine outcome. First write two to four sentences of reasoning citing the numbers, then call one or more tools. Always call at least one tool (hold if nothing is worth doing).",
   ].join("\n");
@@ -51,36 +51,18 @@ const usd = (v: number | null) => (v === null ? "" : ` (~$${n(v, 2)})`);
 
 function stakingLines(f: StakingFacts | null): string[] {
   if (!f) return ["Staking: unknown"];
-  const out = ["Staking (facts computed in code from the mirror node; you decide whether to stake, switch or hold):"];
-  if (f.stakedNodeId === null) out.push("- status: not staked");
+    const out: string[] = [];
+  if (f.stakedNodeId === null) out.push(`Staking: not staked (expected ${n(f.current.yearlyHbar, 4)} HBAR/yr)`);
   else {
-    out.push(
-      `- status: staked to ${f.node ? node(f.node) : `node ${f.stakedNodeId}`}; in address book: ${f.inAddressBook === null ? "unknown" : f.inAddressBook ? "yes" : "no"}; account decline_reward: ${f.declineReward}`,
-    );
-    out.push(
-      `- stake_period_start ${f.stakePeriodStart ?? "unknown"}; ${f.eligibleFrom ? `eligible for rewards from ${f.eligibleFrom} (first full UTC staking period)` : "already eligible"}; currently earning: ${f.earning ? "yes" : "no"}`,
-    );
-    out.push(
-      `- pending reward ${n(f.pendingRewardHbar, 8)} HBAR; last payout ${f.lastReward ? `${n(f.lastReward.hbar, 8)} HBAR at ${f.lastReward.at}` : "none"}; ${f.daysSincePeriodStart === null ? "reward age unknown" : `${f.daysSincePeriodStart} days since stake_period_start, ${f.daysLeftBeforeLapse} left before the 365-period limit`}`,
-    );
+    const rate = f.node ? `, ${n(f.node.yearlyPct, 2)}%/yr` : "";
+    const earning = f.earning ? "earning" : f.eligibleFrom ? `not earning yet (eligible from ${f.eligibleFrom})` : "not earning";
+    const pending = f.pendingRewardHbar > 0 ? `, pending ${n(f.pendingRewardHbar, 6)} HBAR` : "";
+    out.push(`Staking: node ${f.stakedNodeId}${rate}, ${earning}${pending}, ~${n(f.current.yearlyHbar, 4)} HBAR/yr`);
   }
-  if (f.network) {
-    out.push(`- network: max reward rate ${f.network.maxRewardRatePerHbar} tinybar/HBAR/day (${n(f.network.maxRewardRatePerHbar * 365 / 1e6, 2)}%/yr); current staking period ${f.network.periodFrom} to ${f.network.periodTo}`);
-  }
-  if (f.candidates.length) {
-    out.push("- top nodes by last-period reward rate (nodes below min or above max listed last):");
-    for (const c of f.candidates) out.push(`  ${node(c)}`);
-  }
-  out.push(`- balance ${n(f.hbar, 4)} HBAR${f.hbarUsd === null ? "" : ` at $${n(f.hbarUsd, 5)}`}`);
-  out.push(`- expected reward at this balance, current setup: ${n(f.current.yearlyHbar, 4)} HBAR/yr${usd(f.current.yearlyUsd)}, ${n(f.current.dailyHbar, 6)} HBAR/day`);
-  if (f.best && f.bestYearly) {
-    out.push(`- expected reward on best node ${f.best.nodeId}: ${n(f.bestYearly.yearlyHbar, 4)} HBAR/yr${usd(f.bestYearly.yearlyUsd)}`);
-    if (f.best.nodeId === f.stakedNodeId) out.push("- already on the best node");
-    else out.push(`- breakeven of ${f.stakedNodeId === null ? "staking to" : "switching to"} node ${f.best.nodeId}: ${f.breakevenDays === null ? "no gain" : `${f.breakevenDays} days`} (fee + forfeited reward of the change day, over the daily gain)`);
-  }
-  out.push(
-    `- a staking change costs ${n(f.changeFeeHbar, 4)} HBAR${f.changeFeeIsFallback ? " (default, no recent change on record)" : " (latest paid change)"}, pays out pending rewards, and restarts eligibility at the next full UTC day (${f.nextEligibleFrom})`,
-  );
-  for (const w of f.warnings) out.push(`- WARNING: ${w}`);
+  if (f.best && f.bestYearly && f.best.nodeId !== f.stakedNodeId) {
+    const gain = f.breakevenDays === null ? "no gain" : `breakeven ${f.breakevenDays} days`;
+    out.push(`Best node ${f.best.nodeId}: ${n(f.best.yearlyPct, 2)}%/yr, ~${n(f.bestYearly.yearlyHbar, 4)} HBAR/yr, ${gain}; a change costs ${n(f.changeFeeHbar, 4)} HBAR and restarts eligibility at the next UTC day`);
+  } else if (f.best) out.push("Already on the best node.");
+  for (const w of f.warnings) if (!w.startsWith("not yet eligible") && !w.startsWith("account is not staked")) out.push(`WARNING: ${w}`);
   return out;
 }

@@ -102,10 +102,10 @@ describe("stakingFacts", () => {
     const text = stateText(
       state({ stakingFacts: facts({ nodes: [node(7)], network: { maxRewardRatePerHbar: 4961, periodFrom: "2026-12-04T00:00:00.000Z", periodTo: "2026-12-05T00:00:00.000Z" } }) }),
     );
-    expect(text).toMatch(/Staking \(facts computed in code/);
+    expect(text).toMatch(/^Staking: node 3/m);
     expect(text).toMatch(/WARNING: node 3 is no longer in the address book/);
-    expect(text).toMatch(/max reward rate 4961/);
-    expect(text).toMatch(/restarts eligibility at the next full UTC day/);
+    expect(text).toMatch(/^Best node 7: .*restarts eligibility at the next UTC day/m);
+    expect(text).not.toMatch(/max reward rate/);
   });
 });
 
