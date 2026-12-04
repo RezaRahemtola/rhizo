@@ -34,7 +34,7 @@ describe("backfillCapitalRows", () => {
     const db = seed();
     const fetchImpl = stubs();
     expect(await backfillCapitalRows({ db, baseRpcUrl: "https://rpc.test", fetchImpl })).toBe(2);
-    const rows = listEntries(db, "mainnet", 10, 0).reverse();
+    const rows = listEntries(db, "mainnet", 10, 0).sort((a, b) => a.id - b.id);
     expect(rows[0]!.ts).toBe("2023-11-14T22:13:25.250Z");
     expect(rows[1]!.ts).toBe(new Date(0x65000000 * 1000).toISOString());
     expect(rows[1]!.counterparty).toBe(SENDER);

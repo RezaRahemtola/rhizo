@@ -188,7 +188,7 @@ function toLedgerRow(r: any): LedgerRow {
 
 export function listEntries(db: Db, env: Env, limit: number, offset: number): LedgerRow[] {
   return db
-    .prepare(`SELECT * FROM ledger_entries WHERE env = ? ORDER BY id DESC LIMIT ? OFFSET ?`)
+    .prepare(`SELECT * FROM ledger_entries WHERE env = ? ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`)
     .all(env, limit, offset)
     .map(toLedgerRow);
 }

@@ -80,7 +80,7 @@ export function getDecision(db: Db, id: number): DecisionRow | undefined {
 
 export function listDecisions(db: Db, env: Env, limit: number, offset = 0): DecisionRow[] {
   return db
-    .prepare(`SELECT * FROM decisions WHERE env = ? ORDER BY id DESC LIMIT ? OFFSET ?`)
+    .prepare(`SELECT * FROM decisions WHERE env = ? ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`)
     .all(env, limit, offset)
     .map(toDecisionRow);
 }

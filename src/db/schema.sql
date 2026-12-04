@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_env_kind ON ledger_entries (env, kind);
 CREATE INDEX IF NOT EXISTS idx_ledger_env_id ON ledger_entries (env, id);
+CREATE INDEX IF NOT EXISTS idx_ledger_env_ts ON ledger_entries (env, ts DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS requests (
   id TEXT PRIMARY KEY,

@@ -172,3 +172,14 @@ describe("hcs_error migration", () => {
     migrated.close();
   });
 });
+
+describe("listEntries order", () => {
+  it("sorts by ts then id descending and paginates stably", () => {
+    const ts = ["2026-01-03T00:00:00.000Z", "2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z", "2026-01-03T00:00:00.000Z"];
+    ts.forEach((t, i) => insertEntry(db, { ...base, ts: t, txId: `0.0.9@1.${i}` }));
+    const all = listEntries(db, "testnet", 10, 0).map((r) => r.id);
+    expect(all).toEqual([4, 1, 3, 2]);
+    const paged = [...listEntries(db, "testnet", 2, 0), ...listEntries(db, "testnet", 2, 2)].map((r) => r.id);
+    expect(paged).toEqual(all);
+  });
+});
