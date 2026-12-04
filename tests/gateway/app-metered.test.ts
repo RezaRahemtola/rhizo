@@ -93,6 +93,7 @@ describe("metered models (upfront, one sale row)", () => {
       refundTx: "0.0.5678@9.9",
       owed: false,
       upstreamScheme: "upto",
+      upstreamPayTo: "0xbr",
     });
     expect(res.headers[REFUND_TX_HEADER.toLowerCase()]).toBe("0.0.5678@9.9");
     expect(res.headers[REFUND_AMOUNT_HEADER.toLowerCase()]).toBe("4008");
@@ -381,6 +382,7 @@ describe("metered models billed on max_tokens (upstream exact)", () => {
       refundTx: undefined,
       owed: false,
       upstreamScheme: "exact",
+      upstreamPayTo: "0xbr",
     });
     expect(res.headers[REFUND_AMOUNT_HEADER.toLowerCase()]).toBeUndefined();
   });

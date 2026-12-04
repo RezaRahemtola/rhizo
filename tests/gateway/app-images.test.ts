@@ -64,7 +64,7 @@ describe("POST /v1/images/generations", () => {
     expect(opts.maxPaymentAtomic! >= COST).toBe(true);
     expect(opts.timeoutMs).toBe(300_000);
     expect(sales.begin.mock.calls[0]![0]).toMatchObject({ paidAtomic: PRICE, model: "zai/cogview-4", provider: "blockrun" });
-    expect(sales.finalize).toHaveBeenCalledWith(42, { upstreamCostAtomic: COST, upstreamTx: "0xbase", refundAtomic: 0n, refundTx: undefined, owed: false, upstreamScheme: "exact" });
+    expect(sales.finalize).toHaveBeenCalledWith(42, { upstreamCostAtomic: COST, upstreamTx: "0xbase", refundAtomic: 0n, refundTx: undefined, owed: false, upstreamScheme: "exact", upstreamPayTo: "0xbr" });
     expect(sendRefund).not.toHaveBeenCalled();
   });
 

@@ -44,6 +44,8 @@ export type SaleFinal = {
   owed?: boolean;
   /** x402 scheme of the upstream payment; appended to the note. */
   upstreamScheme?: "exact" | "upto";
+  /** Base address the upstream payment goes to; lets the settlement linker match transfers. */
+  upstreamPayTo?: string;
 };
 
 export const upstreamSchemeNote = (scheme: "exact" | "upto") => `upstream x402 ${scheme}`;
@@ -132,7 +134,7 @@ export function finalizeSale(db: Db, id: number, f: SaleFinal): void {
   const note = f.upstreamScheme ? upstreamSchemeNote(f.upstreamScheme) : null;
   db.prepare(
     `UPDATE ledger_entries SET usd_value = ?, link_status = ?, upstream_cost = ?, upstream_tx = ?, upstream_explorer_url = ?,
-       upstream_link = ?, refund_amount = ?, refund_tx = ?, refund_explorer_url = ?, margin = ?, sale_status = ?,
+       upstream_link = ?, refund_amount = ?, refund_tx = ?, refund_explorer_url = ?, margin = ?, sale_status = ?, upstream_pay_to = COALESCE(?, upstream_pay_to),
        note = CASE WHEN ? IS NULL THEN note WHEN note IS NULL OR note = '' THEN ? ELSE note || '; ' || ? END
      WHERE id = ?`,
   ).run(
@@ -147,6 +149,7 @@ export function finalizeSale(db: Db, id: number, f: SaleFinal): void {
     f.refundTx ? hashscanTx(row.env, f.refundTx) : null,
     formatUsdc(paid - f.refundAtomic - f.upstreamCostAtomic),
     f.owed ? "refund_owed" : "final",
+    f.upstreamPayTo?.toLowerCase() ?? null,
     note,
     note,
     note,

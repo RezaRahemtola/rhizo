@@ -9,6 +9,7 @@ import { beginSale, finalizeSale, markPendingSalesOwed, recordFlatSale } from ".
 import { insertRequest, updateRequest } from "./db/requests.js";
 import { baseAccount } from "./base/wallet.js";
 import { createBaseBalanceReader } from "./base/balance.js";
+import { startUpstreamLinker } from "./base/upstream-linker.js";
 import { createGasTracker } from "./dashboard/gas.js";
 import { createHederaSubmit } from "./hcs/client.js";
 import { startPublisher } from "./hcs/publisher.js";
@@ -89,8 +90,10 @@ const stopPublisher = hedera
   ? startPublisher({ db, submit: hedera.submit, topics: cfg.hcs, intervalMs: 5000 })
   : undefined;
 const stopCapitalDetector = startCapitalDetector({ db, cfg });
+const stopUpstreamLinker = baseWallet && startUpstreamLinker({ db, publicClient: baseWallet.publicClient, address: baseWallet.address });
 const shutdown = () => {
   stopCapitalDetector();
+  stopUpstreamLinker?.();
   payment.stop();
   stopCatalogSync?.();
   refunds.close();

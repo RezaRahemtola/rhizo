@@ -58,3 +58,18 @@ CREATE TABLE IF NOT EXISTS capital_cursor (
   env TEXT PRIMARY KEY CHECK (env IN ('testnet', 'mainnet')),
   ts TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS upstream_link_cursor (
+  env TEXT PRIMARY KEY CHECK (env IN ('testnet', 'mainnet')),
+  block INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS base_transfers (
+  tx_hash TEXT NOT NULL,
+  log_index INTEGER NOT NULL,
+  block INTEGER NOT NULL,
+  ts INTEGER NOT NULL,
+  to_addr TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  PRIMARY KEY (tx_hash, log_index)
+);

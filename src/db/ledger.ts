@@ -28,7 +28,7 @@ export type SaleFields = {
   upstreamCost: string | null;
   upstreamTx: string | null;
   upstreamExplorerUrl: string | null;
-  upstreamLink: "linked" | "pending" | null;
+  upstreamLink: "linked" | "pending" | "unmatched" | null;
   refundAmount: string | null;
   refundTx: string | null;
   refundExplorerUrl: string | null;

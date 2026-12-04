@@ -31,6 +31,7 @@ export function openDb(path: string): Db {
     "margin",
     "sale_status",
     "paid_usd",
+    "upstream_pay_to",
   ]) {
     addColumnIfMissing(db, "ledger_entries", col, "TEXT");
   }

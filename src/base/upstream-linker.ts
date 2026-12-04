@@ -1,0 +1,209 @@
+import { parseAbiItem, type PublicClient } from "viem";
+import type { Db } from "../db/index.js";
+import { basescanTx } from "../explorer.js";
+import { BASE_USDC } from "./balance.js";
+
+/**
+ * Links computed-cost sales (x402 `upto` settles in the background, so no upstream tx is known at
+ * sale time) to the Base USDC transfer that paid them. Matching is on the Transfer event (from the
+ * agent, amount == cost, to == payTo), never on the tx sender: Permit2 or a facilitator may submit it.
+ * Database only: the sale was already published to HCS once with its cost.
+ */
+const TRANSFER = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
+
+const MIN_AGE_MS = 60_000;
+const MATCH_WINDOW_MS = 30 * 60_000;
+const UNMATCHED_AFTER_MS = 24 * 3600_000;
+const KEEP_TRANSFERS_MS = 3 * 24 * 3600_000;
+const BLOCK_MS = 2000;
+const START_MARGIN_BLOCKS = 300;
+const MAX_BACKOFF_MS = 30 * 60_000;
+
+type TransferLog = {
+  blockNumber: bigint | null;
+  transactionHash: `0x${string}` | null;
+  logIndex: number | null;
+  args: { to?: `0x${string}`; value?: bigint };
+};
+
+export type LinkerClient = {
+  getBlockNumber: () => Promise<bigint>;
+  getBlock: (a: { blockNumber: bigint }) => Promise<{ timestamp: bigint }>;
+  getLogs: (a: {
+    address: `0x${string}`;
+    event: typeof TRANSFER;
+    args: { from: `0x${string}` };
+    fromBlock: bigint;
+    toBlock: bigint;
+  }) => Promise<TransferLog[]>;
+};
+
+export type LinkerDeps = {
+  db: Db;
+  publicClient: LinkerClient;
+  address: `0x${string}`;
+  intervalMs?: number;
+  /** Largest eth_getLogs block span; halves on a failed request. */
+  maxRange?: number;
+  /** Caps getLogs requests per run; the cursor lets the next run continue. */
+  maxRequests?: number;
+  now?: () => number;
+};
+
+type Sale = { id: number; ts: number; cost: bigint; payTo: string | null };
+type Transfer = { tx_hash: string; log_index: number; ts: number; to_addr: string; amount: string };
+
+const toAtomic = (decimal: string) => BigInt(decimal.replace(".", ""));
+
+export function createUpstreamLinker(deps: LinkerDeps) {
+  const { db, publicClient } = deps;
+  const now = deps.now ?? Date.now;
+  const address = deps.address.toLowerCase();
+  const maxRequests = deps.maxRequests ?? 20;
+  let range = deps.maxRange ?? 2000;
+  const minRange = 50;
+  let failures = 0;
+  let blockedUntil = 0;
+  let running = false;
+
+  const pendingSales = (): Sale[] => {
+    const rows = db
+      .prepare(
+        `SELECT id, ts, upstream_cost AS cost, upstream_pay_to AS payTo FROM ledger_entries
+         WHERE env = 'mainnet' AND kind IN ('sale', 'owner_sale') AND upstream_link = 'pending'
+           AND CAST(upstream_cost AS REAL) > 0 AND upstream_tx IS NULL
+         ORDER BY ts, id`,
+      )
+      .all() as { id: number; ts: string; cost: string; payTo: string | null }[];
+    return rows.map((r) => ({ id: r.id, ts: Date.parse(r.ts), cost: toAtomic(r.cost), payTo: r.payTo?.toLowerCase() ?? null }));
+  };
+
+  const getCursor = () => (db.prepare(`SELECT block FROM upstream_link_cursor WHERE env = 'mainnet'`).get() as { block: number } | undefined)?.block;
+  const setCursor = db.prepare(
+    `INSERT INTO upstream_link_cursor (env, block) VALUES ('mainnet', ?) ON CONFLICT(env) DO UPDATE SET block = excluded.block`,
+  );
+  const insertTransfer = db.prepare(
+    `INSERT OR IGNORE INTO base_transfers (tx_hash, log_index, block, ts, to_addr, amount) VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+
+  /** Reads transfers up to the head; true when the head was reached. */
+  async function sync(pending: Sale[]): Promise<boolean> {
+    const head = Number(await publicClient.getBlockNumber());
+    let from = getCursor();
+    if (from === undefined) {
+      if (pending.length === 0) {
+        setCursor.run(head + 1);
+        return true;
+      }
+      const behind = Math.ceil((now() - pending[0]!.ts) / BLOCK_MS) + START_MARGIN_BLOCKS;
+      from = Math.max(0, head - behind);
+    }
+    for (let i = 0; i < maxRequests && from <= head; i++) {
+      const to = Math.min(head, from + range - 1);
+      let logs;
+      try {
+        logs = await publicClient.getLogs({
+          address: BASE_USDC,
+          event: TRANSFER,
+          args: { from: deps.address },
+          fromBlock: BigInt(from),
+          toBlock: BigInt(to),
+        });
+      } catch (err) {
+        range = Math.max(minRange, Math.floor(range / 2));
+        throw err;
+      }
+      const blockTs = new Map<bigint, number>();
+      for (const l of logs) {
+        if (l.blockNumber == null || blockTs.has(l.blockNumber)) continue;
+        blockTs.set(l.blockNumber, Number((await publicClient.getBlock({ blockNumber: l.blockNumber })).timestamp) * 1000);
+      }
+      db.transaction(() => {
+        for (const l of logs) {
+          if (l.blockNumber == null || l.transactionHash == null || l.logIndex == null || l.args.to == null || l.args.value == null) continue;
+          insertTransfer.run(l.transactionHash.toLowerCase(), l.logIndex, Number(l.blockNumber), blockTs.get(l.blockNumber)!, l.args.to.toLowerCase(), l.args.value.toString());
+        }
+        setCursor.run(to + 1);
+      })();
+      from = to + 1;
+    }
+    return from > head;
+  }
+
+  function match(pending: Sale[], caughtUp: boolean): number {
+    const known = new Set(
+      (db.prepare(`SELECT DISTINCT upstream_pay_to AS a FROM ledger_entries WHERE upstream_pay_to IS NOT NULL`).all() as { a: string }[]).map((r) => r.a.toLowerCase()),
+    );
+    const free = db
+      .prepare(
+        `SELECT tx_hash, log_index, ts, to_addr, amount FROM base_transfers t
+         WHERE NOT EXISTS (SELECT 1 FROM ledger_entries WHERE lower(upstream_tx) = t.tx_hash)
+         ORDER BY block, log_index`,
+      )
+      .all() as Transfer[];
+    const used = new Set<string>();
+    const link = db.prepare(
+      `UPDATE ledger_entries SET upstream_tx = ?, upstream_explorer_url = ?, upstream_link = 'linked', link_status = 'linked' WHERE id = ?`,
+    );
+    const unmatched = db.prepare(`UPDATE ledger_entries SET upstream_link = 'unmatched' WHERE id = ?`);
+    let linked = 0;
+    for (const s of pending) {
+      const fits = free.filter(
+        (t) =>
+          !used.has(t.tx_hash) &&
+          BigInt(t.amount) === s.cost &&
+          t.ts >= s.ts &&
+          t.ts <= s.ts + MATCH_WINDOW_MS &&
+          (s.payTo ? t.to_addr === s.payTo : true),
+      );
+      // Without a stored payTo, a recipient already seen on a linked sale beats an unknown one.
+      const hit = (!s.payTo && fits.find((t) => known.has(t.to_addr))) || fits[0];
+      if (hit) {
+        used.add(hit.tx_hash);
+        link.run(hit.tx_hash, basescanTx(hit.tx_hash), s.id);
+        linked++;
+      } else if (caughtUp && now() - s.ts > UNMATCHED_AFTER_MS) {
+        unmatched.run(s.id);
+      }
+    }
+    db.prepare(`DELETE FROM base_transfers WHERE ts < ?`).run(now() - KEEP_TRANSFERS_MS);
+    return linked;
+  }
+
+  /** One pass; never throws. Returns the number of sales linked. */
+  async function run(): Promise<number> {
+    if (running || now() < blockedUntil) return 0;
+    running = true;
+    try {
+      const pending = pendingSales();
+      const old = pending.filter((s) => now() - s.ts > MIN_AGE_MS);
+      if (old.length === 0 && getCursor() !== undefined) return 0;
+      let caughtUp: boolean;
+      try {
+        caughtUp = await sync(pending);
+        failures = 0;
+      } catch (err) {
+        failures++;
+        blockedUntil = now() + Math.min(MAX_BACKOFF_MS, 60_000 * 2 ** (failures - 1));
+        console.error(`[upstream-link] log scan failed: ${err instanceof Error ? err.message.split("\n")[0] : "unknown error"}`);
+        return 0;
+      }
+      const n = match(old, caughtUp);
+      if (n > 0) console.log(`[upstream-link] linked ${n} sale(s) to Base transfers`);
+      return n;
+    } finally {
+      running = false;
+    }
+  }
+
+  return { run };
+}
+
+/** Runs now and every 2 minutes; the returned function stops it. */
+export function startUpstreamLinker(deps: LinkerDeps): () => void {
+  const linker = createUpstreamLinker(deps);
+  void linker.run();
+  const timer = setInterval(() => void linker.run(), deps.intervalMs ?? 120_000);
+  timer.unref();
+  return () => clearInterval(timer);
+}

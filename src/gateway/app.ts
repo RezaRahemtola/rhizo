@@ -97,7 +97,7 @@ function paidNetwork(header: string | undefined): Env | undefined {
 
 const ok = (status: number) => status >= 200 && status < 300;
 
-type UpstreamSpend = { costAtomic: bigint; tx?: string; scheme?: PayScheme };
+type UpstreamSpend = { costAtomic: bigint; tx?: string; scheme?: PayScheme; payTo?: string };
 
 // What the upstream took: its settled amount when reported, else the full authorization for `exact`
 // or computed from usage (LibertAI formula) for `upto`. A success without payment info counts as the
@@ -105,10 +105,10 @@ type UpstreamSpend = { costAtomic: bigint; tx?: string; scheme?: PayScheme };
 function upstreamSpend(model: ModelSpec, out: UpstreamResult, ceiling: bigint): UpstreamSpend | undefined {
   const p = out.payment;
   if (!p) return ok(out.status) ? { costAtomic: ceiling } : undefined;
-  if (p.settledAtomic !== undefined) return { costAtomic: p.settledAtomic, tx: p.transaction, scheme: p.scheme };
+  if (p.settledAtomic !== undefined) return { costAtomic: p.settledAtomic, tx: p.transaction, scheme: p.scheme, payTo: p.payTo };
   if (!ok(out.status)) return undefined;
-  if (p.scheme === "exact") return { costAtomic: p.authorizedAtomic, scheme: p.scheme };
-  return { costAtomic: usageCostAtomic(out.json?.usage ?? {}, model, p.authorizedAtomic), scheme: p.scheme };
+  if (p.scheme === "exact") return { costAtomic: p.authorizedAtomic, scheme: p.scheme, payTo: p.payTo };
+  return { costAtomic: usageCostAtomic(out.json?.usage ?? {}, model, p.authorizedAtomic), scheme: p.scheme, payTo: p.payTo };
 }
 
 type Outcome = { spend?: UpstreamSpend } & (
@@ -251,7 +251,7 @@ export function createApp(deps: AppDeps): Express {
     } catch (err) {
       const signed = signedPaymentOf(err);
       // Signed but no answer: the upstream may have taken up to the authorization.
-      if (metered && signed) spend = { costAtomic: signed.authorizedAtomic, scheme: signed.scheme };
+      if (metered && signed) spend = { costAtomic: signed.authorizedAtomic, scheme: signed.scheme, payTo: signed.payTo };
       if (err instanceof PriceCeilingError) {
         quote.invalidate?.(body, model);
         console.error(`[upstream] ${model.id} request=${requestId}: ${err.message}`);
@@ -387,6 +387,7 @@ export function createApp(deps: AppDeps): Express {
         refundTx,
         owed,
         ...(spend.scheme ? { upstreamScheme: spend.scheme } : {}),
+        ...(spend.payTo ? { upstreamPayTo: spend.payTo } : {}),
       });
     } catch (err) {
       console.error(
