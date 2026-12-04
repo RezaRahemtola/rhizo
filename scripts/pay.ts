@@ -31,6 +31,8 @@ console.log("reply:", reply);
 const header = res.headers.get("PAYMENT-RESPONSE");
 const settled = header ? decodePaymentResponseHeader(header) : null;
 console.log("PAYMENT-RESPONSE:", settled);
+const refundTx = res.headers.get("X-Rhizo-Refund-Tx");
+if (refundTx) console.log(`refund: ${res.headers.get("X-Rhizo-Refund-Amount")} atomic, tx ${refundTx}`);
 if (settled?.transaction) {
   const [acct, ts] = settled.transaction.split("@");
   console.log(`hashscan: https://hashscan.io/${network.slice(7)}/transaction/${acct}-${ts?.replace(".", "-")}`);
