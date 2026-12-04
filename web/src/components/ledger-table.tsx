@@ -19,6 +19,8 @@ import { cn } from "@/lib/utils";
 const PAGE = 50;
 const ALL = "all";
 
+
+const PROVIDER_NAME: Record<string, string> = { blockrun: "BlockRun", libertai: "LibertAI" };
 function HcsCell({ row, onChain }: { row: LedgerEntry; onChain: boolean | undefined }) {
   if (row.hcsSeq == null) {
     return (
@@ -132,7 +134,7 @@ function SaleDetails({ row: r }: { row: LedgerEntry }) {
         </SubRow>
       )}
       {(upstreamUnknown || upstream > 0) && (
-        <SubRow label={r.upstreamProvider ? `Upstream (${r.upstreamProvider})` : "Upstream"} amount={upstreamUnknown ? "unknown" : exact(-upstream)} tone={upstreamUnknown ? undefined : "negative"}>
+        <SubRow label={r.upstreamProvider ? `Upstream (${PROVIDER_NAME[r.upstreamProvider] ?? r.upstreamProvider})` : "Upstream"} amount={upstreamUnknown ? "unknown" : exact(-upstream)} tone={upstreamUnknown ? undefined : "negative"}>
           {!upstreamUnknown && <TxLink url={r.upstreamExplorerUrl} tx={r.upstreamTx} pending="computed, link pending" />}
         </SubRow>
       )}
