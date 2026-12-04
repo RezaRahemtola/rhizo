@@ -43,7 +43,7 @@ export function GasInfo({ hbar, env, account }: { hbar: string; env: Env; accoun
         onPointerLeave={mouse(() => setHover(false))}
       >
         <p>
-          ≈ <span className="font-mono">{hbar}</span> HBAR paid in network fees by the agent
+          ≈ <span className="font-mono">{Number(hbar).toFixed(2)}</span> HBAR paid in network fees by the agent
         </p>
         {account && (
           <ExternalLink href={hashscan.account(env, account)} className="mt-2 font-mono">
