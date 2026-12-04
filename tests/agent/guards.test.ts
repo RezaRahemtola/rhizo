@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkAction, DEFAULT_LIMITS } from "../../src/agent/guards.js";
-import { state } from "./fixtures.js";
+import { fees, state } from "./fixtures.js";
 
 const NOW = Date.parse("2026-12-04T12:00:00.000Z");
 const check = (a: Parameters<typeof checkAction>[0], s = state(), l = DEFAULT_LIMITS) => checkAction(a, s, l, NOW);
@@ -18,7 +18,8 @@ describe("checkAction", () => {
 
   it("keeps the HBAR reserve", () => {
     const r = check({ type: "swap_hbar_to_usdc", hbar: 96, reason: "" });
-    expect(reason(r)).toMatch(/would leave 4 HBAR, reserve is 5 HBAR/);
+    expect(reason(r)).toMatch(/would leave 3\.65 HBAR after the fee, reserve is 5 HBAR/);
+    expect(check({ type: "swap_hbar_to_usdc", hbar: 94, reason: "" })).toEqual({ ok: true });
   });
 
   it("rejects when SaucerSwap and Chainlink differ by more than 2%", () => {
@@ -37,15 +38,49 @@ describe("checkAction", () => {
     expect(reason(check({ type: "swap_hbar_to_usdc", hbar: 500, reason: "" }, s))).toMatch(/25 USD exceeds/);
   });
 
-  it("rejects a swap whose gas exceeds the share of its value", () => {
+  it("rejects a swap whose fee exceeds the share of its value", () => {
     const r = reason(check({ type: "swap_usdc_to_hbar", usdc: 0.5, reason: "" }));
-    expect(r).toMatch(/swap gas ~0\.35 HBAR \(~0\.017 USD\) is 3\.5% of the 0\.5 USD swap, max 2% \(minimum swap ~0\.87 USD\)/);
+    expect(r).toMatch(/swap fee ~0\.35 HBAR \(~0\.017 USD\) is 3\.5% of the 0\.5 USD swap, max 2% \(minimum swap ~0\.87 USD\)/);
     expect(check({ type: "swap_usdc_to_hbar", usdc: 1, reason: "" })).toEqual({ ok: true });
     expect(check({ type: "swap_usdc_to_hbar", usdc: 0.5, reason: "" }, state(), { ...DEFAULT_LIMITS, maxSwapGasShare: 0.05 })).toEqual({ ok: true });
   });
 
+  it("uses the fee estimate of the swap direction", () => {
+    // 2.66 HBAR * 0.05 = 0.133 USD: 2.66% of a 5 USD USDC -> HBAR swap; the HBAR -> USDC side stays at 0.35 HBAR.
+    const s = state({ fees: fees({ swap_usdc_to_hbar: 2.66 }) });
+    expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 5, reason: "" }, s))).toMatch(/swap fee ~2\.66 HBAR \(~0\.133 USD\) is 2\.7% .* \(minimum swap ~6\.65 USD\)/);
+    expect(check({ type: "swap_usdc_to_hbar", usdc: 7, reason: "" }, s)).toEqual({ ok: true });
+    expect(check({ type: "swap_hbar_to_usdc", hbar: 20, reason: "" }, s)).toEqual({ ok: true });
+  });
+
+  describe("below the HBAR reserve", () => {
+    const low = (over = {}) => state({ hedera: { hbar: 3, usdc: 30 }, fees: fees({ swap_usdc_to_hbar: 2.66 }), ...over });
+
+    it("allows USDC -> HBAR whatever its fee share when it nets HBAR", () => {
+      // 0.5 USDC buys 10 HBAR at 0.05 USD; the fee is 26.6% of the swap value.
+      expect(check({ type: "swap_usdc_to_hbar", usdc: 0.5, reason: "" }, low())).toEqual({ ok: true });
+    });
+
+    it("still requires more HBAR received than the fee", () => {
+      expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 0.1, reason: "" }, low()))).toMatch(/would receive ~2 HBAR for a fee of ~2\.66 HBAR/);
+    });
+
+    it("still applies the price guard", () => {
+      const s = low({ prices: { chainlinkHbarUsd: 0.05, chainlinkUpdatedAt: null, saucerHbarUsd: 0.0515, deviation: 0.03 } });
+      expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 0.5, reason: "" }, s))).toMatch(/deviates 3%/);
+    });
+
+    it("rejects when the account cannot pay the fee", () => {
+      expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 1, reason: "" }, low({ hedera: { hbar: 2, usdc: 30 } })))).toMatch(/fee ~2\.66 HBAR exceeds the 2 HBAR/);
+    });
+
+    it("keeps the fee share limit for HBAR -> USDC", () => {
+      expect(check({ type: "swap_hbar_to_usdc", hbar: 1, reason: "" }, low()).ok).toBe(false);
+    });
+  });
+
   it("caps swaps per day", () => {
-    const s = state({ counters: { swapsToday: 4, lastStakeAt: null } });
+    const s = state({ counters: { swapsToday: 4, bridgesToday: 0, lastStakeAt: null } });
     expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 1, reason: "" }, s))).toMatch(/4 swaps today/);
   });
 
@@ -64,9 +99,9 @@ describe("checkAction", () => {
     expect(reason(check({ type: "stake_hbar", nodeId: 2, reason: "" }))).toMatch(/not in the network node list/);
     const staked = state({ staking: { stakedNodeId: 3, pendingRewardHbar: 0, declineReward: false, stakePeriodStart: null } });
     expect(reason(check({ type: "stake_hbar", nodeId: 3, reason: "" }, staked))).toMatch(/already staked/);
-    const recent = state({ counters: { swapsToday: 0, lastStakeAt: "2026-12-04T01:00:00.000Z" } });
+    const recent = state({ counters: { swapsToday: 0, bridgesToday: 0, lastStakeAt: "2026-12-04T01:00:00.000Z" } });
     expect(reason(check({ type: "stake_hbar", nodeId: 5, reason: "" }, recent))).toMatch(/once per day/);
-    const older = state({ counters: { swapsToday: 0, lastStakeAt: "2026-12-03T11:00:00.000Z" } });
+    const older = state({ counters: { swapsToday: 0, bridgesToday: 0, lastStakeAt: "2026-12-03T11:00:00.000Z" } });
     expect(check({ type: "stake_hbar", nodeId: 5, reason: "" }, older)).toEqual({ ok: true });
   });
 
@@ -79,8 +114,18 @@ describe("checkAction", () => {
       expect(check(bridge(400), rich())).toEqual({ ok: true });
     });
 
-    it("rejects a fee share above 3% and says the minimum amount", () => {
-      expect(reason(check(bridge(10), rich()))).toMatch(/fee 61\.3 HBAR \(~3\.07 USD\) \+ 0\.5% is 31\.2% of 10 USDC, max 3% \(minimum ~123 USDC\)/);
+    it("rejects a fee share above 3% counting the Hedera gas, and says the minimum amount", () => {
+      // 3.07 USD native + 1 HBAR gas (0.05 USD) = 3.12 USD fixed.
+      expect(reason(check(bridge(10), rich()))).toMatch(/fee 61\.3 HBAR \+ ~1 HBAR gas \(~3\.12 USD\) \+ 0\.5% is 31\.7% of 10 USDC, max 3% \(minimum ~125 USDC\)/);
+      expect(reason(check(bridge(400), rich({ fees: fees({ bridge_to_base: 200 }), hedera: { hbar: 500, usdc: 500 } })))).toMatch(/max 3%/);
+    });
+
+    it("allows at most one bridge per UTC day", () => {
+      expect(reason(check(bridge(400), rich({ counters: { swapsToday: 0, bridgesToday: 1, lastStakeAt: null } })))).toMatch(/1 bridge today, max 1 per UTC day/);
+    });
+
+    it("mentions in-flight USDC when the runway is long enough", () => {
+      expect(reason(check(bridge(400), rich({ baseRunwayDays: 5, bridgeInFlightUsdc: 398 })))).toMatch(/Base runway 5 days \(counting 398 USDC in flight\) >= 3 days/);
     });
 
     it("rejects when Base runway is long enough or unknown", () => {

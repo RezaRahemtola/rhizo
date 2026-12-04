@@ -1,4 +1,4 @@
-import { BRIDGE_GAS_HBAR, BRIDGE_PCT_FEE, bridgeEconomics } from "../treasury/bridge.js";
+import { BRIDGE_PCT_FEE, bridgeEconomics } from "../treasury/bridge.js";
 import type { Action } from "./actions.js";
 import type { AgentState } from "./state.js";
 
@@ -14,8 +14,9 @@ export type Limits = {
   stakeIntervalMs: number;
   bridgeMaxFeeShare: number;
   baseRunwayDaysForBridge: number;
-  /** Largest estimated swap gas / swap value. */
+  /** Largest estimated swap fee / swap value; waived for USDC -> HBAR while HBAR is below the reserve. */
   maxSwapGasShare: number;
+  maxBridgesPerDay: number;
 };
 
 export const DEFAULT_LIMITS: Limits = {
@@ -28,6 +29,7 @@ export const DEFAULT_LIMITS: Limits = {
   bridgeMaxFeeShare: 0.03,
   baseRunwayDaysForBridge: 3,
   maxSwapGasShare: 0.02,
+  maxBridgesPerDay: 1,
 };
 
 export type GuardResult = { ok: true } | { ok: false; reason: string };
@@ -67,16 +69,23 @@ export function checkAction(a: Action, s: AgentState, l: Limits = DEFAULT_LIMITS
       if (s.counters.swapsToday >= l.maxSwapsPerDay) return no(`${s.counters.swapsToday} swaps today, max ${l.maxSwapsPerDay}`);
       const usd = a.type === "swap_hbar_to_usdc" ? amount * s.prices.chainlinkHbarUsd! : amount;
       if (usd > l.maxSwapUsd) return no(`swap of ${fmt(usd, 2)} USD exceeds max ${l.maxSwapUsd} USD`);
-      const gasUsd = s.swapGasHbar * s.prices.chainlinkHbarUsd!;
-      if (gasUsd > usd * l.maxSwapGasShare) {
+      const px = s.prices.chainlinkHbarUsd!;
+      const feeHbar = s.fees[a.type].hbar;
+      const feeUsd = feeHbar * px;
+      if (s.hedera.hbar < feeHbar) return no(`fee ~${fmt(feeHbar, 3)} HBAR exceeds the ${fmt(s.hedera.hbar, 4)} HBAR on the account`);
+      const refill = a.type === "swap_usdc_to_hbar" && s.hedera.hbar < l.minHbarReserve;
+      if (refill) {
+        // Below the reserve, buying HBAR is how gas keeps getting paid: only require that it nets HBAR.
+        const received = amount / px;
+        if (received <= feeHbar) return no(`would receive ~${fmt(received, 3)} HBAR for a fee of ~${fmt(feeHbar, 3)} HBAR`);
+      } else if (feeUsd > usd * l.maxSwapGasShare) {
         return no(
-          `swap gas ~${fmt(s.swapGasHbar, 3)} HBAR (~${fmt(gasUsd, 3)} USD) is ${fmt((gasUsd / usd) * 100, 1)}% of the ${fmt(usd, 2)} USD swap, max ${l.maxSwapGasShare * 100}% (minimum swap ~${fmt(gasUsd / l.maxSwapGasShare, 2)} USD)`,
+          `swap fee ~${fmt(feeHbar, 3)} HBAR (~${fmt(feeUsd, 3)} USD) is ${fmt((feeUsd / usd) * 100, 1)}% of the ${fmt(usd, 2)} USD swap, max ${l.maxSwapGasShare * 100}% (minimum swap ~${fmt(feeUsd / l.maxSwapGasShare, 2)} USD)`,
         );
       }
       if (a.type === "swap_hbar_to_usdc") {
-        if (s.hedera.hbar - amount < l.minHbarReserve) {
-          return no(`would leave ${fmt(s.hedera.hbar - amount, 2)} HBAR, reserve is ${l.minHbarReserve} HBAR`);
-        }
+        const left = s.hedera.hbar - amount - feeHbar;
+        if (left < l.minHbarReserve) return no(`would leave ${fmt(left, 2)} HBAR after the fee, reserve is ${l.minHbarReserve} HBAR`);
       } else if (amount > s.hedera.usdc) {
         return no(`only ${fmt(s.hedera.usdc, 6)} USDC on Hedera`);
       }
@@ -86,17 +95,21 @@ export function checkAction(a: Action, s: AgentState, l: Limits = DEFAULT_LIMITS
       if (!(Number.isFinite(a.usdc) && a.usdc > 0)) return no("amount must be positive");
       if (!s.hedera) return no("Hedera balances unknown");
       if (!s.bridge) return no("no bridge quote available");
+      if (s.counters.bridgesToday >= l.maxBridgesPerDay) return no(`${s.counters.bridgesToday} bridge today, max ${l.maxBridgesPerDay} per UTC day`);
       if (a.usdc > s.hedera.usdc) return no(`only ${fmt(s.hedera.usdc, 6)} USDC on Hedera`);
-      const share = bridgeEconomics(a.usdc, s.bridge.feeUsd).feeShare;
+      const gasHbar = s.fees.bridge_to_base.hbar;
+      const fixedUsd = s.bridge.feeUsd + gasHbar * (s.prices.chainlinkHbarUsd ?? 0);
+      const share = bridgeEconomics(a.usdc, fixedUsd).feeShare;
       if (share > l.bridgeMaxFeeShare) {
-        const min = l.bridgeMaxFeeShare > BRIDGE_PCT_FEE ? ` (minimum ~${fmt(s.bridge.feeUsd / (l.bridgeMaxFeeShare - BRIDGE_PCT_FEE), 0)} USDC)` : "";
-        return no(`fee ${fmt(s.bridge.feeHbar, 2)} HBAR (~${fmt(s.bridge.feeUsd, 2)} USD) + 0.5% is ${fmt(share * 100, 1)}% of ${fmt(a.usdc, 2)} USDC, max ${l.bridgeMaxFeeShare * 100}%${min}`);
+        const min = l.bridgeMaxFeeShare > BRIDGE_PCT_FEE ? ` (minimum ~${fmt(fixedUsd / (l.bridgeMaxFeeShare - BRIDGE_PCT_FEE), 0)} USDC)` : "";
+        return no(`fee ${fmt(s.bridge.feeHbar, 2)} HBAR + ~${fmt(gasHbar, 2)} HBAR gas (~${fmt(fixedUsd, 2)} USD) + 0.5% is ${fmt(share * 100, 1)}% of ${fmt(a.usdc, 2)} USDC, max ${l.bridgeMaxFeeShare * 100}%${min}`);
       }
       if (s.baseRunwayDays === null) return no("Base runway unknown");
-      if (s.baseRunwayDays >= l.baseRunwayDaysForBridge) return no(`Base runway ${fmt(s.baseRunwayDays, 1)} days >= ${l.baseRunwayDaysForBridge} days`);
-      const left = s.hedera.hbar - s.bridge.feeHbar - BRIDGE_GAS_HBAR;
+      const inFlight = s.bridgeInFlightUsdc > 0 ? ` (counting ${fmt(s.bridgeInFlightUsdc, 2)} USDC in flight)` : "";
+      if (s.baseRunwayDays >= l.baseRunwayDaysForBridge) return no(`Base runway ${fmt(s.baseRunwayDays, 1)} days${inFlight} >= ${l.baseRunwayDaysForBridge} days`);
+      const left = s.hedera.hbar - s.bridge.feeHbar - gasHbar;
       if (left < l.minHbarReserve) {
-        return no(`fee ${fmt(s.bridge.feeHbar, 2)} HBAR + ~${BRIDGE_GAS_HBAR} HBAR gas would leave ${fmt(left, 2)} HBAR, reserve is ${l.minHbarReserve} HBAR`);
+        return no(`fee ${fmt(s.bridge.feeHbar, 2)} HBAR + ~${fmt(gasHbar, 2)} HBAR gas would leave ${fmt(left, 2)} HBAR, reserve is ${l.minHbarReserve} HBAR`);
       }
       return { ok: true };
     }

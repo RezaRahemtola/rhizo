@@ -3,7 +3,8 @@ import { decodeFunctionData, encodeFunctionResult, getAddress } from "viem";
 import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
 import { createTreasuryExecutor, type HederaOps, type TreasuryDeps } from "../../src/agent/tools.js";
 import { openDb, type Db } from "../../src/db/index.js";
-import { listEntries } from "../../src/db/ledger.js";
+import { insertEntry, listEntries } from "../../src/db/ledger.js";
+import { lastGasUsed } from "../../src/db/gas.js";
 import { BASE_EID, BRIDGE_ABI, ETA_BRIDGE, ETA_BRIDGE_ID, LZ_OPTIONS } from "../../src/treasury/bridge.js";
 import { ROUTER_ABI, SAUCER } from "../../src/treasury/saucerswap.js";
 
@@ -46,7 +47,7 @@ function setup(opts: { hbar?: number; usdcAtomic?: bigint; simFails?: boolean; e
     contractExecute: async (p) => {
       events.push(`execute:${p.contractId}:${p.payableTinybar ?? "-"}`);
       if (opts.executeFails) throw new Error("CONTRACT_REVERT_EXECUTED");
-      return { txId: "0.0.1@3.3", result: p.contractId === SAUCER.router ? multicallResult(19_950_000_000n) : undefined };
+      return { txId: "0.0.1@3.3", result: p.contractId === SAUCER.router ? multicallResult(19_950_000_000n) : undefined, gasUsed: p.contractId === SAUCER.router ? 898_204 : 318_908 };
     },
   };
   const deps: TreasuryDeps = {
@@ -78,6 +79,7 @@ describe("USDC -> HBAR swap", () => {
     expect(events).toEqual(["quote", routerApprove(10_000_000n), "simulate", "estimate", `execute:${SAUCER.router}:-`]);
     expect(out).toMatch(/10 USDC -> 199\.5 HBAR, tx 0\.0\.1@3\.3/);
     expect(listEntries(db, "mainnet", 10, 0)[0]).toMatchObject({ kind: "swap", asset: "HBAR", decisionId: 7 });
+    expect(lastGasUsed(db, "swap_usdc_to_hbar")).toBe(898_204);
   });
 
   it("revokes the allowance when the simulation fails and never executes", async () => {
@@ -120,6 +122,13 @@ describe("bridge to Base", () => {
     expect(row).toMatchObject({ kind: "bridge", chain: "hedera", asset: "USDC", amount: "-400.000000", counterparty: RECEIVER, txId: "0.0.1@3.3", decisionId: 9 });
     expect(row.usdValue).toBeCloseTo(-5.065, 6);
     expect(row.note).toMatch(/61\.3000 HBAR/);
+    expect(lastGasUsed(db, "bridge_to_base")).toBe(318_908);
+  });
+
+  it("refuses a second bridge on the same UTC day before any approval", async () => {
+    insertEntry(db, { env: "mainnet", kind: "bridge", chain: "hedera", asset: "USDC", amount: "-400.000000", usdValue: -5 });
+    await expect(setup()(bridge, { decisionId: 1 })).rejects.toThrow(/1 bridge already ran today, max 1 per UTC day/);
+    expect(events.filter((e) => e.startsWith("approve") || e.startsWith("execute"))).toEqual([]);
   });
 
   it("revokes the allowance when the simulation fails", async () => {

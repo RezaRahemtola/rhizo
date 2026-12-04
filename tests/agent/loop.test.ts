@@ -3,6 +3,8 @@ import type { Action } from "../../src/agent/actions.js";
 import { decide, type DecideInput } from "../../src/agent/llm.js";
 import { runCycle, type LoopDeps } from "../../src/agent/loop.js";
 import { stateText } from "../../src/agent/prompt.js";
+import { bridgedSince, decisionCounters } from "../../src/agent/observe.js";
+import { insertEntry } from "../../src/db/ledger.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { listDecisions } from "../../src/db/decisions.js";
 import { createHash } from "node:crypto";
@@ -245,7 +247,36 @@ describe("runCycle", () => {
       await runCycle(t.d);
       expect(t.observed()).toBe(1);
       expect(t.inputs[1]!.state).toMatch(/Dry run: nothing was executed/);
-      expect(t.inputs[1]!.state).toMatch(/Hedera balances: 100 HBAR, 35 USDC/);
+      expect(t.inputs[1]!.state).toMatch(/Hedera balances: 99\.65 HBAR, 35 USDC/);
+    });
+
+    it("in dry run, a second bridge in the cycle is rejected and the first shows as in flight", async () => {
+      const b: Action = { type: "bridge_to_base", usdc: 400, reason: "" };
+      const t = scripted([[b], [b]], { dryRun: true, observe: async () => state({ hedera: { hbar: 200, usdc: 830 }, baseRunwayDays: 1 }) });
+      await runCycle(t.d);
+      expect(rows().map((r) => r.outcome)).toEqual(["dry run: not executed", "rejected by guard", "held"]);
+      expect(rows()[1]!.guardResult).toMatch(/1 bridge today, max 1 per UTC day/);
+      expect(t.inputs[1]!.state).toMatch(/in flight to Base: 398 USDC/);
+    });
+
+    it("live, a re-observation counts the executed bridge as in flight and today's bridge", async () => {
+      const b: Action = { type: "bridge_to_base", usdc: 400, reason: "" };
+      const since = new Date(NOW - 6 * 3600_000).toISOString();
+      const t = scripted([[b], [b]], {
+        observe: async () => {
+          const inFlight = bridgedSince(db, since);
+          return state({ hedera: { hbar: 200, usdc: 830 }, baseRunwayDays: 1, bridgeInFlightUsdc: inFlight, counters: decisionCounters(db, NOW) });
+        },
+        execute: async (a, ctx) => {
+          calls.push(`execute:${ctx.decisionId}:${a.type}`);
+          insertEntry(db, { env: "mainnet", kind: "bridge", chain: "hedera", asset: "USDC", amount: "-400.000000", usdValue: -5, ts: new Date(NOW).toISOString() });
+          return "ok tx";
+        },
+      });
+      await runCycle(t.d);
+      expect(calls.filter((c) => c.startsWith("execute"))).toEqual(["execute:1:bridge_to_base"]);
+      expect(rows()[1]!.guardResult).toMatch(/1 bridge today/);
+      expect(t.inputs[1]!.state).toMatch(/in flight to Base: 398 USDC/);
     });
 
     it("a single-step cycle has no step lines", async () => {

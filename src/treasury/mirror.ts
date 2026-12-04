@@ -130,9 +130,20 @@ export async function readLastReward(account: string, deps: MirrorDeps = {}): Pr
   return r ? { at: tsIso(r.timestamp), hbar: Number(r.amount) / 1e8 } : null;
 }
 
-/** Fee in HBAR of the account's most recent paid CRYPTOUPDATEACCOUNT (a staking change); null when none. */
-export async function readStakeChangeFeeHbar(account: string, deps: MirrorDeps = {}): Promise<number | null> {
-  const b = await mirrorGet(`/api/v1/transactions?account.id=${account}&transactiontype=CRYPTOUPDATEACCOUNT&order=desc&limit=10`, deps);
+/** Fee in HBAR of the account's most recent paid, successful transaction of `type` (mirror name, e.g. CRYPTOAPPROVEALLOWANCE); null when none. */
+export async function readLastFeeHbar(account: string, type: string, deps: MirrorDeps = {}): Promise<number | null> {
+  const b = await mirrorGet(`/api/v1/transactions?account.id=${account}&transactiontype=${type}&order=desc&limit=10`, deps);
   const paid = (b?.transactions ?? []).find((t: any) => t.result === "SUCCESS" && Number(t.charged_tx_fee) > 0);
   return paid ? Number(paid.charged_tx_fee) / 1e8 : null;
+}
+
+/** Fee in HBAR of the account's most recent paid CRYPTOUPDATEACCOUNT (a staking change); null when none. */
+export const readStakeChangeFeeHbar = (account: string, deps: MirrorDeps = {}) => readLastFeeHbar(account, "CRYPTOUPDATEACCOUNT", deps);
+
+/** Current ContractCall gas price in tinybars per gas; only consumed gas is charged (HIP-1249). */
+export async function readContractGasPriceTinybar(deps: MirrorDeps = {}): Promise<number> {
+  const b = await mirrorGet("/api/v1/network/fees", deps);
+  const gas = Number((b?.fees ?? []).find((f: any) => f.transaction_type === "ContractCall")?.gas);
+  if (!(gas > 0)) throw new Error("no ContractCall gas price in /network/fees");
+  return gas;
 }

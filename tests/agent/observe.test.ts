@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { observe, type ObserveDeps } from "../../src/agent/observe.js";
 import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
 import { stateText, systemPrompt } from "../../src/agent/prompt.js";
-import { recordedSwapGasHbar } from "../../src/agent/runtime.js";
+import { cachedAsync } from "../../src/agent/runtime.js";
+import { fees } from "./fixtures.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { insertDecision } from "../../src/db/decisions.js";
 import { insertEntry } from "../../src/db/ledger.js";
@@ -55,22 +56,72 @@ describe("observe", () => {
     expect(s.errors).toEqual([]);
   });
 
-  it("uses the recorded swap gas, else 0.35 HBAR, and states it in the prompt", async () => {
-    expect((await observe(deps())).swapGasHbar).toBe(0.35);
-    expect((await observe(deps({ swapGasHbar: () => null }))).swapGasHbar).toBe(0.35);
-    const s = await observe(deps({ swapGasHbar: () => 0.32 }));
-    expect(s.swapGasHbar).toBe(0.32);
-    expect(stateText(s)).toMatch(/A swap costs about 0\.32 HBAR \(~\$0\.015\) in gas/);
-    expect(systemPrompt(DEFAULT_LIMITS)).toMatch(/gas of the swap must be at most 2% of the swap value/);
+  it("uses the per-action fee estimate, else defaults, and states it in one line", async () => {
+    const def = await observe(deps());
+    expect(def.fees.swap_usdc_to_hbar).toMatchObject({ gas: 900_000, gasSource: "default" });
+    const failed = await observe(
+      deps({
+        estimateFees: async () => {
+          throw new Error("down");
+        },
+      }),
+    );
+    expect(failed.fees.swap_hbar_to_usdc.gasSource).toBe("default");
+    const s = await observe(deps({ estimateFees: async () => fees({ swap_hbar_to_usdc: 0.32, swap_usdc_to_hbar: 2.66, bridge_to_base: 1.65 }) }));
+    expect(s.fees.swap_usdc_to_hbar.hbar).toBe(2.66);
+    const text = stateText(s);
+    expect(text).toMatch(/Est\. fees: swap HBAR->USDC 0\.32 HBAR \(\$0\.015\), swap USDC->HBAR 2\.66 HBAR \(\$0\.126\) incl\. approve, bridge 1\.65 HBAR \(\$0\.078\) \+ native fee/);
+    expect(text.split("\n").filter((l) => l.includes("HBAR->USDC"))).toHaveLength(1);
+    expect(systemPrompt(DEFAULT_LIMITS)).toMatch(/estimated fee of the swap must be at most 2% of the swap value/);
     expect(systemPrompt(DEFAULT_LIMITS)).toMatch(/at least 5 HBAR always stays/);
+    expect(systemPrompt(DEFAULT_LIMITS)).toMatch(/below the 5 HBAR reserve, swap_usdc_to_hbar is allowed whatever its fee share/);
+    expect(systemPrompt(DEFAULT_LIMITS)).toMatch(/at most 1 per UTC day; USDC bridged in the last 6 hours counts as already on Base/);
   });
 
-  it("averages recent contract-call fees as the swap gas", () => {
-    const item = (type: string, feeHbar: string, h: number) => ({ type, feeHbar, consensusTimestamp: new Date(NOW - h * 3600_000).toISOString() });
-    const gas = { details: () => ({ items: [item("CONTRACTCALL", "0.3", 1), item("CONTRACTCALL", "0.4", 2), item("CONSENSUSSUBMITMESSAGE", "0.0008", 1)] }) } as any;
-    expect(recordedSwapGasHbar(gas)).toBeCloseTo(0.35);
-    expect(recordedSwapGasHbar({ details: () => ({ items: [] }) } as any)).toBeNull();
-    expect(recordedSwapGasHbar(undefined)).toBeNull();
+  it("counts the bridge's Hedera gas in the fee share", async () => {
+    // 61.3 HBAR native + 1.65 HBAR gas at 0.0474 = 2.9838 USD on 12.5 USDC, + 0.5%.
+    const s = await observe(deps({ estimateFees: async () => fees({ bridge_to_base: 1.65 }) }));
+    expect(s.bridge!.feeShare).toBeCloseTo(2.98383 / 12.5 + 0.005, 4);
+  });
+
+  it("counts USDC bridged in the last 6 hours as in flight to Base", async () => {
+    const t = (h: number) => new Date(NOW - h * 3600_000).toISOString();
+    insertEntry(db, { ts: t(1), env: "mainnet", kind: "agent_inference_cost", chain: "base", asset: "USDC", amount: "-0.9", usdValue: -0.9 });
+    insertEntry(db, { ts: t(2), env: "mainnet", kind: "bridge", chain: "hedera", asset: "USDC", amount: "-200.000000", usdValue: -3 });
+    insertEntry(db, { ts: t(7), env: "mainnet", kind: "bridge", chain: "hedera", asset: "USDC", amount: "-100.000000", usdValue: -3 });
+    insertEntry(db, { ts: t(1), env: "testnet", kind: "bridge", chain: "hedera", asset: "USDC", amount: "-50.000000", usdValue: -3 });
+    const s = await observe(deps());
+    expect(s.bridgeInFlightUsdc).toBe(199);
+    // (3 + 199) / 0.3 per day
+    expect(s.baseRunwayDays).toBeCloseTo(673.3, 1);
+    expect(stateText(s)).toMatch(/Base balances: 3 USDC, 0\.001 ETH; in flight to Base: 199 USDC/);
+    expect(stateText(await observe(deps({ now: () => NOW + 6 * 3600_000 })))).not.toMatch(/in flight/);
+  });
+
+  it("counts today's executed bridges", async () => {
+    insertDecision(db, { cycleId: "c", ts: new Date(NOW - 3600_000).toISOString(), env: "mainnet", action: "bridge_to_base", outcome: "executed: x" });
+    insertDecision(db, { cycleId: "c", ts: new Date(NOW - 13 * 3600_000).toISOString(), env: "mainnet", action: "bridge_to_base", outcome: "executed: y" });
+    insertDecision(db, { cycleId: "c", ts: new Date(NOW - 3600_000).toISOString(), env: "mainnet", action: "bridge_to_base", outcome: "rejected by guard" });
+    expect((await observe(deps())).counters.bridgesToday).toBe(1);
+  });
+
+  it("caches a successful async read for its ttl only", async () => {
+    let t = 0;
+    let n = 0;
+    const f = cachedAsync(async () => ++n, 1000, () => t);
+    expect(await f()).toBe(1);
+    t = 999;
+    expect(await f()).toBe(1);
+    t = 1000;
+    expect(await f()).toBe(2);
+    let fail = true;
+    const g = cachedAsync(async () => {
+      if (fail) throw new Error("x");
+      return 5;
+    }, 1000, () => 0);
+    await expect(g()).rejects.toThrow();
+    fail = false;
+    expect(await g()).toBe(5);
   });
 
   it("records failed reads as errors and keeps going", async () => {

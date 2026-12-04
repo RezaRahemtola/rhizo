@@ -10,9 +10,10 @@ export function systemPrompt(l: Limits, maxSteps = 1): string {
     "Goals, in order: keep HBAR for gas, HCS messages and refunds; keep Base funded so customers can be served; earn staking yield on idle HBAR; avoid needless trades and fees.",
     "Rules enforced in code (a call breaking them is rejected and logged):",
     `- reserve: at least ${l.minHbarReserve} HBAR always stays on the account;`,
-    `- swaps: at most ${l.maxSwapUsd} USD each and ${l.maxSwapsPerDay} per UTC day, SaucerSwap within ${l.maxPriceDeviation * 100}% of Chainlink, and the gas of the swap must be at most ${l.maxSwapGasShare * 100}% of the swap value (small swaps are rejected);`,
+    `- swaps: at most ${l.maxSwapUsd} USD each and ${l.maxSwapsPerDay} per UTC day, SaucerSwap within ${l.maxPriceDeviation * 100}% of Chainlink, and the estimated fee of the swap must be at most ${l.maxSwapGasShare * 100}% of the swap value (small swaps are rejected);`,
+    `- exception: while Hedera HBAR is below the ${l.minHbarReserve} HBAR reserve, swap_usdc_to_hbar is allowed whatever its fee share, as long as the HBAR received exceeds the fee and the price check passes;`,
     "- staking: a listed node other than the current one, at most once per day; no lock-up, it moves no HBAR. The Staking lines are computed facts;",
-    `- bridge_to_base: a flat native fee (about 61 HBAR, quoted in the state, paid on top of the reserve) plus 0.5%, so it only pays for large amounts: fee share at most ${l.bridgeMaxFeeShare * 100}% and only when Base runway is below ${l.baseRunwayDaysForBridge} days.`,
+    `- bridge_to_base: a flat native fee (about 61 HBAR, quoted in the state, paid on top of the reserve) plus 0.5%, so it only pays for large amounts: fee share at most ${l.bridgeMaxFeeShare * 100}%, only when Base runway is below ${l.baseRunwayDaysForBridge} days, and at most ${l.maxBridgesPerDay} per UTC day; USDC bridged in the last 6 hours counts as already on Base.`,
     ...(maxSteps > 1
       ? [`A cycle has up to ${maxSteps} steps: after your tools run you see their results and the updated state and can act again (e.g. swap HBAR to USDC, then bridge it). Call hold when done.`]
       : []),
@@ -27,7 +28,8 @@ export function stateText(s: AgentState, l: Limits = DEFAULT_LIMITS): string {
   lines.push(`Time: ${s.at}`);
   lines.push(`Hedera account ${s.account} (mainnet)`);
   lines.push(`Hedera balances: ${s.hedera ? `${n(s.hedera.hbar, 4)} HBAR, ${n(s.hedera.usdc, 6)} USDC` : "unknown"}`);
-  lines.push(`Base balances: ${s.base ? `${n(s.base.usdc, 6)} USDC, ${n(s.base.eth, 6)} ETH` : "unknown"}`);
+  const inFlight = s.bridgeInFlightUsdc > 0 ? `; in flight to Base: ${n(s.bridgeInFlightUsdc, 2)} USDC` : "";
+  lines.push(`Base balances: ${s.base ? `${n(s.base.usdc, 6)} USDC, ${n(s.base.eth, 6)} ETH` : "unknown"}${inFlight}`);
   const p = s.pnl24h;
   lines.push(
     `Last 24h (USD): revenue ${n(p.revenueUsd, 6)}, upstream cost ${n(p.upstreamUsd, 6)}, agent reasoning cost ${n(p.inferenceUsd, 6)}, other costs ${n(p.otherCostsUsd, 6)}, Hedera gas ${n(p.gasUsd, 6)}, net ${n(p.netUsd, 6)}`,
@@ -41,16 +43,24 @@ export function stateText(s: AgentState, l: Limits = DEFAULT_LIMITS): string {
   }
   lines.push(...stakingLines(s.stakingFacts));
   if (s.bridge) {
+    const fixedUsd = s.bridge.feeUsd + s.fees.bridge_to_base.hbar * (pr.chainlinkHbarUsd ?? 0);
     lines.push(
-      `Bridge Hedera->Base quote (${s.bridge.at}): ${n(s.bridge.amountUsdc, 2)} USDC costs ${n(s.bridge.feeHbar, 2)} HBAR (${n(s.bridge.feeUsd, 2)} USD) + 0.5%, fee share ${n(s.bridge.feeShare * 100, 1)}%${
-        l.bridgeMaxFeeShare > BRIDGE_PCT_FEE ? `; ${l.bridgeMaxFeeShare * 100}% needs at least ${n(s.bridge.feeUsd / (l.bridgeMaxFeeShare - BRIDGE_PCT_FEE), 0)} USDC` : ""
+      `Bridge Hedera->Base quote (${s.bridge.at}): ${n(s.bridge.amountUsdc, 2)} USDC costs ${n(s.bridge.feeHbar, 2)} HBAR native fee + gas + 0.5%, fee share ${n(s.bridge.feeShare * 100, 1)}%${
+        l.bridgeMaxFeeShare > BRIDGE_PCT_FEE ? `; ${l.bridgeMaxFeeShare * 100}% needs at least ${n(fixedUsd / (l.bridgeMaxFeeShare - BRIDGE_PCT_FEE), 0)} USDC` : ""
       }`,
     );
   } else lines.push("Bridge quote: unavailable");
-  lines.push(`A swap costs about ${n(s.swapGasHbar, 3)} HBAR (~$${n(s.swapGasHbar * (s.prices.chainlinkHbarUsd ?? 0), 3)}) in gas; a staking change costs about ${n(s.stakingFacts?.changeFeeHbar ?? 0.0046, 4)} HBAR.`);
-  lines.push(`Today: ${s.counters.swapsToday} swaps executed; last staking change: ${s.counters.lastStakeAt ?? "never"}`);
+  lines.push(costLine(s));
+  lines.push(`Today: ${s.counters.swapsToday} swaps, ${s.counters.bridgesToday} bridges executed; last staking change: ${s.counters.lastStakeAt ?? "never"}`);
   if (s.errors.length) lines.push(`Observation errors: ${s.errors.join("; ")}`);
   return lines.join("\n");
+}
+
+/** One line of estimated Hedera fees per action, in HBAR and USD. */
+export function costLine(s: AgentState): string {
+  const px = s.prices.chainlinkHbarUsd ?? 0;
+  const c = (h: number) => `${n(h, 3)} HBAR ($${n(h * px, 3)})`;
+  return `Est. fees: swap HBAR->USDC ${c(s.fees.swap_hbar_to_usdc.hbar)}, swap USDC->HBAR ${c(s.fees.swap_usdc_to_hbar.hbar)} incl. approve, bridge ${c(s.fees.bridge_to_base.hbar)} + native fee; staking change ${n(s.stakingFacts?.changeFeeHbar ?? 0.0046, 4)} HBAR`;
 }
 
 const node = (f: NodeFacts) =>

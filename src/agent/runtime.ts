@@ -6,13 +6,23 @@ import { hederaClient } from "../hcs/client.js";
 import { baseAccount } from "../base/wallet.js";
 import { baseBridgeLiquidity, quoteBridgeFeeTinybar } from "../treasury/bridge.js";
 import { createChainlinkReader, hederaEvmClient } from "../treasury/chainlink.js";
-import { readAccount, readLastReward, readNodes, readStakeChangeFeeHbar, readStakeNetwork } from "../treasury/mirror.js";
-import { readPool, SAUCER } from "../treasury/saucerswap.js";
+import { lastGasUsed } from "../db/gas.js";
+import {
+  readAccount,
+  readContractGasPriceTinybar,
+  readLastFeeHbar,
+  readLastReward,
+  readNodes,
+  readStakeChangeFeeHbar,
+  readStakeNetwork,
+} from "../treasury/mirror.js";
+import { estimateSwapGas, readPool, SAUCER } from "../treasury/saucerswap.js";
+import { estimateActionFees, type FeeAction, type FeeDeps } from "./fees.js";
 import { DEFAULT_LIMITS, type Limits } from "./guards.js";
 import { gatewayInference } from "./inference.js";
 import { decide, decideWithEscalation, type CompleteFn } from "./llm.js";
 import type { LoopDeps } from "./loop.js";
-import { DEFAULT_SWAP_GAS_HBAR, observe } from "./observe.js";
+import { observe } from "./observe.js";
 import type { AgentState } from "./state.js";
 import { createTreasuryExecutor, sdkOps } from "./tools.js";
 
@@ -25,12 +35,34 @@ export function gasUsdSince(gas: GasSource | undefined, sinceMs: number): number
   return Math.round(d.items.filter((i) => Date.parse(i.consensusTimestamp) >= sinceMs).reduce((s, i) => s + i.feeUsd, 0) * 1e6) / 1e6;
 }
 
-/** Mean fee of the most recent contract calls (the swaps) the gas tracker has seen; null with none. */
-export function recordedSwapGasHbar(gas: GasSource | undefined, last = 10): number | null {
-  const items = (gas?.details?.()?.items ?? []).filter((i) => i.type === "CONTRACTCALL" && Number(i.feeHbar) > 0);
-  const recent = items.sort((a, b) => Date.parse(b.consensusTimestamp) - Date.parse(a.consensusTimestamp)).slice(0, last);
-  if (recent.length === 0) return null;
-  return recent.reduce((s, i) => s + Number(i.feeHbar), 0) / recent.length;
+/** Caches a successful result for `ttlMs`; a failure is not cached. */
+export function cachedAsync<T>(f: () => Promise<T>, ttlMs: number, now: () => number = Date.now): () => Promise<T> {
+  let hit: { at: number; value: T } | undefined;
+  return async () => {
+    if (hit && now() - hit.at < ttlMs) return hit.value;
+    const value = await f();
+    hit = { at: now(), value };
+    return value;
+  };
+}
+
+/**
+ * Fee inputs for the agent account: swaps are simulated with a 1 HBAR / up to 1 USDC reference amount (the mirror node
+ * runs the USDC swap without a live allowance); the bridge reverts without one, so it uses measured or default gas.
+ */
+export function feeDeps(db: Db, account: string, readAcct: () => Promise<{ evmAddress: `0x${string}`; usdcAtomic: bigint }>): FeeDeps {
+  return {
+    gasPriceTinybar: cachedAsync(() => readContractGasPriceTinybar(), 3600_000),
+    approveFeeHbar: cachedAsync(() => readLastFeeHbar(account, "CRYPTOAPPROVEALLOWANCE"), 3600_000),
+    simulateGas: async (a: FeeAction) => {
+      if (a === "bridge_to_base") return null;
+      const acct = await readAcct();
+      if (a === "swap_hbar_to_usdc") return estimateSwapGas("hbar_to_usdc", acct.evmAddress, 100_000_000n);
+      const usdc = acct.usdcAtomic < 1_000_000n ? acct.usdcAtomic : 1_000_000n;
+      return usdc > 0n ? estimateSwapGas("usdc_to_hbar", acct.evmAddress, usdc) : null;
+    },
+    measuredGas: (a) => lastGasUsed(db, a),
+  };
 }
 
 /** Wires the treasury agent for Hedera mainnet; the agent's Base wallet pays its escalated reasoning. */
@@ -45,6 +77,7 @@ export function createAgentRuntime(
   const evm = hederaEvmClient();
   const chainlink = createChainlinkReader(evm);
   const bridgeCache = {};
+  const fees = feeDeps(db, account, cachedAsync(() => readAccount(account, SAUCER.usdc), 60_000));
   const observeFn = () =>
     observe({
       db,
@@ -59,7 +92,7 @@ export function createAgentRuntime(
       readBase: opts.baseBalance ? () => opts.baseBalance!.get() : undefined,
       quoteBridgeFee: (amount, receiver) => quoteBridgeFeeTinybar(evm, amount, receiver),
       gasUsd24h: () => gasUsdSince(opts.gas, Date.now() - 24 * 3600_000),
-      swapGasHbar: () => recordedSwapGasHbar(opts.gas),
+      estimateFees: () => estimateActionFees(fees),
       bridgeCache,
     });
   // Resolved on first use, so a bad AGENT_MODEL or AGENT_ESCALATION_MODEL fails the cycle rather than the server boot.

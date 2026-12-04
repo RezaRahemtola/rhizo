@@ -1,3 +1,4 @@
+import type { ActionFees } from "./fees.js";
 import type { BridgeQuote } from "../treasury/bridge.js";
 import type { NodeInfo } from "../treasury/mirror.js";
 import type { StakingFacts } from "../treasury/staking.js";
@@ -12,7 +13,9 @@ export type AgentState = {
   pnl24h: { revenueUsd: number; upstreamUsd: number; inferenceUsd: number; otherCostsUsd: number; gasUsd: number | null; netUsd: number };
   /** Upstream spend on Base (sales and agent reasoning) averaged over 3 days. */
   avgDailyBaseSpendUsd: number;
-  /** Base USDC / avgDailyBaseSpendUsd; null without spend or balance. */
+  /** USDC bridged to Base in the last BRIDGE_IN_FLIGHT_MS, net of the 0.5% fee; counted as on Base. */
+  bridgeInFlightUsdc: number;
+  /** (Base USDC + bridgeInFlightUsdc) / avgDailyBaseSpendUsd; null without spend or Base balance. */
   baseRunwayDays: number | null;
   prices: {
     chainlinkHbarUsd: number | null;
@@ -28,9 +31,9 @@ export type AgentState = {
   nodes: NodeInfo[];
   bestNodeId: number | null;
   bridge: BridgeQuote | null;
-  /** Expected Hedera fee of one SaucerSwap swap, in HBAR. */
-  swapGasHbar: number;
-  counters: { swapsToday: number; lastStakeAt: string | null };
+  /** Expected Hedera fee per action. */
+  fees: ActionFees;
+  counters: { swapsToday: number; bridgesToday: number; lastStakeAt: string | null };
   /** Observation failures, shown to the model. */
   errors: string[];
 };

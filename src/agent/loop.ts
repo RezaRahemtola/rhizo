@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "../db/index.js";
 import { insertDecision, updateDecisionOutcome } from "../db/decisions.js";
-import { BRIDGE_GAS_HBAR, BRIDGE_PCT_FEE } from "../treasury/bridge.js";
+import { BRIDGE_PCT_FEE } from "../treasury/bridge.js";
 import { TOOL_DEFS, type Action, type ToolDef } from "./actions.js";
 import { checkAction, DEFAULT_LIMITS, type GuardResult, type Limits } from "./guards.js";
 import type { AgentDecision, ChatTurn, DecideInput, Escalation } from "./llm.js";
@@ -74,6 +74,7 @@ function applyToState(s: AgentState, a: Action, now: number): void {
   } else if (a.type === "swap_hbar_to_usdc" || a.type === "swap_usdc_to_hbar") {
     s.counters.swapsToday++;
     const px = s.prices.chainlinkHbarUsd ?? 0;
+    if (s.hedera) s.hedera.hbar -= s.fees[a.type].hbar;
     if (s.hedera && a.type === "swap_hbar_to_usdc") {
       s.hedera.hbar -= a.hbar;
       s.hedera.usdc += a.hbar * px;
@@ -82,13 +83,14 @@ function applyToState(s: AgentState, a: Action, now: number): void {
       if (px > 0) s.hedera.hbar += a.usdc / px;
     }
   } else if (a.type === "bridge_to_base") {
+    s.counters.bridgesToday++;
     if (s.hedera) {
       s.hedera.usdc -= a.usdc;
-      s.hedera.hbar -= (s.bridge?.feeHbar ?? 0) + BRIDGE_GAS_HBAR;
+      s.hedera.hbar -= (s.bridge?.feeHbar ?? 0) + s.fees.bridge_to_base.hbar;
     }
-    if (s.base) {
-      s.base.usdc = (s.base.usdc ?? 0) + a.usdc * (1 - BRIDGE_PCT_FEE);
-      if (s.avgDailyBaseSpendUsd > 0) s.baseRunwayDays = Math.round((s.base.usdc / s.avgDailyBaseSpendUsd) * 10) / 10;
+    s.bridgeInFlightUsdc += a.usdc * (1 - BRIDGE_PCT_FEE);
+    if (s.base?.usdc != null && s.avgDailyBaseSpendUsd > 0) {
+      s.baseRunwayDays = Math.round(((s.base.usdc + s.bridgeInFlightUsdc) / s.avgDailyBaseSpendUsd) * 10) / 10;
     }
   }
 }

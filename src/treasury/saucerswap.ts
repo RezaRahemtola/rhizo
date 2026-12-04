@@ -143,3 +143,12 @@ export function decodeAmountOut(dir: Direction, result: `0x${string}`): bigint {
   const [first] = decodeFunctionResult({ abi: ROUTER_ABI, functionName: "multicall", data: result });
   return decodeFunctionResult({ abi: ROUTER_ABI, functionName: "exactInput", data: first! });
 }
+
+/** Mirror node gas estimate of a swap from `from`; it overstates the gas used by about 10-15%. */
+export async function estimateSwapGas(dir: Direction, from: `0x${string}`, amountIn: bigint, deps: MirrorDeps = {}): Promise<number> {
+  const data = swapCalldata(dir, { amountIn, amountOutMinimum: 1n, recipient: from, deadline: BigInt(Math.floor(Date.now() / 1000) + 600) });
+  const res = await mirrorCall({ from, to: longZero(SAUCER.router), data, value: dir === "hbar_to_usdc" ? Number(amountIn) : 0, estimate: true }, deps);
+  const gas = Number(BigInt(res));
+  if (!(gas > 0)) throw new Error(`bad gas estimate ${res}`);
+  return gas;
+}

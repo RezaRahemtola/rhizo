@@ -79,3 +79,12 @@ CREATE TABLE IF NOT EXISTS base_transfers (
   amount TEXT NOT NULL,
   PRIMARY KEY (tx_hash, log_index)
 );
+
+CREATE TABLE IF NOT EXISTS action_gas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  action TEXT NOT NULL,
+  gas_used INTEGER NOT NULL,
+  tx_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_action_gas ON action_gas (action, id DESC);

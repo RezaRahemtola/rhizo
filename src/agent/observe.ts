@@ -1,12 +1,14 @@
 import type { Db } from "../db/index.js";
-import { bridgeEconomics, type BridgeQuote } from "../treasury/bridge.js";
+import { BRIDGE_PCT_FEE, bridgeEconomics, type BridgeQuote } from "../treasury/bridge.js";
 import type { ChainlinkReader } from "../treasury/chainlink.js";
 import { bestNode, type AccountInfo, type NodeInfo, type RewardPayout, type StakeNetwork } from "../treasury/mirror.js";
 import { stakingFacts } from "../treasury/staking.js";
 import { midHbarUsd, type PoolState } from "../treasury/saucerswap.js";
+import { defaultActionFees, type ActionFees } from "./fees.js";
 import type { AgentState } from "./state.js";
 
-export const DEFAULT_SWAP_GAS_HBAR = 0.35;
+/** A bridge sent this recently counts as in flight: its USDC is treated as already on Base. */
+export const BRIDGE_IN_FLIGHT_MS = 6 * 3600_000;
 
 export type ObserveDeps = {
   db: Db;
@@ -24,8 +26,8 @@ export type ObserveDeps = {
   quoteBridgeFee?: (usdcAtomic: bigint, receiver: `0x${string}`) => Promise<bigint>;
   /** Hedera fees paid by the account over the last 24 h, in USD. */
   gasUsd24h?: () => number | null;
-  /** Expected HBAR fee of one swap; DEFAULT_SWAP_GAS_HBAR applies when absent or null. */
-  swapGasHbar?: () => number | null;
+  /** Per-action fee estimate; defaultActionFees() applies when absent or failed. */
+  estimateFees?: () => Promise<ActionFees>;
   /** Holds the bridge quote between cycles; it is refreshed at most once a day. */
   bridgeCache?: { value?: BridgeQuote };
   now?: () => number;
@@ -63,6 +65,14 @@ export function ledgerWindow(db: Db, sinceIso: string) {
   return { revenue: round6(revenue), upstream: round6(upstream), inference: round6(inference), other: round6(other) };
 }
 
+/** USDC sent by mainnet bridges since `sinceIso`, net of the bridge's percentage fee. */
+export function bridgedSince(db: Db, sinceIso: string): number {
+  const r = db
+    .prepare(`SELECT SUM(ABS(CAST(amount AS REAL))) AS v FROM ledger_entries WHERE env = 'mainnet' AND kind = 'bridge' AND ts >= ?`)
+    .get(sinceIso) as { v: number | null };
+  return round6((r.v ?? 0) * (1 - BRIDGE_PCT_FEE));
+}
+
 export function decisionCounters(db: Db, nowMs: number): AgentState["counters"] {
   const dayStart = new Date(nowMs);
   dayStart.setUTCHours(0, 0, 0, 0);
@@ -72,16 +82,19 @@ export function decisionCounters(db: Db, nowMs: number): AgentState["counters"] 
          AND outcome LIKE 'executed%' AND ts >= ?`,
     )
     .get(dayStart.toISOString()) as { n: number };
+  const bridges = db
+    .prepare(`SELECT COUNT(*) AS n FROM decisions WHERE env = 'mainnet' AND action = 'bridge_to_base' AND outcome LIKE 'executed%' AND ts >= ?`)
+    .get(dayStart.toISOString()) as { n: number };
   const stake = db
     .prepare(`SELECT MAX(ts) AS ts FROM decisions WHERE env = 'mainnet' AND action = 'stake_hbar' AND outcome LIKE 'executed%'`)
     .get() as { ts: string | null };
-  return { swapsToday: swaps.n, lastStakeAt: stake.ts };
+  return { swapsToday: swaps.n, bridgesToday: bridges.n, lastStakeAt: stake.ts };
 }
 
 export async function observe(deps: ObserveDeps): Promise<AgentState> {
   const now = (deps.now ?? Date.now)();
   const errors: string[] = [];
-  const [acct, nodes, pool, cl, base, network, lastReward, changeFee] = await Promise.all([
+  const [acct, nodes, pool, cl, base, network, lastReward, changeFee, estFees] = await Promise.all([
     settle("hedera account", deps.readAccount(), errors),
     settle("node list", deps.readNodes(), errors),
     settle("saucerswap pool", deps.readPool(), errors),
@@ -90,7 +103,9 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
     settle("stake network", deps.readStakeNetwork?.(), errors),
     settle("staking rewards", deps.readLastReward?.(), errors),
     settle("staking change fee", deps.readStakeChangeFee?.(), errors),
+    settle("fee estimate", deps.estimateFees?.(), errors),
   ]);
+  const fees = estFees ?? defaultActionFees();
 
   const chainlinkHbarUsd = cl?.price ?? null;
   const saucerHbarUsd = pool ? midHbarUsd(pool.sqrtPriceX96) : null;
@@ -101,7 +116,8 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
   const gasUsd = deps.gasUsd24h?.() ?? null;
   const avgDailyBaseSpendUsd = round6((three.upstream + three.inference) / 3);
   const baseUsdc = base?.usdc != null ? Number(base.usdc) : null;
-  const baseRunwayDays = baseUsdc !== null && avgDailyBaseSpendUsd > 0 ? Math.round((baseUsdc / avgDailyBaseSpendUsd) * 10) / 10 : null;
+  const bridgeInFlightUsdc = bridgedSince(deps.db, new Date(now - BRIDGE_IN_FLIGHT_MS).toISOString());
+  const baseRunwayDays = baseUsdc !== null && avgDailyBaseSpendUsd > 0 ? Math.round(((baseUsdc + bridgeInFlightUsdc) / avgDailyBaseSpendUsd) * 10) / 10 : null;
 
   const cache = deps.bridgeCache ?? {};
   let bridge = cache.value ?? null;
@@ -115,6 +131,10 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
       bridge = { amountUsdc, feeHbar, feeUsd, feeShare: bridgeEconomics(amountUsdc, feeUsd).feeShare, at: new Date(now).toISOString() };
       cache.value = bridge;
     }
+  }
+  // The cached quote holds the native fee only; the share shown and guarded also counts the Hedera gas and approve.
+  if (bridge && chainlinkHbarUsd !== null) {
+    bridge = { ...bridge, feeShare: bridgeEconomics(bridge.amountUsdc, bridge.feeUsd + fees.bridge_to_base.hbar * chainlinkHbarUsd).feeShare };
   }
 
   return {
@@ -131,6 +151,7 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
       netUsd: round6(day.revenue - day.upstream - day.inference - day.other - (gasUsd ?? 0)),
     },
     avgDailyBaseSpendUsd,
+    bridgeInFlightUsdc,
     baseRunwayDays,
     prices: { chainlinkHbarUsd, chainlinkUpdatedAt: cl ? new Date(cl.updatedAt * 1000).toISOString() : null, saucerHbarUsd, deviation },
     staking: acct
@@ -140,7 +161,7 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
     nodes: nodes ?? [],
     bestNodeId: nodes ? (bestNode(nodes)?.nodeId ?? null) : null,
     bridge,
-    swapGasHbar: deps.swapGasHbar?.() ?? DEFAULT_SWAP_GAS_HBAR,
+    fees,
     counters: decisionCounters(deps.db, now),
     errors,
   };

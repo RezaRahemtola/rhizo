@@ -7,6 +7,7 @@ import {
 } from "@hiero-ledger/sdk";
 import { hexToBytes, bytesToHex, hexToBigInt } from "viem";
 import type { Db } from "../db/index.js";
+import { recordGasUsed } from "../db/gas.js";
 import { formatUsdc, insertEntry } from "../db/ledger.js";
 import { hashscanTx } from "../explorer.js";
 import { BRIDGE_GAS_HBAR, BRIDGE_PCT_FEE, bridgeCalldata, bridgeEconomics, ETA_BRIDGE, ETA_BRIDGE_ID } from "../treasury/bridge.js";
@@ -33,7 +34,7 @@ export type HederaOps = {
   stake: (nodeId: number) => Promise<string>;
   /** Sets the token allowance of `spender` to exactly `amount` (0 revokes it); resolves to the tx id. */
   approveToken: (token: string, spender: string, amount: bigint) => Promise<string>;
-  contractExecute: (p: { contractId: string; gas: number; data: `0x${string}`; payableTinybar?: bigint }) => Promise<{ txId: string; result?: `0x${string}` }>;
+  contractExecute: (p: { contractId: string; gas: number; data: `0x${string}`; payableTinybar?: bigint }) => Promise<{ txId: string; result?: `0x${string}`; gasUsed?: number }>;
 };
 
 export function sdkOps(client: Client, account: string): HederaOps {
@@ -53,8 +54,10 @@ export function sdkOps(client: Client, account: string): HederaOps {
       if (payableTinybar !== undefined) tx = tx.setPayableAmount(Hbar.fromTinybars(payableTinybar.toString()));
       const res = await tx.execute(client);
       const record = await res.getRecord(client);
-      const bytes = record.contractFunctionResult?.bytes;
-      return { txId: res.transactionId.toString(), result: bytes && bytes.length > 0 ? bytesToHex(bytes) : undefined };
+      const fr = record.contractFunctionResult;
+      const bytes = fr?.bytes;
+      const gasUsed = fr?.gasUsed != null ? Number(fr.gasUsed.toString()) : undefined;
+      return { txId: res.transactionId.toString(), result: bytes && bytes.length > 0 ? bytesToHex(bytes) : undefined, gasUsed };
     },
   };
 }
@@ -79,10 +82,17 @@ export type TreasuryDeps = {
 
 const GAS_FALLBACK = 600_000;
 const GAS_MAX = 2_000_000;
-// Hedera charges at least 80% of the gas limit, so the limit stays close to the estimate.
+// Only consumed gas is charged (HIP-1249); the headroom covers estimate drift between simulation and execution.
 const GAS_HEADROOM = 1.2;
 
 const msg = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0]! : String(e)).slice(0, 200);
+
+/** Mainnet bridges in the ledger since the start of the current UTC day. */
+function bridgesToday(db: Db, now = Date.now()): number {
+  const dayStart = new Date(now);
+  dayStart.setUTCHours(0, 0, 0, 0);
+  return (db.prepare(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = 'mainnet' AND kind = 'bridge' AND ts >= ?`).get(dayStart.toISOString()) as { n: number }).n;
+}
 
 export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
   const log = deps.log ?? ((l: string) => console.log(`[agent] ${l}`));
@@ -157,6 +167,7 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
     };
     const res = hbarIn ? await run() : await withUsdcAllowance(SAUCER.router, amountIn, run);
     const txId = res.txId;
+    if (res.gasUsed) recordGasUsed(deps.db, hbarIn ? "swap_hbar_to_usdc" : "swap_usdc_to_hbar", res.gasUsed, txId);
     let amountOut = amountOutMinimum;
     try {
       if (res.result) amountOut = decodeAmountOut(dir, res.result);
@@ -196,6 +207,8 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
       deps.bridgeLiquidity?.(),
     ]);
     if (acct.usdcAtomic < amount) throw new Error(`only ${formatUsdc(acct.usdcAtomic)} USDC on the account`);
+    const sent = bridgesToday(deps.db);
+    if (sent >= deps.limits.maxBridgesPerDay) throw new Error(`${sent} bridge already ran today, max ${deps.limits.maxBridgesPerDay} per UTC day`);
     if (liquidity !== undefined && liquidity < amount) throw new Error(`the Base side of the bridge holds only ${formatUsdc(liquidity)} USDC`);
     const fee = await deps.quoteBridgeFee(amount, receiver);
     const feeHbar = Number(fee) / 1e8;
@@ -216,6 +229,7 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
       return deps.ops.contractExecute({ contractId: ETA_BRIDGE_ID, gas, data, payableTinybar: fee });
     });
 
+    if (res.gasUsed) recordGasUsed(deps.db, "bridge_to_base", res.gasUsed, res.txId);
     const pctUsdc = usdc * BRIDGE_PCT_FEE;
     const totalUsd = Math.round((feeUsd + pctUsdc) * 1e6) / 1e6;
     const note = `EtaBridge (LayerZero) Hedera -> Base: ${formatUsdc(amount)} USDC to ${receiver}; fee ${feeHbar.toFixed(4)} HBAR (~$${feeUsd.toFixed(4)}) + 0.5% (${pctUsdc.toFixed(6)} USDC), ${(share * 100).toFixed(2)}% of the amount`;

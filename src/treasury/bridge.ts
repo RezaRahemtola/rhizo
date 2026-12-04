@@ -14,8 +14,8 @@ export const BASE_EID = 30184;
 export const LZ_OPTIONS = "0x0003010011010000000000000000000000000002" + "22e0";
 /** Taken from the bridged amount on top of the native fee (`feeBasisPoints` 50). */
 export const BRIDGE_PCT_FEE = 0.005;
-/** Hedera gas of approve + bridgeTokens, kept on top of the native fee. */
-export const BRIDGE_GAS_HBAR = 1;
+/** Executor backstop for the Hedera fees of approve (~1.06 HBAR) + bridgeTokens (~330k gas), kept on top of the native fee. */
+export const BRIDGE_GAS_HBAR = 1.7;
 
 export const BRIDGE_ABI = parseAbi([
   "function quote(string symbol, uint256 amount, address receiver, uint32 targetChainId, bytes _options) view returns (uint256 nativeFee)",
