@@ -66,6 +66,8 @@ export type ModelSpec = {
   description: string;
   /** Typical latency is far above the other models. */
   slow?: boolean;
+  /** False while the upstream's own catalog marks the model unavailable; absent means not known to be limited. */
+  available?: boolean;
   /** Other `model` values the upstream returns for this model, matched as is or followed by a `-YYYYMMDD` or `-YYYY-MM-DD` date. */
   servedPrefixes?: string[];
 };
@@ -1321,6 +1323,7 @@ export function toOpenRouterModel(m: ModelSpec, networks: readonly Env[] = m.net
         ? { request_by_network: byNetwork }
         : { min_fee: usdString(FIXED_FEE_ATOMIC), upstream_billing: m.upstreamBilling ?? "usage" }),
       ...(m.slow ? { slow: true } : {}),
+      ...(m.available === false ? { available: false } : {}),
     },
   };
 }

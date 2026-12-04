@@ -236,6 +236,7 @@ export type Model = {
   rhizo?: {
     kind?: "chat" | "image" | "speech";
     slow?: boolean;
+    available?: boolean;
     networks?: Env[];
     request_by_network?: Partial<Record<Env, string>>;
     min_fee?: string;

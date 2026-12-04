@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decide, decideWithEscalation, decideWithFallback, type Completion, type DecideDeps, type DecideInput } from "../../src/agent/llm.js";
 import type { ToolDef } from "../../src/agent/actions.js";
 import { openDb, type Db } from "../../src/db/index.js";
@@ -241,5 +241,68 @@ describe("decideWithFallback", () => {
 
   it("throws the last error when every model fails", async () => {
     await expect(decideWithFallback(input, ["a", "b"], async (m) => { throw new Error(`down ${m}`); })).rejects.toThrow("down b");
+  });
+
+  describe("every model rate limited", () => {
+    const limited = (retryAfterSec?: number) => Object.assign(new Error("inference failed with 429"), { status: 429, retryAfterSec });
+    afterEach(() => vi.useRealTimers());
+
+    it("waits for Retry-After once, then runs the chain again", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const tried: string[] = [];
+      const p = decideWithFallback(input, ["a", "b"], async (m) => {
+        tried.push(m);
+        if (tried.length <= 2) throw limited(m === "a" ? 5 : 12);
+        return ok(m);
+      });
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect(tried).toEqual(["a", "b"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await p).model).toBe("a");
+    });
+
+    it("defaults to 30 s and caps at 60 s", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      for (const [hint, wait] of [[undefined, 30_000], [600, 60_000]] as const) {
+        let calls = 0;
+        const p = decideWithFallback(input, ["a"], async (m) => {
+          if (++calls === 1) throw limited(hint);
+          return ok(m);
+        });
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(calls).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await p;
+        expect(calls).toBe(2);
+      }
+    });
+
+    it("waits only once per step", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      let calls = 0;
+      const p = decideWithFallback(input, ["a"], async () => {
+        calls++;
+        throw limited(1);
+      });
+      const settled = expect(p).rejects.toMatchObject({ status: 429 });
+      await vi.advanceTimersByTimeAsync(120_000);
+      await settled;
+      expect(calls).toBe(2);
+    });
+
+    it("does not wait when any failure was not a 429", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      let calls = 0;
+      await expect(
+        decideWithFallback(input, ["a", "b"], async (m) => {
+          calls++;
+          throw m === "a" ? limited(5) : new Error("boom");
+        }),
+      ).rejects.toThrow("boom");
+      expect(calls).toBe(2);
+    });
   });
 });

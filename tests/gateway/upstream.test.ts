@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { BASE_NETWORK, BASE_USDC, PriceCeilingError } from "../../src/base/x402client.js";
 import { MODELS, SPEECH_MODELS } from "../../src/gateway/models.js";
-import { callUpstream, probeUpstreamPrice, upstreamRequest } from "../../src/gateway/upstream.js";
+import { callUpstream, probeUpstreamPrice, retryAfterSeconds, upstreamRequest } from "../../src/gateway/upstream.js";
 
 const cfg = { blockrunApiBase: "https://br.test/api", libertaiApiBase: "https://lt.test" };
 const haiku = MODELS.find((m) => m.id === "anthropic/claude-haiku-4.5")!;
@@ -238,5 +238,27 @@ describe("speech models upstream", () => {
     const out = await callUpstream(payCfg, flash, speech, { timeoutMs: 5000, maxPaymentAtomic: 6000n, fetchImpl: paid(() => Response.json(json, { headers: settle })) });
     expect(out.json).toEqual(json);
     expect(out.audio).toBeUndefined();
+  });
+});
+
+describe("Retry-After", () => {
+  const nemotron = MODELS.find((m) => m.id === "nvidia/nemotron-3-super-120b")!;
+  const call = (res: Response) => callUpstream(cfg as never, nemotron, { model: nemotron.id, messages: [] }, { timeoutMs: 5000, fetchImpl: (async () => res) as never });
+
+  it("is reported on a free model's 429", async () => {
+    const out = await call(Response.json({ error: { message: "Free model capacity exhausted" } }, { status: 429, headers: { "Retry-After": "30" } }));
+    expect(out).toMatchObject({ status: 429, retryAfterSec: 30 });
+  });
+
+  it("is absent without the header or on other statuses", async () => {
+    expect((await call(Response.json({}, { status: 429 }))).retryAfterSec).toBeUndefined();
+    expect((await call(Response.json({}, { status: 500, headers: { "Retry-After": "5" } }))).retryAfterSec).toBeUndefined();
+  });
+
+  it("parses seconds and HTTP dates", () => {
+    expect(retryAfterSeconds("12")).toBe(12);
+    expect(retryAfterSeconds("Thu, 01 Jan 1970 00:00:20 GMT", 10_000)).toBe(10);
+    expect(retryAfterSeconds("soon")).toBeUndefined();
+    expect(retryAfterSeconds(null)).toBeUndefined();
   });
 });

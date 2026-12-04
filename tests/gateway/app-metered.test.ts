@@ -401,6 +401,15 @@ describe("metered models billed on max_tokens (upstream exact)", () => {
     expect(sendRefund).toHaveBeenCalledWith("mainnet", "0.0.77", GPT_PRICE - 3000n);
     expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 0n, refundAtomic: GPT_PRICE - 3000n });
   });
+
+  it("answers 429 with the upstream's Retry-After, refunding minus the fixed fee when nothing was billed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { app, sales, sendRefund } = build(async () => ({ status: 429, json: { error: { message: "slow down" } }, payment: exact(), retryAfterSec: 20 }), GPT_PRICE);
+    const res = await post(app, gpt, GPT_PRICE).expect(429);
+    expect(res.headers["retry-after"]).toBe("20");
+    expect(sendRefund).toHaveBeenCalledWith("mainnet", "0.0.77", GPT_PRICE - 3000n);
+    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 0n });
+  });
 });
 
 describe("GET /v1/models", () => {

@@ -43,7 +43,7 @@ export function gatewayInference(cfg: Cfg, modelId: string, deps: GatewayInferen
     // Free upstream: no payment, so no spend and no cost row.
     if (model.billing === "flat") {
       const out = await call(cfg, model, req, { timeoutMs: UPSTREAM_TIMEOUT_MS });
-      return { status: out.status, json: out.json };
+      return { status: out.status, json: out.json, retryAfterSec: out.retryAfterSec };
     }
     const ceiling = await probe(cfg, model, req);
     let out: UpstreamResult;
@@ -54,6 +54,6 @@ export function gatewayInference(cfg: Cfg, modelId: string, deps: GatewayInferen
       if (signed) Object.assign(err as object, { spend: { costAtomic: signed.authorizedAtomic, payTo: signed.payTo } });
       throw err;
     }
-    return { status: out.status, json: out.json, spend: spendOf(out, model, ceiling) };
+    return { status: out.status, json: out.json, spend: spendOf(out, model, ceiling), retryAfterSec: out.retryAfterSec };
   };
 }

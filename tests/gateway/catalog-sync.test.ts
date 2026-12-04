@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { syncImageModels, syncPaidModels, syncSpeechModels } from "../../src/gateway/catalog-sync.js";
+import { syncAvailability, syncImageModels, syncPaidModels, syncSpeechModels } from "../../src/gateway/catalog-sync.js";
 import { MODELS, SPEECH_MODELS, type ModelSpec } from "../../src/gateway/models.js";
 
 const cfg = { blockrunApiBase: "https://br.test/api", libertaiApiBase: "https://lt.test" };
@@ -104,5 +104,30 @@ describe("syncSpeechModels", () => {
     expect(models.find((m) => m.id === "elevenlabs/v3")!.speech).toMatchObject({ per1kChars: 0.09, requestFee: 0.002, maxChars: 5000 });
     expect(models.find((m) => m.upstreamId === "kokoro-82m")!.speech!.per1kChars).toBeCloseTo(0.001, 12);
     expect(SPEECH_MODELS.find((m) => m.id === "elevenlabs/v3")!.speech!.per1kChars).toBe(0.08);
+  });
+});
+
+describe("syncAvailability", () => {
+  const free = "nvidia/nemotron-3-super-120b";
+  const list = (data: unknown[]) => vi.fn(async () => Response.json({ data })) as unknown as typeof fetch;
+
+  it("copies BlockRun's available flag and keeps the last value for omitted models", async () => {
+    const models = copy();
+    await syncAvailability(cfg, list([{ id: "poolside/laguna-xs-2.1", available: false }, { id: free, available: true }]), models);
+    expect(models.find((m) => m.id === "poolside/laguna-xs-2.1")!.available).toBe(false);
+    expect(models.find((m) => m.id === free)!.available).toBe(true);
+    await syncAvailability(cfg, list([]), models);
+    expect(models.find((m) => m.id === "poolside/laguna-xs-2.1")!.available).toBe(false);
+    await syncAvailability(cfg, list([{ id: "poolside/laguna-xs-2.1", available: true }]), models);
+    expect(models.find((m) => m.id === "poolside/laguna-xs-2.1")!.available).toBe(true);
+  });
+
+  it("keeps the last value when the list fails", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const models = copy();
+    models.find((m) => m.id === free)!.available = false;
+    await syncAvailability(cfg, vi.fn(async () => new Response("down", { status: 503 })) as unknown as typeof fetch, models);
+    expect(models.find((m) => m.id === free)!.available).toBe(false);
+    expect(err).toHaveBeenCalled();
   });
 });

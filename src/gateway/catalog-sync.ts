@@ -191,7 +191,36 @@ export async function syncSpeechModels(cfg: Cfg, fetchImpl: typeof fetch = fetch
   return speech;
 }
 
+/** BlockRun limits its list to 100 requests per hour per IP. */
+export const AVAILABILITY_SYNC_MS = 10 * 60_000;
+
+/**
+ * Copies BlockRun's `available` flag onto the listed BlockRun chat models. A failed read, or a model the list omits,
+ * keeps the last known value.
+ */
+export async function syncAvailability(cfg: Cfg, fetchImpl: typeof fetch = fetch, models: ModelSpec[] = MODELS): Promise<ModelSpec[]> {
+  const mine = models.filter((m) => m.upstream === "blockrun" && kindOf(m) === "chat");
+  let json: any;
+  try {
+    json = await load(`${cfg.blockrunApiBase}/v1/models`, fetchImpl);
+  } catch (err) {
+    console.error(`[catalog] blockrun availability sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    return mine;
+  }
+  const flags = new Map<string, boolean>();
+  for (const m of json?.data ?? []) if (typeof m?.id === "string" && typeof m.available === "boolean") flags.set(m.id, m.available);
+  for (const m of mine) {
+    const flag = flags.get(m.upstreamId);
+    if (flag !== undefined) m.available = flag;
+  }
+  return mine;
+}
+
 export function startCatalogSync(cfg: Cfg, intervalMs = CATALOG_SYNC_MS): () => void {
+  const availability = () => void syncAvailability(cfg).catch(() => {});
+  availability();
+  const availabilityTimer = setInterval(availability, AVAILABILITY_SYNC_MS);
+  availabilityTimer.unref();
   const run = () => {
     void syncPaidModels(cfg).catch(() => {});
     void syncImageModels(cfg).catch(() => {});
@@ -200,5 +229,8 @@ export function startCatalogSync(cfg: Cfg, intervalMs = CATALOG_SYNC_MS): () => 
   run();
   const timer = setInterval(run, intervalMs);
   timer.unref();
-  return () => clearInterval(timer);
+  return () => {
+    clearInterval(timer);
+    clearInterval(availabilityTimer);
+  };
 }

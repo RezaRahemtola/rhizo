@@ -8,7 +8,14 @@ import type { ChatBody, GatewayBody } from "./pricing.js";
 import { upstreamSpeechBody, type SpeechBody } from "./speech.js";
 
 /** `audio` is set instead of `json` when a 2xx speech answer is not JSON. */
-export type UpstreamResult = { status: number; json: any; payment?: UpstreamPayment; audio?: { bytes: Uint8Array; contentType: string | null } };
+export type UpstreamResult = {
+  status: number;
+  json: any;
+  payment?: UpstreamPayment;
+  audio?: { bytes: Uint8Array; contentType: string | null };
+  /** The upstream's Retry-After in whole seconds, set on a 429 that carries one. */
+  retryAfterSec?: number;
+};
 
 export type CallUpstreamOpts = {
   timeoutMs: number;
@@ -73,6 +80,18 @@ export async function probeUpstreamPrice(
   return BigInt(offer.amount);
 }
 
+/** Retry-After as whole seconds, from delta-seconds or an HTTP date; undefined when absent or unusable. */
+export function retryAfterSeconds(value: string | null | undefined, now = Date.now()): number | undefined {
+  if (!value?.trim()) return undefined;
+  const secs = /^\d+$/.test(value.trim()) ? Number(value) : Math.ceil((Date.parse(value) - now) / 1000);
+  return Number.isFinite(secs) && secs >= 0 ? secs : undefined;
+}
+
+const retryAfterOf = (res: Response) => {
+  const retryAfterSec = res.status === 429 ? retryAfterSeconds(res.headers.get("retry-after")) : undefined;
+  return retryAfterSec === undefined ? {} : { retryAfterSec };
+};
+
 function parse(text: string, ok: boolean): any {
   try {
     return JSON.parse(text);
@@ -99,7 +118,7 @@ export async function callUpstream(
   };
   if (model.billing === "flat") {
     const res = await (opts.fetchImpl ?? fetch)(req.url, init);
-    return { status: res.status, json: parse(await res.text(), res.ok) };
+    return { status: res.status, json: parse(await res.text(), res.ok), ...retryAfterOf(res) };
   }
   if (opts.maxPaymentAtomic === undefined) throw new Error(`metered model ${model.id} needs a payment ceiling`);
   const fetchImpl = opts.fetchImpl ?? fetch;
@@ -121,7 +140,7 @@ export async function callUpstream(
     return { status: response.status, json: undefined, payment, audio: { bytes: new Uint8Array(await response.arrayBuffer()), contentType } };
   }
   const json = parse(await response.text(), response.ok);
-  if (response.status !== 202 || kindOf(model) === "chat" || !payment) return { status: response.status, json, payment };
+  if (response.status !== 202 || kindOf(model) === "chat" || !payment) return { status: response.status, json, payment, ...retryAfterOf(response) };
   if (!paymentHeaders) throw Object.assign(new Error("async job without a captured payment header"), { signedPayment: payment });
   return pollImageJob(req.url, json, paymentHeaders, payment, init.signal!, fetchImpl, opts.pollMs ?? IMAGE_POLL_MS);
 }

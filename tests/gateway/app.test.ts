@@ -89,6 +89,34 @@ describe("gateway app", () => {
     expect(res.status).toBe(502);
   });
 
+  it("answers 429 with the upstream's Retry-After and no settlement for a rate limited free model", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onSettled = vi.fn();
+    const upstream: UpstreamFn = vi.fn(async () => ({ status: 429, json: { error: { message: "Free model capacity exhausted" } }, retryAfterSec: 30 }));
+    const app = createApp({ cfg, upstream, payment: stubPayment, onSettled });
+    const res = await request(app).post("/v1/chat/completions").set("x-test-paid", "1").send(validBody);
+    expect(res.status).toBe(429);
+    expect(res.headers["retry-after"]).toBe("30");
+    expect(res.headers["payment-response"]).toBeUndefined();
+    expect(res.body.error.type).toBe("rate_limit_exceeded");
+    expect(onSettled).not.toHaveBeenCalled();
+  });
+
+  it("marks a model the upstream lists as unavailable in /v1/models, and keeps it listed", async () => {
+    const { MODELS } = await import("../../src/gateway/models.js");
+    const model = MODELS.find((m) => m.id === "poolside/laguna-xs-2.1")!;
+    model.available = false;
+    try {
+      const { app } = build();
+      const res = await request(app).get("/v1/models");
+      const byId = new Map<string, any>(res.body.data.map((m: { id: string }) => [m.id, m]));
+      expect(byId.get(model.id).rhizo.available).toBe(false);
+      expect(byId.get("nvidia/nemotron-3-super-120b").rhizo.available).toBeUndefined();
+    } finally {
+      delete model.available;
+    }
+  });
+
   it("lists the free models with pricing", async () => {
     const { app } = build();
     const res = await request(app).get("/v1/models");

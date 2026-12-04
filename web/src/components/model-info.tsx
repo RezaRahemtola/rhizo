@@ -31,6 +31,7 @@ function capabilityBadges(m: Model): Array<{ label: string; muted?: boolean }> {
   if (m.architecture?.input_modalities?.includes("image")) out.push({ label: "Vision" });
   if (m.supported_parameters?.includes("tools")) out.push({ label: "Tools" });
   if (m.supported_parameters?.includes("reasoning")) out.push({ label: "Reasoning" });
+  if (m.rhizo?.available === false) out.push({ label: "Limited availability", muted: true });
   if (m.rhizo?.slow) out.push({ label: "Slow", muted: true });
   if (billedOnMaxTokens(m)) out.push({ label: "Priced on max_tokens", muted: true });
   return out;

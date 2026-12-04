@@ -35,6 +35,14 @@ describe("gatewayInference", () => {
     expect(out.spend).toBeUndefined();
   });
 
+  it("passes the upstream Retry-After on a 429", async () => {
+    const complete = gatewayInference(cfg, "nvidia/nemotron-3-super-120b", {
+      call: async () => ({ status: 429, json: { error: { message: "Free model capacity exhausted" } }, retryAfterSec: 30 }),
+    });
+    const out = await complete({ model: "x", messages: [{ role: "user", content: "hi" }] });
+    expect(out).toMatchObject({ status: 429, retryAfterSec: 30 });
+  });
+
   it("rejects an unknown model", () => {
     expect(() => gatewayInference(cfg, "nope/nope")).toThrow();
   });

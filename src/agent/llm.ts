@@ -8,7 +8,7 @@ import { ACTION_ARGS, ESCALATE_TOOL, type Action, type ToolDef } from "./actions
 /** What the upstream took for one call, at cost. */
 export type InferenceSpend = { costAtomic: bigint; tx?: string; payTo?: string };
 
-export type Completion = { status: number; json: any; spend?: InferenceSpend };
+export type Completion = { status: number; json: any; spend?: InferenceSpend; retryAfterSec?: number };
 
 /** One chat completion through the gateway's upstream routing. A thrown error may carry `spend`. */
 export type CompleteFn = (body: ChatBody) => Promise<Completion>;
@@ -117,7 +117,10 @@ export async function decide(input: DecideInput, deps: DecideDeps): Promise<Deci
   if (out.spend && out.spend.costAtomic > 0n) recordInferenceCost(deps.db, deps.env, deps.model, out.spend);
   const costUsd = Number(out.spend?.costAtomic ?? 0n) / 1e6;
   if (out.status < 200 || out.status >= 300) {
-    throw new Error(`inference failed with ${out.status}: ${String(out.json?.error?.message ?? "").slice(0, 200)}`);
+    throw Object.assign(new Error(`inference failed with ${out.status}: ${String(out.json?.error?.message ?? "").slice(0, 200)}`), {
+      status: out.status,
+      retryAfterSec: out.retryAfterSec,
+    });
   }
 
   const u = out.json?.usage;
@@ -148,20 +151,41 @@ export async function decide(input: DecideInput, deps: DecideDeps): Promise<Deci
   return { actions, reasoning: text, usage, costUsd, model: deps.model, escalate, issue };
 }
 
-/** Tries each model in order and returns the first that answers; a saturated free model (429, 5xx, error) falls through. */
+const RATE_LIMIT_WAIT_DEFAULT_SEC = 30;
+const RATE_LIMIT_WAIT_MAX_SEC = 60;
+
+/** Seconds to wait when every error is a 429; undefined when any failure was something else. */
+function rateLimitWaitSec(errors: unknown[]): number | undefined {
+  if (errors.length === 0 || !errors.every((e) => (e as { status?: unknown } | null)?.status === 429)) return undefined;
+  const hints = errors.map((e) => (e as { retryAfterSec?: unknown }).retryAfterSec).filter((s): s is number => typeof s === "number");
+  return Math.min(hints.length > 0 ? Math.max(...hints) : RATE_LIMIT_WAIT_DEFAULT_SEC, RATE_LIMIT_WAIT_MAX_SEC);
+}
+
+/**
+ * Tries each model in order and returns the first that answers; a saturated free model (429, 5xx, error) falls through.
+ * When every model answered 429, waits once for the upstream's Retry-After (default 30 s, capped at 60 s) and runs the chain again.
+ */
 export async function decideWithFallback(
   input: DecideInput,
   models: readonly string[],
   run: (model: string, input: DecideInput) => Promise<DecideResult>,
 ): Promise<DecideResult> {
   let last: unknown = new Error("no model configured");
-  for (const model of models) {
-    try {
-      return await run(model, input);
-    } catch (e) {
-      last = e;
-      console.warn(`[agent] ${model} failed, trying the next free model: ${errMsg(e)}`);
+  for (let pass = 0; pass < 2; pass++) {
+    const errors: unknown[] = [];
+    for (const model of models) {
+      try {
+        return await run(model, input);
+      } catch (e) {
+        last = e;
+        errors.push(e);
+        console.warn(`[agent] ${model} failed, trying the next free model: ${errMsg(e)}`);
+      }
     }
+    const waitSec = pass === 0 ? rateLimitWaitSec(errors) : undefined;
+    if (waitSec === undefined) break;
+    console.warn(`[agent] every free model is rate limited, retrying the chain in ${waitSec}s`);
+    await new Promise((r) => setTimeout(r, waitSec * 1000));
   }
   throw last;
 }

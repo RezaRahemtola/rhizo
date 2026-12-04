@@ -117,7 +117,7 @@ function upstreamSpend(model: ModelSpec, out: UpstreamResult, ceiling: bigint): 
 
 type Outcome = { spend?: UpstreamSpend } & (
   | { ok: true; json: any; audio?: UpstreamResult["audio"] }
-  | { ok: false; status: number; message: string; type: string; record: "upstream_error" | "timeout" }
+  | { ok: false; status: number; message: string; type: string; record: "upstream_error" | "timeout"; retryAfterSec?: number }
 );
 
 function isTimeout(err: unknown): boolean {
@@ -232,6 +232,18 @@ export function createApp(deps: AppDeps): Express {
       });
       spend = metered && ceiling !== undefined ? upstreamSpend(model, out, ceiling) : undefined;
       const fail = (message: string) => ({ ok: false as const, status: 502, message, type: "upstream_error", record: "upstream_error" as const, spend });
+      if (out.status === 429) {
+        console.error(`[upstream] ${model.id} request=${requestId} rate limited, retry after ${out.retryAfterSec ?? "unspecified"}s`);
+        return {
+          ok: false,
+          status: 429,
+          message: "the upstream is rate limited, retry shortly",
+          type: "rate_limit_exceeded",
+          record: "upstream_error",
+          spend,
+          ...(out.retryAfterSec !== undefined ? { retryAfterSec: out.retryAfterSec } : {}),
+        };
+      }
       if (!ok(out.status)) {
         const detail = out.json?.error?.message ?? out.json?.error;
         const text = typeof detail === "string" && detail ? detail.slice(0, 200) : "";
@@ -314,6 +326,7 @@ export function createApp(deps: AppDeps): Express {
         res.status(200).json(o.json);
       } else {
         finish({ status: o.record });
+        if (o.retryAfterSec !== undefined) res.setHeader("Retry-After", String(o.retryAfterSec));
         openAiError(res, o.status, o.message, o.type);
       }
     };
