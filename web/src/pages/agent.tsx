@@ -3,6 +3,7 @@ import { type ComponentProps, useEffect, useState } from "react";
 import { DecisionsFeed } from "@/components/decisions-feed";
 import { ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
+import { GasInfo } from "@/components/gas-info";
 import { HcsLivePanel } from "@/components/hcs-live";
 import { LedgerTable } from "@/components/ledger-table";
 import { LiveDot } from "@/components/live-dot";
@@ -35,6 +36,7 @@ function Cell(props: ComponentProps<typeof Stat>) {
 const capital = (d: { capitalInUsd: number; capitalOutUsd: number }) => Math.round((d.capitalInUsd - d.capitalOutUsd) * 1e6) / 1e6;
 
 function Overview() {
+  const { env, network } = useNetwork();
   const s = useSummary();
   const d = s.data;
   // Mainnet only: the API returns null gas on testnet and before its first mirror node read.
@@ -57,7 +59,20 @@ function Overview() {
       <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Cell label="External revenue" loading={s.isPending} value={d && usd(d.revenueUsd)} title={d && usdExact(d.revenueUsd)} hint={d && plural(d.paidRequests, "paid request")} />
         <Cell label="Costs" loading={s.isPending} value={d && usd(d.costsUsd)} title={d && usdExact(d.costsUsd)} hint="customers only · owner costs in Owner usage" />
-        {gas !== null && <Cell label="Gas (Hedera)" loading={s.isPending} value={usd(gas)} title={usdExact(gas)} hint="network fees paid, mainnet" />}
+        {gas !== null && (
+          <Cell
+            label="Gas (Hedera)"
+            loading={s.isPending}
+            value={
+              <>
+                {usd(gas)}
+                {d?.gasHbar && <GasInfo hbar={d.gasHbar} env={env} account={network?.account} />}
+              </>
+            }
+            title={usdExact(gas)}
+            hint="network fees paid, mainnet"
+          />
+        )}
         <Cell label="Trading" loading={s.isPending} tone={toneOf(d?.tradingPnlUsd)} value={d && usd(d.tradingPnlUsd, true)} title={d && usdExact(d.tradingPnlUsd, true)} hint="prediction markets" />
         <Cell label="Hedera txs" loading={s.isPending} value={d && int(d.hederaTxCount)} hint="payments + HCS messages" />
         <Cell
