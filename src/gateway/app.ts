@@ -4,7 +4,7 @@ import { decodePaymentResponseHeader, decodePaymentSignatureHeader } from "@x402
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
 import type { BaseBalanceReader } from "../base/balance.js";
-import type { GasTracker } from "../dashboard/gas.js";
+import type { GasByEnv } from "../dashboard/gas.js";
 import { corsFor, dashboardRoutes } from "../dashboard/routes.js";
 import type { Db } from "../db/index.js";
 import { SaleReplayError, type SaleFinal, type SaleStart } from "../db/sales.js";
@@ -73,7 +73,7 @@ export type AppDeps = {
   /** Enables the read-only `/api/*` dashboard routes. */
   db?: Db;
   /** Mainnet Hedera fees paid by the agent account, for /api/summary. */
-  gas?: Pick<GasTracker, "current" | "currentHbar"> & Partial<Pick<GasTracker, "details">>;
+  gas?: GasByEnv;
   baseBalance?: BaseBalanceReader;
   /** Fetches upstream image URLs for `b64_json` answers. */
   fetchImage?: typeof fetch;

@@ -94,13 +94,19 @@ describe("/api/summary gas fields", () => {
     HEDERA_MAINNET_ACCOUNT: ACCOUNT,
   });
   const build = (gasUsd: number | undefined, gasHbar?: string) =>
-    createApp({ cfg, db: openDb(":memory:"), upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { current: () => gasUsd, currentHbar: () => gasHbar } });
+    createApp({ cfg, db: openDb(":memory:"), upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { mainnet: { current: () => gasUsd, currentHbar: () => gasHbar } } });
 
-  it("reports gas and net after gas on mainnet only", async () => {
+  it("reports gas and net after gas per network", async () => {
     const main = (await request(build(0.18, "1.50000000")).get("/api/summary?env=mainnet")).body;
     expect(main).toMatchObject({ netUsd: 0, gasUsd: 0.18, gasHbar: "1.50000000", netAfterGasUsd: -0.18 });
     const test = (await request(build(0.18, "1.50000000")).get("/api/summary?env=testnet")).body;
     expect(test).toMatchObject({ gasUsd: null, gasHbar: null, netAfterGasUsd: null });
+  });
+
+  it("reports testnet gas from the testnet tracker", async () => {
+    const app = createApp({ cfg, db: openDb(":memory:"), upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { testnet: { current: () => 0.11, currentHbar: () => "0.91807500" } } });
+    expect((await request(app).get("/api/summary?env=testnet")).body).toMatchObject({ gasUsd: 0.11, gasHbar: "0.91807500", netAfterGasUsd: -0.11 });
+    expect((await request(app).get("/api/summary?env=mainnet")).body).toMatchObject({ gasUsd: null });
   });
 
   it("returns null gas, not an error, before the first mirror read", async () => {
@@ -152,7 +158,7 @@ describe("/api/gas", () => {
     ]);
     const gas = createGasTracker({ account: ACCOUNT, mirrorBase: BASE, fetchImpl });
     await gas.refresh();
-    const app = createApp({ cfg, db: openDb(":memory:"), upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas });
+    const app = createApp({ cfg, db: openDb(":memory:"), upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { mainnet: gas } });
     const body = (await request(app).get("/api/gas?env=mainnet")).body;
     const summary = (await request(app).get("/api/summary?env=mainnet")).body;
     expect(body.totalHbar).toBe(summary.gasHbar);
@@ -174,7 +180,7 @@ describe("/api/gas", () => {
     expect(Math.round(sum * 1e6) / 1e6).toBe(body.totalUsd);
   });
 
-  it("is empty on testnet and without a tracker", async () => {
+  it("is empty without a tracker", async () => {
     const app = createApp({ cfg, db: openDb(":memory:"), upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {} });
     const empty = { totalHbar: null, totalUsd: null, count: 0, categories: [], items: [], truncated: false };
     expect((await request(app).get("/api/gas?env=mainnet")).body).toEqual(empty);
@@ -247,14 +253,15 @@ describe("setup gas in /api/summary and /api/entries", () => {
     setup,
   });
   const details = { totalHbar: "2.00000000", totalUsd: 0.24, setupHbar: "1.00000000", setupUsd: 0.12, operatingHbar: "1.00000000", operatingUsd: 0.12, count: 4, truncated: false, categories: [], items: [item(40, false), item(30, true), item(20, true), item(10, false)] };
+  const testnetDetails = { ...details, items: details.items.map((i) => ({ ...i, explorerUrl: i.explorerUrl.replace("/mainnet/", "/testnet/") })) };
   const build = (db = openDb(":memory:")) =>
-    createApp({ cfg, db, upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { current: () => 0.24, currentHbar: () => "2.00000000", details: () => details } });
+    createApp({ cfg, db, upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { mainnet: { current: () => 0.24, currentHbar: () => "2.00000000", details: () => details }, testnet: { current: () => 0.24, currentHbar: () => "2.00000000", details: () => testnetDetails } } });
 
-  it("summary splits setup and operating gas on mainnet, nulls on testnet", async () => {
+  it("summary splits setup and operating gas on both networks", async () => {
     const main = (await request(build()).get("/api/summary?env=mainnet")).body;
     expect(main).toMatchObject({ gasUsd: 0.24, setupGasUsd: 0.12, setupGasHbar: "1.00000000", operatingGasUsd: 0.12, operatingGasHbar: "1.00000000", netAfterOperatingGasUsd: -0.12, netAfterGasUsd: -0.24 });
     const test = (await request(build()).get("/api/summary?env=testnet")).body;
-    expect(test).toMatchObject({ setupGasUsd: null, operatingGasUsd: null, netAfterOperatingGasUsd: null });
+    expect(test).toMatchObject({ gasUsd: 0.24, setupGasUsd: 0.12, operatingGasUsd: 0.12, netAfterOperatingGasUsd: -0.12 });
   });
 
   it("merges setup rows into the ts-desc order across pages", async () => {
@@ -273,10 +280,29 @@ describe("setup gas in /api/summary and /api/entries", () => {
     expect(new Set(all.map((r: any) => r.id)).size).toBe(5);
   });
 
-  it("adds no setup rows on testnet", async () => {
+  it("adds setup rows on testnet with testnet HashScan links", async () => {
     const db = openDb(":memory:");
     insertEntry(db, { env: "testnet", kind: "revenue", chain: "hedera", asset: "USDC", amount: "1.000000", usdValue: 1 });
     const rows = (await request(build(db)).get("/api/entries?env=testnet")).body;
-    expect(rows.map((r: any) => r.kind)).toEqual(["revenue"]);
+    expect(rows.filter((r: any) => r.kind === "setup_cost")).toHaveLength(2);
+    expect(rows.find((r: any) => r.kind === "setup_cost").explorerUrl).toContain("hashscan.io/testnet");
+  });
+});
+
+describe("testnet gas tracker", () => {
+  it("reads the testnet account from the testnet mirror, rates at mainnet, links testnet HashScan", async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      urls.push(url.origin + url.pathname);
+      if (url.pathname === "/api/v1/network/exchangerate") return Response.json(RATE);
+      return Response.json({ transactions: [{ ...tx("0.0.1234", 100_000_000, "1700000000.000000001"), name: "CONSENSUSSUBMITMESSAGE" }], links: { next: null } });
+    }) as unknown as typeof fetch;
+    const gas = createGasTracker({ account: "0.0.1234", network: "testnet", fetchImpl });
+    await gas.refresh();
+    expect(urls).toContain("https://mainnet.mirrornode.hedera.com/api/v1/network/exchangerate");
+    expect(urls).toContain("https://testnet.mirrornode.hedera.com/api/v1/transactions");
+    expect(gas.current()).toBe(0.12);
+    expect(gas.details()!.items[0]!.explorerUrl).toBe("https://hashscan.io/testnet/transaction/1700000000.000000001");
   });
 });

@@ -4,7 +4,7 @@ import { listDecisions, type DecisionRow } from "../db/decisions.js";
 import type { Db } from "../db/index.js";
 import { listEntries, summary, type LedgerRow } from "../db/ledger.js";
 import type { BaseBalanceReader } from "../base/balance.js";
-import type { GasItem, GasTracker } from "./gas.js";
+import type { GasByEnv, GasItem } from "./gas.js";
 import { FLAT_PRICE_ATOMIC } from "../gateway/models.js";
 import { FACILITATOR_URL, USDC_ID } from "../gateway/x402.js";
 
@@ -106,8 +106,7 @@ export function mergeEntries(dbRows: LedgerRow[], setup: SetupRow[], limit: numb
 
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
-/** `gas` covers mainnet only; testnet gas is not counted. */
-export function dashboardRoutes(cfg: Config, db: Db, gas?: Pick<GasTracker, "current" | "currentHbar"> & Partial<Pick<GasTracker, "details">>, baseBalance?: BaseBalanceReader): Router {
+export function dashboardRoutes(cfg: Config, db: Db, gas?: GasByEnv, baseBalance?: BaseBalanceReader): Router {
   const router = Router();
   const enabled = cfg.enabledNetworks;
 
@@ -137,9 +136,9 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: Pick<GasTracker, "cur
     wrap((q) => {
       const env = envOf(q.env);
       const s = summary(db, env);
-      const gasUsd = env === "mainnet" ? (gas?.current() ?? null) : null;
-      const gasHbar = env === "mainnet" ? (gas?.currentHbar() ?? null) : null;
-      const d = env === "mainnet" ? gas?.details?.() : undefined;
+      const gasUsd = gas?.[env]?.current() ?? null;
+      const gasHbar = gas?.[env]?.currentHbar() ?? null;
+      const d = gas?.[env]?.details?.();
       const operatingGasUsd = d ? d.operatingUsd : null;
       return {
         ...s,
@@ -158,7 +157,7 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: Pick<GasTracker, "cur
     "/gas",
     wrap((q) => {
       const env = envOf(q.env);
-      const d = env === "mainnet" ? gas?.details?.() : undefined;
+      const d = gas?.[env]?.details?.();
       return d ?? { totalHbar: null, totalUsd: null, count: 0, categories: [], items: [], truncated: false };
     }),
   );
@@ -181,7 +180,7 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: Pick<GasTracker, "cur
       const env = envOf(q.env);
       const limit = intParam(q.limit, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT);
       const offset = intParam(q.offset, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
-      const setup = env === "mainnet" ? setupRows(gas?.details?.()?.items ?? [], env) : [];
+      const setup = setupRows(gas?.[env]?.details?.()?.items ?? [], env);
       if (setup.length === 0) return listEntries(db, env, limit, offset).map(entryJson);
       return mergeEntries(listEntries(db, env, limit + offset, 0), setup, limit, offset).map(entryJson);
     }),

@@ -39,8 +39,8 @@ function Overview({ includeSetup }: { includeSetup: boolean }) {
   const { env, network } = useNetwork();
   const s = useSummary();
   const d = s.data;
-  // Mainnet only: the API returns null gas on testnet and before its first mirror node read.
-  const excl = env === "mainnet" && !includeSetup && d?.operatingGasUsd != null && d.netAfterOperatingGasUsd != null;
+  // The API returns null gas before its first mirror node read.
+  const excl = !includeSetup && d?.operatingGasUsd != null && d.netAfterOperatingGasUsd != null;
   const gas = excl ? d!.operatingGasUsd! : (d?.gasUsd ?? null);
   const net = excl ? d!.netAfterOperatingGasUsd! : (d?.netAfterGasUsd ?? d?.netUsd);
   const gasHbar = excl ? d?.operatingGasHbar : d?.gasHbar;
@@ -71,7 +71,7 @@ function Overview({ includeSetup }: { includeSetup: boolean }) {
                 {gasHbar && <GasInfo hbar={gasHbar} usdTotal={gas} env={env} account={network?.account} excludeSetup={excl} />}
               </>
             }
-            hint={excl ? `excl. setup ${usd(d!.setupGasUsd ?? 0)}` : "network fees paid, mainnet"}
+            hint={excl ? `excl. setup ${usd(d!.setupGasUsd ?? 0)}` : env === "mainnet" ? "network fees paid, mainnet" : "network fees paid, valued at the mainnet HBAR rate"}
           />
         )}
         <Cell label="Trading" loading={s.isPending} tone={toneOf(d?.tradingPnlUsd)} value={d && usd(d.tradingPnlUsd, true)} title={d && usdExact(d.tradingPnlUsd, true)} hint="prediction markets" />

@@ -1,12 +1,20 @@
+import type { Env } from "../config.js";
+
 /**
- * Hedera network fees the agent account paid on mainnet, from the mirror node. Read-only: no ledger
+ * Hedera network fees the agent account paid, from the mirror node. Read-only: no ledger
  * rows, no HCS messages. Fees are summed in tinybars incrementally (by consensus timestamp) and
- * converted to USD at the mirror node's current exchange rate, so older fees are valued at today's rate.
+ * converted to USD at the mainnet HBAR rate (also for testnet, so testnet reads as the mainnet-equivalent
+ * cost), so older fees are valued at today's rate.
  */
 export type GasTrackerDeps = {
-  /** Mainnet agent account, e.g. 0.0.10975873. */
+  /** Agent account on `network`, e.g. 0.0.10975873. */
   account: string;
+  /** Defaults to mainnet. */
+  network?: Env;
+  /** Mirror node for the account's transactions; defaults to the one for `network`. */
   mirrorBase?: string;
+  /** Mirror node for the HBAR exchange rate; defaults to mainnet. */
+  rateBase?: string;
   fetchImpl?: typeof fetch;
   ttlMs?: number;
   now?: () => number;
@@ -16,6 +24,10 @@ export type GasTrackerDeps = {
   ledgerTopic?: string;
   decisionsTopic?: string;
 };
+
+/** What the dashboard routes read from a tracker. */
+export type GasSource = Pick<GasTracker, "current" | "currentHbar"> & Partial<Pick<GasTracker, "details">>;
+export type GasByEnv = Partial<Record<Env, GasSource>>;
 
 export type GasTracker = {
   /** Last good USD value (undefined until the first refresh succeeds); starts a refresh when stale. */
@@ -69,6 +81,8 @@ export type GasDetails = {
 };
 
 const MAX_ITEMS = 5000;
+
+const MIRROR: Record<Env, string> = { testnet: "https://testnet.mirrornode.hedera.com", mainnet: "https://mainnet.mirrornode.hedera.com" };
 
 const CATEGORIES: { key: GasCategory["key"]; label: string }[] = [
   { key: "hcs_messages", label: "HCS messages" },
@@ -124,7 +138,9 @@ function isActivation(tx: MirrorTx): boolean {
 }
 
 export function createGasTracker(deps: GasTrackerDeps): GasTracker {
-  const base = (deps.mirrorBase ?? "https://mainnet.mirrornode.hedera.com").replace(/\/+$/, "");
+  const network = deps.network ?? "mainnet";
+  const base = (deps.mirrorBase ?? MIRROR[network]).replace(/\/+$/, "");
+  const rateBase = (deps.rateBase ?? deps.mirrorBase ?? MIRROR.mainnet).replace(/\/+$/, "");
   const doFetch = deps.fetchImpl ?? fetch;
   const ttl = deps.ttlMs ?? 5 * 60_000;
   const now = deps.now ?? Date.now;
@@ -170,7 +186,7 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
   };
 
   const refreshOnce = async () => {
-    const rate = (await getJson(`${base}/api/v1/network/exchangerate`))?.current_rate;
+    const rate = (await getJson(`${rateBase}/api/v1/network/exchangerate`))?.current_rate;
     const cents = Number(rate?.cent_equivalent);
     const hbars = Number(rate?.hbar_equivalent);
     if (!(cents > 0) || !(hbars > 0)) throw new Error("mirror node exchange rate is missing");
@@ -234,7 +250,7 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
           label: r.setup ?? LABELS[r.name] ?? r.name,
           feeHbar: formatHbar(r.fee),
           feeUsd: toUsd(r.fee),
-          explorerUrl: `https://hashscan.io/mainnet/transaction/${r.ts}`,
+          explorerUrl: `https://hashscan.io/${network}/transaction/${r.ts}`,
           setup: !!r.setup,
         }))
         .reverse(),

@@ -10,7 +10,7 @@ import { insertRequest, updateRequest } from "./db/requests.js";
 import { baseAccount } from "./base/wallet.js";
 import { createBaseBalanceReader } from "./base/balance.js";
 import { startUpstreamLinker } from "./base/upstream-linker.js";
-import { createGasTracker } from "./dashboard/gas.js";
+import { createGasTracker, type GasByEnv } from "./dashboard/gas.js";
 import { createHederaSubmit } from "./hcs/client.js";
 import { startPublisher } from "./hcs/publisher.js";
 import { createApp } from "./gateway/app.js";
@@ -38,9 +38,14 @@ for (const s of markPendingSalesOwed(db)) {
 const quote = createQuoter({ probe: (model, body) => probeUpstreamPrice(cfg, model, body) });
 const stopCatalogSync = cfg.hedera.mainnet && cfg.enabledNetworks.includes("mainnet") ? startCatalogSync(cfg) : undefined;
 const refunds = createRefundSender(cfg);
-const mainnetAccount = cfg.enabledNetworks.includes("mainnet") ? cfg.hedera.mainnet?.account : undefined;
-const gas = mainnetAccount ? createGasTracker({ account: mainnetAccount, ledgerTopic: cfg.hcs.mainnet?.ledgerTopic, decisionsTopic: cfg.hcs.mainnet?.decisionsTopic }) : undefined;
-void gas?.refresh();
+const gas: GasByEnv = {};
+for (const env of cfg.enabledNetworks) {
+  const account = cfg.hedera[env]?.account;
+  if (!account) continue;
+  const tracker = createGasTracker({ account, network: env, ledgerTopic: cfg.hcs[env]?.ledgerTopic, decisionsTopic: cfg.hcs[env]?.decisionsTopic });
+  gas[env] = tracker;
+  void tracker.refresh();
+}
 const baseWallet = cfg.enabledNetworks.includes("mainnet") ? baseAccount(cfg) : undefined;
 const baseBalance = baseWallet && createBaseBalanceReader({ address: baseWallet.address, publicClient: baseWallet.publicClient });
 const payment = await buildPaymentMiddleware(cfg, {}, quote, createHbarRateSource());
