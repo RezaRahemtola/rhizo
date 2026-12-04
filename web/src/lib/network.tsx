@@ -33,8 +33,9 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
   });
 
   const available = info?.networks.map((n) => n.env) ?? [];
-  // A stored choice the API no longer serves falls back to its first network.
-  const env: Env = chosen && (available.length === 0 || available.includes(chosen)) ? chosen : (available[0] ?? "testnet");
+  // Without a stored choice (or one the API no longer serves), mainnet when served, else the API's first network.
+  const fallback: Env = available.length === 0 || available.includes("mainnet") ? "mainnet" : available[0]!;
+  const env: Env = chosen && (available.length === 0 || available.includes(chosen)) ? chosen : fallback;
 
   useEffect(() => {
     if (chosen) localStorage.setItem(STORAGE_KEY, chosen);
