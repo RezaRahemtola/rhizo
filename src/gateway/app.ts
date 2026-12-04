@@ -65,7 +65,7 @@ export type AppDeps = {
   /** Enables the read-only `/api/*` dashboard routes. */
   db?: Db;
   /** Mainnet Hedera fees paid by the agent account, for /api/summary. */
-  gas?: Pick<GasTracker, "current">;
+  gas?: Pick<GasTracker, "current" | "currentHbar">;
 };
 
 function openAiError(res: express.Response, status: number, message: string, type: string) {

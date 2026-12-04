@@ -36,6 +36,8 @@ export type Summary = {
   ownerNetUsd: number;
   /** Mainnet only: Hedera fees paid by the agent account; null on testnet or before the first mirror read. */
   gasUsd?: number | null;
+  /** Same total in HBAR, decimal string with 8 decimals. */
+  gasHbar?: string | null;
   netAfterGasUsd?: number | null;
   capitalInUsd: number;
   capitalOutUsd: number;

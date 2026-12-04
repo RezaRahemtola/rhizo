@@ -42,6 +42,7 @@ describe("gas tracker", () => {
     await gas.refresh();
     // 1.5 HBAR at $0.12.
     expect(gas.current()).toBe(0.18);
+    expect(gas.currentHbar()).toBe("1.50000000");
     expect(seen).toContain(`/api/v1/transactions?account.id=${ACCOUNT}&limit=100&order=asc`);
     expect(seen).toContain(`/api/v1/transactions?account.id=${ACCOUNT}&limit=100&order=asc&timestamp=gt:2.000000001`);
   });
@@ -91,20 +92,20 @@ describe("/api/summary gas fields", () => {
     HEDERA_TESTNET_ACCOUNT: "0.0.1234",
     HEDERA_MAINNET_ACCOUNT: ACCOUNT,
   });
-  const build = (gasUsd: number | undefined) =>
-    createApp({ cfg, db: openDb(":memory:"), upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { current: () => gasUsd } });
+  const build = (gasUsd: number | undefined, gasHbar?: string) =>
+    createApp({ cfg, db: openDb(":memory:"), upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { current: () => gasUsd, currentHbar: () => gasHbar } });
 
   it("reports gas and net after gas on mainnet only", async () => {
-    const main = (await request(build(0.18)).get("/api/summary?env=mainnet")).body;
-    expect(main).toMatchObject({ netUsd: 0, gasUsd: 0.18, netAfterGasUsd: -0.18 });
-    const test = (await request(build(0.18)).get("/api/summary?env=testnet")).body;
-    expect(test).toMatchObject({ gasUsd: null, netAfterGasUsd: null });
+    const main = (await request(build(0.18, "1.50000000")).get("/api/summary?env=mainnet")).body;
+    expect(main).toMatchObject({ netUsd: 0, gasUsd: 0.18, gasHbar: "1.50000000", netAfterGasUsd: -0.18 });
+    const test = (await request(build(0.18, "1.50000000")).get("/api/summary?env=testnet")).body;
+    expect(test).toMatchObject({ gasUsd: null, gasHbar: null, netAfterGasUsd: null });
   });
 
   it("returns null gas, not an error, before the first mirror read", async () => {
     const res = await request(build(undefined)).get("/api/summary?env=mainnet");
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ gasUsd: null, netAfterGasUsd: null });
+    expect(res.body).toMatchObject({ gasUsd: null, gasHbar: null, netAfterGasUsd: null });
   });
 });
 

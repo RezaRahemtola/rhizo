@@ -17,8 +17,12 @@ export type GasTrackerDeps = {
 export type GasTracker = {
   /** Last good USD value (undefined until the first refresh succeeds); starts a refresh when stale. */
   current: () => number | undefined;
+  /** Last good total in HBAR as a decimal string with 8 decimals (undefined until the first refresh succeeds). */
+  currentHbar: () => string | undefined;
   refresh: () => Promise<void>;
 };
+
+const formatHbar = (tinybars: bigint): string => `${tinybars / 100_000_000n}.${String(tinybars % 100_000_000n).padStart(8, "0")}`;
 
 type MirrorTx = { transaction_id?: string; charged_tx_fee?: number; consensus_timestamp?: string };
 
@@ -35,6 +39,7 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
   // The mirror can return empty pages that still link onwards; a capped refresh resumes from here.
   let resume: string | undefined;
   let usd: number | undefined;
+  let hbar: string | undefined;
   let refreshedAt = -Infinity;
   let attemptedAt = -Infinity;
   let inFlight: Promise<void> | undefined;
@@ -70,6 +75,7 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
       resume = url;
     }
     usd = Math.round((Number(tinybars) / 1e8) * (cents / hbars / 100) * 1e6) / 1e6;
+    hbar = formatHbar(tinybars);
     refreshedAt = now();
   };
 
@@ -88,6 +94,10 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
       // After a failure, retry at most once a minute.
       if (now() - refreshedAt >= ttl && now() - attemptedAt >= 60_000) void refresh();
       return usd;
+    },
+    currentHbar: () => {
+      if (now() - refreshedAt >= ttl && now() - attemptedAt >= 60_000) void refresh();
+      return hbar;
     },
     refresh,
   };

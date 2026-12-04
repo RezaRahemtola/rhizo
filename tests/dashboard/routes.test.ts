@@ -41,6 +41,7 @@ describe("dashboard api", () => {
       ownerCostUsd: 0,
       ownerNetUsd: 0,
       gasUsd: null,
+      gasHbar: null,
       netAfterGasUsd: null,
       capitalInUsd: 0,
       capitalOutUsd: 0,
