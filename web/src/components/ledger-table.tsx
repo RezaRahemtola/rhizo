@@ -1,6 +1,7 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { CheckCircle2Icon, CircleDashedIcon, ReceiptTextIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { CheckCircle2Icon, ChevronRightIcon, CircleDashedIcon, ReceiptTextIcon } from "lucide-react";
+import { type ReactNode, useMemo, useState } from "react";
+import { ChainName } from "@/components/chain-icon";
 import { EmptyState, ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
 import { Button } from "@/components/ui/button";
@@ -10,7 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api, httpsOnly, type LedgerEntry } from "@/lib/api";
-import { CHAIN_LABEL, dateTime, KIND_LABEL, plainAmount, relTime, shortTx, usd } from "@/lib/format";
+import { dateTime, KIND_LABEL, plainAmount, relTime, shortTx, usd, usdExact } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
 import { useTopicMessages } from "@/lib/queries";
 import { cn } from "@/lib/utils";
@@ -49,28 +50,12 @@ function HcsCell({ row, onChain }: { row: LedgerEntry; onChain: boolean | undefi
   );
 }
 
-// A sale's amount column shows the net margin; this lists paid, refund, upstream cost and margin.
-function SaleBreakdown({ row }: { row: LedgerEntry }) {
-  const n = (v: string | null | undefined) => Number(v ?? 0);
-  // A null cost or margin means unknown (a sale cut off mid-request), not zero.
-  const known = (v: string | null | undefined) => (v == null ? "unknown" : usd(Number(v)));
-  return (
-    <span className="ml-auto flex max-w-64 flex-wrap justify-end gap-x-1.5 text-xs font-normal text-muted-foreground">
-      <span className="whitespace-nowrap">paid {usd(n(row.amount))}</span>
-      {n(row.refundAmount) > 0 && <span className="whitespace-nowrap">· refund {usd(n(row.refundAmount))}</span>}
-      {(row.upstreamCost == null || n(row.upstreamCost) > 0) && <span className="whitespace-nowrap">· upstream {known(row.upstreamCost)}</span>}
-      <span className="whitespace-nowrap">· net {known(row.margin)}</span>
-    </span>
-  );
-}
-
 function AmountCell({ row: r }: { row: LedgerEntry }) {
   if (r.saleStatus) {
     const net = r.margin == null ? null : Number(r.margin);
     return (
       <TableCell className={cn("text-right font-mono tabular", net != null && (net > 0 ? "text-positive" : net < 0 && "text-negative"))}>
         <span title={`paid ${r.amount} ${r.asset}`}>{net == null ? "unknown" : usd(net, true)}</span>
-        <SaleBreakdown row={r} />
       </TableCell>
     );
   }
@@ -95,25 +80,136 @@ function AmountCell({ row: r }: { row: LedgerEntry }) {
   );
 }
 
-function SaleLinks({ row }: { row: LedgerEntry }) {
-  const up = httpsOnly(row.upstreamExplorerUrl);
-  const refund = httpsOnly(row.refundExplorerUrl);
-  const computed = !up && Number(row.upstreamCost ?? 0) > 0;
-  if (!up && !refund && !computed) return null;
+const isCapital = (r: LedgerEntry) => r.kind === "capital_in" || r.kind === "capital_out";
+const hasDetails = (r: LedgerEntry) => !!r.saleStatus || isCapital(r);
+
+function TxLink({ url, tx, pending }: { url: string | null | undefined; tx: string | null | undefined; pending?: string }) {
+  const href = httpsOnly(url);
+  if (href) {
+    return (
+      <ExternalLink href={href} className="font-mono text-xs" title={tx ?? undefined}>
+        {tx ? shortTx(tx) : "view"}
+      </ExternalLink>
+    );
+  }
+  if (tx) {
+    return (
+      <span className="font-mono text-xs" title={tx}>
+        {shortTx(tx)}
+      </span>
+    );
+  }
+  return <span className="text-xs text-muted-foreground">{pending ?? "-"}</span>;
+}
+
+// Full precision with trailing zeros trimmed down to cents, so $0.014264 is not rounded to $0.0143.
+const exact = (v: number, signed = false) => usdExact(v, signed).replace(/(\.\d\d\d*?)0+$/, "$1");
+
+function SubRow({ label, amount, tone, children }: { label: string; amount?: string; tone?: "positive" | "negative"; children?: ReactNode }) {
   return (
-    <span className="mt-0.5 flex flex-col whitespace-nowrap text-xs text-muted-foreground">
-      {up && (
-        <ExternalLink href={up} className="font-mono" title={row.upstreamTx ?? undefined}>
-          upstream {shortTx(row.upstreamTx ?? "")}
-        </ExternalLink>
+    <li className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 py-1.5 text-sm">
+      <span className="w-44 shrink-0 text-muted-foreground">{label}</span>
+      <span className={cn("w-28 shrink-0 font-mono tabular sm:text-right", !amount && "max-sm:hidden", tone === "positive" && "text-positive", tone === "negative" && "text-negative")}>{amount}</span>
+      {children && <span className="min-w-0 break-words">{children}</span>}
+    </li>
+  );
+}
+
+function SaleDetails({ row: r }: { row: LedgerEntry }) {
+  const n = (v: string | null | undefined) => Number(v ?? 0);
+  const refund = n(r.refundAmount);
+  const upstreamUnknown = r.upstreamCost == null;
+  const upstream = n(r.upstreamCost);
+  const net = r.margin == null ? null : Number(r.margin);
+  return (
+    <>
+      <SubRow label="Customer payment" amount={exact(n(r.amount))}>
+        <TxLink url={r.explorerUrl} tx={r.txId} pending={r.linkStatus === "pending" ? "pending" : undefined} />
+      </SubRow>
+      {refund > 0 && (
+        <SubRow label="Refund" amount={exact(-refund)} tone="negative">
+          <TxLink url={r.refundExplorerUrl} tx={r.refundTx} pending="no transaction" />
+        </SubRow>
       )}
-      {computed && <span>upstream computed, link pending</span>}
-      {refund && (
-        <ExternalLink href={refund} className="font-mono" title={row.refundTx ?? undefined}>
-          refund {shortTx(row.refundTx ?? "")}
-        </ExternalLink>
+      {(upstreamUnknown || upstream > 0) && (
+        <SubRow label={r.upstreamProvider ? `Upstream (${r.upstreamProvider})` : "Upstream"} amount={upstreamUnknown ? "unknown" : exact(-upstream)} tone={upstreamUnknown ? undefined : "negative"}>
+          {!upstreamUnknown && <TxLink url={r.upstreamExplorerUrl} tx={r.upstreamTx} pending="computed, link pending" />}
+        </SubRow>
       )}
-    </span>
+      <SubRow label="Net" amount={net == null ? "unknown" : exact(net, true)} tone={net != null && net !== 0 ? (net > 0 ? "positive" : "negative") : undefined} />
+    </>
+  );
+}
+
+function CapitalDetails({ row: r, onChain }: { row: LedgerEntry; onChain: boolean | undefined }) {
+  const native = !["USDC", "USDT", "USD"].includes(r.asset);
+  return (
+    <>
+      <SubRow label="Original amount" amount={`${plainAmount(r.amount)} ${r.asset}`} />
+      <SubRow label="USD valuation" amount={usd(Math.abs(r.usdValue))}>
+        {native && <span className="text-xs text-muted-foreground">at the time of the transfer</span>}
+      </SubRow>
+      {r.note && <SubRow label="Valued as">{<span className="text-xs">{r.note}</span>}</SubRow>}
+      <SubRow label="HCS message">
+        <HcsCell row={r} onChain={onChain} />
+      </SubRow>
+    </>
+  );
+}
+
+function LedgerRow({ row: r, onChain, open, onToggle }: { row: LedgerEntry; onChain: boolean | undefined; open: boolean; onToggle: () => void }) {
+  const details = hasDetails(r);
+  const panel = `ledger-details-${r.id}`;
+  return (
+    <>
+      <TableRow data-state={open ? "open" : undefined}>
+        <TableCell className="w-8 pr-0 pl-3">
+          {details && (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={panel}
+              aria-label={open ? "Hide details" : "Show details"}
+              onClick={onToggle}
+              className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              <ChevronRightIcon aria-hidden="true" className={cn("size-4 transition-transform", open && "rotate-90")} />
+            </button>
+          )}
+        </TableCell>
+        <TableCell>
+          <time dateTime={r.ts} title={dateTime(r.ts)} className="text-muted-foreground">
+            {relTime(r.ts)}
+          </time>
+        </TableCell>
+        <TableCell>
+          {KIND_LABEL[r.kind] ?? r.kind}
+          {r.saleStatus && r.saleStatus !== "final" && <span className="ml-1 text-xs text-muted-foreground">({r.saleStatus.replace("_", " ")})</span>}
+          {r.model && <span className="block font-mono text-xs text-muted-foreground">{r.model}</span>}
+        </TableCell>
+        <AmountCell row={r} />
+        <TableCell className="whitespace-nowrap">
+          <ChainName chain={r.chain} />
+        </TableCell>
+        <TableCell className="font-mono text-xs whitespace-nowrap">
+          {r.counterparty ? <span title={r.counterparty}>{shortTx(r.counterparty)}</span> : <span className="text-muted-foreground">-</span>}
+        </TableCell>
+        <TableCell className="whitespace-nowrap">
+          <TxLink url={r.explorerUrl} tx={r.txId} pending={r.linkStatus === "pending" ? "pending" : undefined} />
+        </TableCell>
+        <TableCell className="pr-5">
+          <HcsCell row={r} onChain={onChain} />
+        </TableCell>
+      </TableRow>
+      {details && open && (
+        <TableRow id={panel} className="bg-muted/30 hover:bg-muted/30">
+          <TableCell colSpan={8} className="py-1 pl-3 whitespace-normal">
+            {/* Sticky and viewport-wide so the sub-rows stay in view while the table scrolls sideways. */}
+            <ul className="sticky left-0 w-[min(100%,calc(100vw-4rem))] pl-8">{r.saleStatus ? <SaleDetails row={r} /> : <CapitalDetails row={r} onChain={onChain} />}</ul>
+          </TableCell>
+        </TableRow>
+      )}
+    </>
   );
 }
 
@@ -121,6 +217,13 @@ export function LedgerTable() {
   const { env, network, info } = useNetwork();
   const [kind, setKind] = useState(ALL);
   const [chain, setChain] = useState(ALL);
+  const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (id: number) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
 
   const q = useInfiniteQuery({
     queryKey: ["entries", env],
@@ -168,7 +271,7 @@ export function LedgerTable() {
               <SelectItem value={ALL}>All chains</SelectItem>
               {chains.map((c) => (
                 <SelectItem key={c} value={c}>
-                  {CHAIN_LABEL[c] ?? c}
+                  <ChainName chain={c} />
                 </SelectItem>
               ))}
             </SelectContent>
@@ -197,7 +300,10 @@ export function LedgerTable() {
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="pl-5">Time</TableHead>
+                <TableHead className="w-8 pr-0 pl-3">
+                  <span className="sr-only">Details</span>
+                </TableHead>
+                <TableHead>Time</TableHead>
                 <TableHead>Kind</TableHead>
                 <TableHead className="text-right">Amount</TableHead>
                 <TableHead>Chain</TableHead>
@@ -208,42 +314,7 @@ export function LedgerTable() {
             </TableHeader>
             <TableBody>
               {visible.map((r) => (
-                <TableRow key={r.id}>
-                  <TableCell className="pl-5">
-                    <time dateTime={r.ts} title={dateTime(r.ts)} className="text-muted-foreground">
-                      {relTime(r.ts)}
-                    </time>
-                  </TableCell>
-                  <TableCell>
-                    {KIND_LABEL[r.kind] ?? r.kind}
-                    {r.saleStatus && r.saleStatus !== "final" && (
-                      <span className="ml-1 text-xs text-muted-foreground">({r.saleStatus.replace("_", " ")})</span>
-                    )}
-                    {r.model && <span className="block font-mono text-xs text-muted-foreground">{r.model}</span>}
-                  </TableCell>
-                  <AmountCell row={r} />
-                  <TableCell>{CHAIN_LABEL[r.chain] ?? r.chain}</TableCell>
-                  <TableCell className="font-mono text-xs whitespace-nowrap">
-                    {r.counterparty ? <span title={r.counterparty}>{shortTx(r.counterparty)}</span> : <span className="text-muted-foreground">-</span>}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">
-                    {httpsOnly(r.explorerUrl) ? (
-                      <ExternalLink href={httpsOnly(r.explorerUrl)} className="font-mono text-xs" title={r.txId ?? undefined}>
-                        {r.txId ? shortTx(r.txId) : "view"}
-                      </ExternalLink>
-                    ) : r.txId ? (
-                      <span className="font-mono text-xs" title={r.txId}>
-                        {shortTx(r.txId)}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">{r.linkStatus === "pending" ? "pending" : "-"}</span>
-                    )}
-                    {r.saleStatus && <SaleLinks row={r} />}
-                  </TableCell>
-                  <TableCell className="pr-5">
-                    <HcsCell row={r} onChain={onChain(r)} />
-                  </TableCell>
-                </TableRow>
+                <LedgerRow key={r.id} row={r} onChain={onChain(r)} open={expanded.has(r.id)} onToggle={() => toggle(r.id)} />
               ))}
             </TableBody>
           </Table>
