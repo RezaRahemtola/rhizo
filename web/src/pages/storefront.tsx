@@ -12,6 +12,9 @@ import { ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
 import { HcsLivePanel } from "@/components/hcs-live";
 import { LiveDot } from "@/components/live-dot";
+import { ModelCardList } from "@/components/model-cards";
+import { CapabilityBadges, MAX_TOKENS_NOTE, billedOnMaxTokens, modelPrice } from "@/components/model-info";
+import { ModelLogo } from "@/components/provider-logo";
 import { Stat, toneOf } from "@/components/stat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,32 +22,21 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { API_URL, httpsOnly, type Env, type Model } from "@/lib/api";
+import { API_URL, httpsOnly } from "@/lib/api";
 import { compact, hashscan, int, tokens, usd } from "@/lib/format";
+import { featuredModels, onNetwork } from "@/lib/model-filter";
 import { useNetwork } from "@/lib/network";
 import { useModels, useSummary } from "@/lib/queries";
 import { curlSnippet, installSnippet, openaiInstallSnippet, openaiSnippet, tsSnippet } from "@/lib/snippets";
 
-function price(m: Model, env: Env): { main: string; unit: string } {
-  if (m.pricing.request !== undefined) {
-    const onEnv = m.rhizo?.request_by_network?.[env] ?? m.pricing.request;
-    return { main: usd(Number(onEnv)), unit: `per request on ${env}` };
-  }
-  const perM = (v: string | undefined) => usd(Number(v ?? 0) * 1e6);
-  return { main: `${perM(m.pricing.prompt)} / ${perM(m.pricing.completion)}`, unit: "per 1M tokens in / out" };
-}
-
-const billedOnMaxTokens = (m: Model) => m.rhizo?.upstream_billing === "max_tokens";
-
-function capabilityBadges(m: Model): Array<{ label: string; muted?: boolean }> {
-  const out: Array<{ label: string; muted?: boolean }> = [];
-  if (m.architecture?.input_modalities?.includes("image")) out.push({ label: "Vision" });
-  if (m.supported_parameters?.includes("tools")) out.push({ label: "Tools" });
-  if (m.supported_parameters?.includes("reasoning")) out.push({ label: "Reasoning" });
-  if (m.rhizo?.slow) out.push({ label: "Slow", muted: true });
-  if (billedOnMaxTokens(m)) out.push({ label: "Priced on max_tokens", muted: true });
-  return out;
-}
+const FEATURED = [
+  "anthropic/claude-opus-5.5",
+  "anthropic/claude-sonnet-5.5",
+  "openai/gpt-6.2-sol",
+  "google/gemini-3.1-pro",
+  "deepseek/deepseek-v4.1-flash",
+  "nvidia/nemotron-3-super-120b",
+];
 
 const STEPS = [
   {
@@ -171,15 +163,16 @@ function Models() {
           <h2 id="models" className="text-2xl font-semibold tracking-tight">
             Models
           </h2>
-          <p className="mt-1 text-muted-foreground">Pay only for the calls you make.</p>
+          <p className="mt-1 text-muted-foreground">A few picks. Pay only for the calls you make.</p>
         </div>
         <ExternalLink href={`${API_URL}/v1/models`} className="text-sm text-muted-foreground">
           JSON
         </ExternalLink>
       </div>
-      <Card className="mt-6 py-0">
+      <Card className="mt-6 gap-0 py-0">
         <ErrorNote error={q.error} />
-        <Table>
+        {q.data && <ModelCardList models={featuredModels(q.data, env, FEATURED, FEATURED.length)} env={env} className="md:hidden" />}
+        <Table className={q.data ? "max-md:hidden" : undefined}>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead className="pl-5">Model</TableHead>
@@ -197,25 +190,18 @@ function Models() {
                     </TableCell>
                   </TableRow>
                 ))
-              : q.data?.filter((m) => !m.rhizo?.networks || m.rhizo.networks.includes(env)).map((m) => {
-                  const p = price(m, env);
+              : featuredModels(q.data ?? [], env, FEATURED, FEATURED.length).map((m) => {
+                  const p = modelPrice(m, env);
                   return (
                     <TableRow key={m.id}>
                       <TableCell className="pl-5 whitespace-normal">
-                        <div className="font-medium">{m.name}</div>
-                        {m.description && <p className="mt-0.5 text-xs text-pretty text-muted-foreground">{m.description}</p>}
-                        {billedOnMaxTokens(m) && (
-                          <p className="mt-0.5 text-xs text-pretty text-muted-foreground">
-                            The price counts your input plus the full max_tokens, is set upfront and is not refunded. Lower max_tokens to pay less.
-                          </p>
-                        )}
-                        <div className="mt-1.5 flex flex-wrap gap-1">
-                          {capabilityBadges(m).map((b) => (
-                            <Badge key={b.label} variant={b.muted ? "secondary" : "outline"} className={b.muted ? "text-muted-foreground" : undefined}>
-                              {b.label}
-                            </Badge>
-                          ))}
+                        <div className="flex items-center gap-2 font-medium">
+                          <ModelLogo id={m.id} />
+                          {m.name}
                         </div>
+                        {m.description && <p className="mt-0.5 text-xs text-pretty text-muted-foreground">{m.description}</p>}
+                        {billedOnMaxTokens(m) && <p className="mt-0.5 text-xs text-pretty text-muted-foreground">{MAX_TOKENS_NOTE}</p>}
+                        <CapabilityBadges model={m} className="mt-1.5" />
                         <div className="mt-1.5 font-mono text-xs break-all text-muted-foreground md:hidden">{m.id}</div>
                       </TableCell>
                       <TableCell className="hidden md:table-cell">
@@ -234,6 +220,15 @@ function Models() {
                 })}
           </TableBody>
         </Table>
+        <div className="border-t px-5 py-3">
+          <Link
+            to="/models"
+            className="inline-flex items-center gap-1.5 rounded-sm text-sm font-medium text-spore underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            See all models{q.data ? ` (${q.data.filter((m) => onNetwork(m, env)).length})` : ""}
+            <ArrowRightIcon aria-hidden="true" className="size-4" />
+          </Link>
+        </div>
       </Card>
     </section>
   );

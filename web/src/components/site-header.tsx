@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 
 const navCls = ({ isActive }: { isActive: boolean }) =>
   cn(
-    "rounded-md px-2 py-1.5 sm:px-2.5 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+    "rounded-md px-1.5 py-1.5 sm:px-2.5 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
     isActive ? "text-foreground" : "text-muted-foreground hover:text-foreground",
   );
 
@@ -24,6 +24,9 @@ export function SiteHeader() {
         <nav aria-label="Main" className="flex items-center">
           <NavLink to="/" end className={navCls}>
             Store
+          </NavLink>
+          <NavLink to="/models" className={navCls}>
+            Models
           </NavLink>
           <NavLink to="/agent" className={navCls}>
             Agent

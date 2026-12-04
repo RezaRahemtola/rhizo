@@ -1,0 +1,41 @@
+import { Badge } from "@/components/ui/badge";
+import type { Env, Model } from "@/lib/api";
+import { usd } from "@/lib/format";
+import { billingOf } from "@/lib/model-filter";
+import { cn } from "@/lib/utils";
+
+export function modelPrice(m: Model, env: Env): { main: string; unit: string } {
+  if (m.pricing.request !== undefined) {
+    const onEnv = m.rhizo?.request_by_network?.[env] ?? m.pricing.request;
+    return { main: usd(Number(onEnv)), unit: `per request on ${env}` };
+  }
+  const perM = (v: string | undefined) => usd(Number(v ?? 0) * 1e6);
+  return { main: `${perM(m.pricing.prompt)} / ${perM(m.pricing.completion)}`, unit: "per 1M tokens in / out" };
+}
+
+export const billedOnMaxTokens = (m: Model) => billingOf(m) === "max_tokens";
+
+export const MAX_TOKENS_NOTE =
+  "The price counts your input plus the full max_tokens, is set upfront and is not refunded. Lower max_tokens to pay less.";
+
+function capabilityBadges(m: Model): Array<{ label: string; muted?: boolean }> {
+  const out: Array<{ label: string; muted?: boolean }> = [];
+  if (m.architecture?.input_modalities?.includes("image")) out.push({ label: "Vision" });
+  if (m.supported_parameters?.includes("tools")) out.push({ label: "Tools" });
+  if (m.supported_parameters?.includes("reasoning")) out.push({ label: "Reasoning" });
+  if (m.rhizo?.slow) out.push({ label: "Slow", muted: true });
+  if (billedOnMaxTokens(m)) out.push({ label: "Priced on max_tokens", muted: true });
+  return out;
+}
+
+export function CapabilityBadges({ model, className }: { model: Model; className?: string }) {
+  return (
+    <div className={cn("flex flex-wrap gap-1", className)}>
+      {capabilityBadges(model).map((b) => (
+        <Badge key={b.label} variant={b.muted ? "secondary" : "outline"} className={b.muted ? "text-muted-foreground" : undefined}>
+          {b.label}
+        </Badge>
+      ))}
+    </div>
+  );
+}

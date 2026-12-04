@@ -1,0 +1,68 @@
+import { describe, expect, it } from "vitest";
+import {
+  billingOf,
+  featuredModels,
+  filterModels,
+  providerLabel,
+  providerOf,
+  sortModels,
+  type ModelLike,
+} from "../../web/src/lib/model-filter.js";
+
+const flat = (id: string, name: string, ctx: number): ModelLike => ({
+  id,
+  name,
+  context_length: ctx,
+  supported_parameters: ["tools", "reasoning"],
+  architecture: { input_modalities: ["text", "image"] },
+  rhizo: { networks: ["testnet", "mainnet"] },
+  pricing: { request: "0.003" },
+});
+const metered = (id: string, name: string, ctx: number, inP: string, outP: string, billing: "usage" | "max_tokens"): ModelLike => ({
+  id,
+  name,
+  context_length: ctx,
+  supported_parameters: ["tools"],
+  architecture: { input_modalities: ["text"] },
+  rhizo: { networks: ["mainnet"], upstream_billing: billing },
+  pricing: { prompt: inP, completion: outP },
+});
+
+const MODELS = [
+  flat("nvidia/nemotron", "Nemotron", 131072),
+  metered("anthropic/claude-opus", "Claude Opus", 1_000_000, "0.0000048", "0.000024", "usage"),
+  metered("openai/gpt-sol", "GPT Sol", 1_050_000, "0.0000024", "0.000012", "max_tokens"),
+  metered("deepseek/flash", "DeepSeek Flash", 1_048_576, "0.000000168", "0.000000336", "usage"),
+];
+
+describe("model filters", () => {
+  it("derives provider and billing kind", () => {
+    expect(providerOf("anthropic/claude-opus")).toBe("anthropic");
+    expect(providerLabel("xai")).toBe("xAI");
+    expect(providerLabel("acme")).toBe("Acme");
+    expect(MODELS.map(billingOf)).toEqual(["free", "usage", "max_tokens", "usage"]);
+  });
+
+  it("filters by network, query, provider, capabilities and billing", () => {
+    const ids = (f: Parameters<typeof filterModels>[1]) => filterModels(MODELS, f).map((m) => m.id);
+    expect(ids({ env: "testnet" })).toEqual(["nvidia/nemotron"]);
+    expect(ids({ env: "mainnet", query: "  SOL " })).toEqual(["openai/gpt-sol"]);
+    expect(ids({ env: "mainnet", query: "deepseek/" })).toEqual(["deepseek/flash"]);
+    expect(ids({ env: "mainnet", providers: ["anthropic", "openai"] })).toEqual(["anthropic/claude-opus", "openai/gpt-sol"]);
+    expect(ids({ env: "mainnet", capabilities: ["vision", "reasoning"] })).toEqual(["nvidia/nemotron"]);
+    expect(ids({ env: "mainnet", billing: ["max_tokens", "free"] })).toEqual(["nvidia/nemotron", "openai/gpt-sol"]);
+    expect(ids({ env: "mainnet", providers: [], capabilities: [], billing: [] })).toHaveLength(4);
+  });
+
+  it("sorts by price with flat models first, and by context", () => {
+    expect(sortModels(MODELS, "price", "asc").map((m) => m.name)).toEqual(["Nemotron", "DeepSeek Flash", "GPT Sol", "Claude Opus"]);
+    expect(sortModels(MODELS, "context", "desc").map((m) => m.name)[0]).toBe("GPT Sol");
+    expect(sortModels(MODELS, "name", "asc").map((m) => m.name)[0]).toBe("Claude Opus");
+  });
+
+  it("keeps featured order and tops up from the network", () => {
+    const ids = ["openai/gpt-sol", "missing/model", "nvidia/nemotron"];
+    expect(featuredModels(MODELS, "mainnet", ids, 3).map((m) => m.id)).toEqual(["openai/gpt-sol", "nvidia/nemotron", "anthropic/claude-opus"]);
+    expect(featuredModels(MODELS, "testnet", ids, 6).map((m) => m.id)).toEqual(["nvidia/nemotron"]);
+  });
+});
