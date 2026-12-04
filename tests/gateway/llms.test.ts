@@ -58,19 +58,13 @@ describe("GET /llms.txt", () => {
     expect((await request(app).get("/llms.txt")).text).not.toContain("images/generations");
   });
 
-  describe("with speech models enabled", () => {
-    afterEach(() => void MODELS.splice(MODELS.length - SPEECH_MODELS.length));
-
-    it("documents the speech route with per-1k-character prices, on mainnet only", async () => {
-      const mainnet = loadConfig({ AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`, ENABLED_NETWORKS: "mainnet" });
-      expect((await request(createApp({ ...deps, cfg: mainnet })).get("/llms.txt")).text).not.toContain("audio/speech");
-      MODELS.push(...SPEECH_MODELS);
-      const text = (await request(createApp({ ...deps, cfg: mainnet })).get("/llms.txt")).text;
-      expect(text).toContain("Speech: POST http://localhost:3000/v1/audio/speech");
-      expect(text).toContain("openai.audio.speech.create");
-      expect(text).toContain("- elevenlabs/flash-v2.5: $0.0492 per 1000 characters, at least $0.005; up to 40000 characters; voices sarah, george");
-      expect(text).toContain("- hexgrad/kokoro-82m: $0.008 per 1000 characters, at least $0.008; up to 5000 characters; no voice choice; response_format wav (LibertAI)");
-      expect((await request(app).get("/llms.txt")).text).not.toContain("audio/speech");
-    });
+  it("documents the speech route with per-1k-character prices, on mainnet only", async () => {
+    const mainnet = loadConfig({ AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`, ENABLED_NETWORKS: "mainnet" });
+    const text = (await request(createApp({ ...deps, cfg: mainnet })).get("/llms.txt")).text;
+    expect(text).toContain("Speech: POST http://localhost:3000/v1/audio/speech");
+    expect(text).toContain("openai.audio.speech.create");
+    expect(text).toContain("- elevenlabs/flash-v2.5: $0.0492 per 1000 characters, at least $0.005; up to 40000 characters; voices sarah, george");
+    expect(text).toContain("- hexgrad/kokoro-82m: $0.008 per 1000 characters, at least $0.008; up to 5000 characters; no voice choice; response_format wav (LibertAI)");
+    expect((await request(app).get("/llms.txt")).text).not.toContain("audio/speech");
   });
 });

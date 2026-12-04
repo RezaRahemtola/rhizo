@@ -253,7 +253,7 @@ export const SPEECH_MODELS: ModelSpec[] = [
 ];
 
 /** Speech models live in the catalog. Add an id only after a real paid call to it succeeded (data/scratch/tts-verify.mts). */
-export const ENABLED_SPEECH: ReadonlySet<string> = new Set<string>([]);
+export const ENABLED_SPEECH: ReadonlySet<string> = new Set<string>(["elevenlabs/flash-v2.5", "elevenlabs/multilingual-v2", "elevenlabs/v3", "bytedance/seed-audio-1.0", "hexgrad/kokoro-82m"]);
 
 /** Upstream cost of `n` images of `size`, atomic USDC: what the upstream's 402 asks. */
 export function imageCostAtomic(spec: ImageSpec, size: string, n: number): bigint {
