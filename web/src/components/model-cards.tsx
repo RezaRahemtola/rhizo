@@ -1,5 +1,5 @@
 import { CopyButton } from "@/components/copy-button";
-import { CapabilityBadges, MAX_TOKENS_NOTE, billedOnMaxTokens, modelPrice } from "@/components/model-info";
+import { CapabilityBadges, modelPrice } from "@/components/model-info";
 import { ModelLogo } from "@/components/provider-logo";
 import type { Env, Model } from "@/lib/api";
 import { tokens } from "@/lib/format";
@@ -27,7 +27,6 @@ export function ModelCardList({ models, env, className }: { models: Model[]; env
               <CopyButton value={m.id} label={`Copy model id ${m.id}`} className="size-6 shrink-0" />
             </span>
             <CapabilityBadges model={m} />
-            {billedOnMaxTokens(m) && <p className="text-xs text-pretty text-muted-foreground">{MAX_TOKENS_NOTE}</p>}
           </li>
         );
       })}

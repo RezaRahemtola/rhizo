@@ -13,7 +13,7 @@ import { ExternalLink } from "@/components/external-link";
 import { HcsLivePanel } from "@/components/hcs-live";
 import { LiveDot } from "@/components/live-dot";
 import { ModelCardList } from "@/components/model-cards";
-import { CapabilityBadges, MAX_TOKENS_NOTE, billedOnMaxTokens, modelPrice } from "@/components/model-info";
+import { CapabilityBadges, modelPrice } from "@/components/model-info";
 import { ModelLogo } from "@/components/provider-logo";
 import { Stat, toneOf } from "@/components/stat";
 import { Badge } from "@/components/ui/badge";
@@ -31,11 +31,11 @@ import { curlSnippet, installSnippet, openaiInstallSnippet, openaiSnippet, tsSni
 
 const FEATURED = [
   "anthropic/claude-opus-5.5",
-  "anthropic/claude-sonnet-5.5",
+  "deepseek/deepseek-reasoner",
   "openai/gpt-6.2-sol",
-  "google/gemini-3.1-pro",
-  "deepseek/deepseek-v4.1-flash",
-  "nvidia/nemotron-3-super-120b",
+  "google/gemini-4-neon",
+  "nvidia/minimax-m3.1-flash",
+  "zai/glm-5.3-flash",
 ];
 
 const STEPS = [
@@ -200,7 +200,6 @@ function Models() {
                           {m.name}
                         </div>
                         {m.description && <p className="mt-0.5 text-xs text-pretty text-muted-foreground">{m.description}</p>}
-                        {billedOnMaxTokens(m) && <p className="mt-0.5 text-xs text-pretty text-muted-foreground">{MAX_TOKENS_NOTE}</p>}
                         <CapabilityBadges model={m} className="mt-1.5" />
                         <div className="mt-1.5 font-mono text-xs break-all text-muted-foreground md:hidden">{m.id}</div>
                       </TableCell>
