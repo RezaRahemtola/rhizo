@@ -69,7 +69,7 @@ const bazaar = {
       properties: { model: { type: "string" }, input: { type: "string" }, voice: { type: "string" }, response_format: { type: "string" }, speed: { type: "number" } },
       required: ["model", "input"],
     },
-    output: { example: "<audio/mpeg bytes>" },
+    output: { example: { contentType: "audio/mpeg", body: "<binary audio bytes>" } },
   }),
 };
 
