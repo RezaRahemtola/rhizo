@@ -48,6 +48,10 @@ export type AppDeps = {
   onUpstreamCost?: (c: UpstreamCost) => void;
   /** Sends the refund for a metered request before the response goes out; must not throw. */
   refund?: (r: Omit<RefundInput, "owner">) => Promise<RefundOutcome>;
+  /** Records the worst-case refund before the upstream call; the id is passed back to `refund`. */
+  reserveRefund?: (r: Omit<RefundInput, "owner" | "upstreamCostAtomic" | "pendingId">) => number | undefined;
+  /** Whether a customer payment transaction was already recorded; guards against replayed settlements. */
+  alreadySettled?: (txId: string) => boolean;
   /** Reads the settlement of an upfront payment from its PAYMENT-SIGNATURE header. */
   takeSettlement?: (paymentSignature: string | undefined) => UpfrontSettlement | undefined;
   /** Metered requests that miss the quote cache (and so may probe the upstream) allowed per client IP per minute. */
@@ -246,25 +250,40 @@ export function createApp(deps: AppDeps): Express {
     // Upfront: the customer has already paid. Every path below refunds what was not used.
     const settled = takeSettlement(signature);
     if (!settled) {
-      console.error(`[upfront] request=${requestId} reached the handler without a recorded settlement`);
+      console.error(
+        `[upfront] UNEXPECTED request=${requestId} model=${model.id} reached the handler without a recorded settlement; the customer may have paid and no refund was sent, check the facilitator for this payment`,
+      );
       finish({ status: "upstream_error" });
       openAiError(res, 500, "payment state unknown, contact the operator", "internal_error");
       return;
     }
+    let replay = false;
+    record(() => {
+      replay = deps.alreadySettled?.(settled.txId) ?? false;
+    });
+    if (replay) {
+      console.error(`[upfront] request=${requestId} settlement ${settled.txId} was already served, refusing the replay`);
+      finish({ status: "upstream_error" });
+      openAiError(res, 409, "this payment was already used", "payment_replayed");
+      return;
+    }
     const paid = signedAmount(signature) ?? settled.amountAtomic;
+    const refundTo = { env: settled.network, payer: settled.payer, paidAtomic: paid, requestId };
     record(() =>
       deps.onSettled({ network: settled.network, payer: settled.payer, txId: settled.txId, amountAtomic: paid, requestId }),
     );
+    let pendingId: number | undefined;
+    record(() => {
+      pendingId = deps.reserveRefund?.(refundTo);
+    });
     const outcome: Outcome =
       paid === amountAtomic
         ? await callUpstream(model, body, requestId, settled.network, maxUpstreamFor(paid))
         : { ok: false, status: 409, message: "payment does not match the current price, retry", type: "price_mismatch", record: "upstream_error" };
     const refund = await deps.refund?.({
-      env: settled.network,
-      payer: settled.payer,
-      paidAtomic: paid,
+      ...refundTo,
       upstreamCostAtomic: outcome.ok ? (outcome.cost ?? maxUpstreamFor(paid)) : 0n,
-      requestId,
+      pendingId,
     });
     if (refund?.refundAtomic) res.setHeader(REFUND_AMOUNT_HEADER, refund.refundAtomic.toString());
     if (refund?.txId) res.setHeader(REFUND_TX_HEADER, refund.txId);

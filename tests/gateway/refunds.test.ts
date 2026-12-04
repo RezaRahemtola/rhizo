@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb, type Db } from "../../src/db/index.js";
-import { listEntries, summary } from "../../src/db/ledger.js";
-import { REFUND_FEE_ATOMIC, recordUpstreamCost, settleRefund } from "../../src/gateway/refunds.js";
+import { hasRevenueTx, listEntries, summary, unpublished } from "../../src/db/ledger.js";
+import { REFUND_FEE_ATOMIC, executeTransfer, recordUpstreamCost, reserveRefund, settleRefund } from "../../src/gateway/refunds.js";
 
 const PAYER = "0.0.4242";
 let db: Db;
@@ -120,5 +120,103 @@ describe("recordUpstreamCost", () => {
       payTo: "0x48E5A3e497D0C092D5B0Ba22B5A86ADA94227DFa",
     });
     expect(listEntries(db, "mainnet", 10, 0)[0]).toMatchObject({ amount: "-0.005000", txId: null, linkStatus: "pending" });
+  });
+});
+
+describe("reserveRefund", () => {
+  const reserve = (over = {}) => reserveRefund(db, { env: "mainnet", payer: PAYER, paidAtomic: 20000n, requestId: "r1", owner: false, ...over });
+
+  it("records the worst case as a pending row that is not published", () => {
+    const id = reserve()!;
+    const [row] = listEntries(db, "mainnet", 10, 0);
+    expect(row).toMatchObject({ id, kind: "refund", amount: "-0.019000", linkStatus: "pending", note: "refund_pending", txId: null });
+    expect(unpublished(db, "ledger_entries", 10)).toHaveLength(0);
+  });
+
+  it("is rewritten with the final refund and then published", async () => {
+    const pendingId = reserve()!;
+    await settleRefund(db, async () => "0.0.1@100.5", input({ pendingId }));
+    const rows = listEntries(db, "mainnet", 10, 0);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: pendingId, amount: "-0.013000", txId: "0.0.1@100.5", linkStatus: "linked", note: null });
+    expect(unpublished(db, "ledger_entries", 10)).toHaveLength(1);
+  });
+
+  it("is removed when no refund is due", async () => {
+    const pendingId = reserve({ paidAtomic: 6000n })!;
+    await settleRefund(db, async () => "x", input({ paidAtomic: 6000n, pendingId }));
+    expect(listEntries(db, "mainnet", 10, 0)).toHaveLength(0);
+  });
+
+  it("becomes refund_owed when the transfer fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const pendingId = reserve({ owner: true })!;
+    await settleRefund(
+      db,
+      async () => {
+        throw new Error("down");
+      },
+      input({ pendingId, owner: true }),
+    );
+    const rows = listEntries(db, "mainnet", 10, 0);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: pendingId, amount: "-0.013000", note: "owner payment; refund_owed", linkStatus: "pending" });
+  });
+
+  it("skips a reservation when the fee eats everything", () => {
+    expect(reserve({ paidAtomic: 1000n })).toBeUndefined();
+  });
+});
+
+describe("executeTransfer", () => {
+  const id = (s: string) => ({ toString: () => s });
+
+  it("returns the transaction id after the receipt, which a throttled resubmit can change", async () => {
+    const sent = {
+      transactionId: id("0.0.1@1.1"),
+      getReceipt: vi.fn(async () => {
+        sent.transactionId = id("0.0.1@2.2");
+      }),
+    };
+    const tx = { transactionId: id("0.0.1@1.1"), execute: vi.fn(async () => sent) };
+    expect(await executeTransfer(tx, {})).toBe("0.0.1@2.2");
+  });
+
+  it("attaches the latest id when the receipt fails, and the frozen id when execute fails", async () => {
+    const sent = {
+      transactionId: id("0.0.1@1.1"),
+      getReceipt: vi.fn(async () => {
+        sent.transactionId = id("0.0.1@3.3");
+        throw new Error("receipt failed");
+      }),
+    };
+    const err1 = await executeTransfer({ transactionId: id("0.0.1@1.1"), execute: async () => sent }, {}).catch((e) => e);
+    expect(err1.txId).toBe("0.0.1@3.3");
+    const err2 = await executeTransfer(
+      {
+        transactionId: id("0.0.1@9.9"),
+        execute: async () => {
+          throw new Error("precheck failed");
+        },
+      },
+      {},
+    ).catch((e) => e);
+    expect(err2.txId).toBe("0.0.1@9.9");
+  });
+});
+
+describe("hasRevenueTx", () => {
+  it("finds revenue and owner revenue rows by transaction id, not refunds", () => {
+    const row = (kind: string, tx: string) =>
+      db
+        .prepare(`INSERT INTO ledger_entries (ts, env, kind, chain, asset, amount, usd_value, tx_id, link_status) VALUES ('t','mainnet',?,'hedera','USDC','1',1,?,'linked')`)
+        .run(kind, tx);
+    row("revenue", "0.0.1@1.1");
+    row("owner_revenue", "0.0.1@2.2");
+    row("refund", "0.0.1@3.3");
+    expect(hasRevenueTx(db, "0.0.1@1.1")).toBe(true);
+    expect(hasRevenueTx(db, "0.0.1@2.2")).toBe(true);
+    expect(hasRevenueTx(db, "0.0.1@3.3")).toBe(false);
+    expect(hasRevenueTx(db, "0.0.1@4.4")).toBe(false);
   });
 });

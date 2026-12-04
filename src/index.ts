@@ -1,7 +1,7 @@
 import { loadConfig } from "./config.js";
 import { openDb } from "./db/index.js";
 import { isOwner, reclassifyOwnerPayments, settlementEntry } from "./db/capital.js";
-import { formatUsdc, insertEntry } from "./db/ledger.js";
+import { formatUsdc, hasRevenueTx, insertEntry } from "./db/ledger.js";
 import { insertRequest, updateRequest } from "./db/requests.js";
 import { hashscanTx } from "./explorer.js";
 import { createHederaSubmit } from "./hcs/client.js";
@@ -9,7 +9,7 @@ import { startPublisher } from "./hcs/publisher.js";
 import { createApp } from "./gateway/app.js";
 import { startCatalogSync } from "./gateway/catalog-sync.js";
 import { createQuoter } from "./gateway/quote.js";
-import { createRefundSender, recordUpstreamCost, settleRefund } from "./gateway/refunds.js";
+import { createRefundSender, recordUpstreamCost, reserveRefund, settleRefund } from "./gateway/refunds.js";
 import { callUpstream, probeUpstreamPrice } from "./gateway/upstream.js";
 import { buildPaymentMiddleware } from "./gateway/x402.js";
 
@@ -29,6 +29,8 @@ const app = createApp({
   upstream: (model, body, opts) => callUpstream(cfg, model, body, opts),
   payment,
   quote,
+  alreadySettled: (txId) => hasRevenueTx(db, txId),
+  reserveRefund: (r) => reserveRefund(db, { ...r, owner: isOwner(cfg.ownerAddresses, r.payer) }),
   refund: async (r) => {
     const out = await settleRefund(db, refunds.send, { ...r, owner: isOwner(cfg.ownerAddresses, r.payer) });
     console.log(

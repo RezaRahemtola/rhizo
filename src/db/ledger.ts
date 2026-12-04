@@ -2,6 +2,8 @@ import type { Env } from "../config.js";
 import { toDecisionRow, type DecisionRow } from "./decisions.js";
 import type { Db } from "./index.js";
 
+export const REFUND_PENDING_NOTE = "refund_pending";
+
 export type LedgerKind =
   | "revenue"
   | "refund"
@@ -106,6 +108,28 @@ export function insertEntry(db: Db, e: LedgerEntryInput): number {
   return Number(r.lastInsertRowid);
 }
 
+export function updateEntry(
+  db: Db,
+  id: number,
+  e: Pick<LedgerEntryInput, "amount" | "usdValue" | "txId" | "explorerUrl" | "linkStatus" | "note">,
+): void {
+  db.prepare(
+    `UPDATE ledger_entries SET amount = ?, usd_value = ?, tx_id = ?, explorer_url = ?, link_status = ?, note = ? WHERE id = ?`,
+  ).run(e.amount, e.usdValue, e.txId ?? null, e.explorerUrl ?? null, e.linkStatus ?? "linked", e.note ?? null, id);
+}
+
+export function deleteEntry(db: Db, id: number): void {
+  db.prepare(`DELETE FROM ledger_entries WHERE id = ? AND hcs_seq IS NULL`).run(id);
+}
+
+/** Whether a customer payment with this transaction id is already in the ledger. */
+export function hasRevenueTx(db: Db, txId: string): boolean {
+  return (
+    db.prepare(`SELECT 1 FROM ledger_entries WHERE tx_id = ? AND kind IN ('revenue', 'owner_revenue') LIMIT 1`).get(txId) !==
+    undefined
+  );
+}
+
 // Table names are interpolated into SQL: the union type is the only guard, never pass user input.
 export function setHcsSeq(db: Db, table: "ledger_entries" | "decisions", id: number, topic: string, seq: number): void {
   db.prepare(`UPDATE ${table} SET hcs_topic = ?, hcs_seq = ? WHERE id = ?`).run(topic, seq, id);
@@ -121,8 +145,10 @@ export function unpublished(db: Db, table: "decisions", limit: number, envs?: En
 export function unpublished(db: Db, table: "ledger_entries" | "decisions", limit: number, envs?: Env[]) {
   if (envs && envs.length === 0) return [];
   const filter = envs ? ` AND env IN (${envs.map(() => "?").join(",")})` : "";
+  // A reserved refund is rewritten once the request ends; it is published in its final form.
+  const pendingRefund = table === "ledger_entries" ? ` AND NOT (kind = 'refund' AND COALESCE(note, '') LIKE '%${REFUND_PENDING_NOTE}%')` : "";
   const rows = db
-    .prepare(`SELECT * FROM ${table} WHERE hcs_seq IS NULL AND hcs_error IS NULL${filter} ORDER BY id LIMIT ?`)
+    .prepare(`SELECT * FROM ${table} WHERE hcs_seq IS NULL AND hcs_error IS NULL${pendingRefund}${filter} ORDER BY id LIMIT ?`)
     .all(...(envs ?? []), limit) as Record<string, unknown>[];
   return table === "ledger_entries" ? rows.map(toLedgerRow) : rows.map(toDecisionRow);
 }

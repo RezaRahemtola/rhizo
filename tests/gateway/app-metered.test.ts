@@ -155,6 +155,58 @@ describe("metered models (upfront)", () => {
     expect(refund.mock.calls[0]![0].upstreamCostAtomic).toBe(0n);
   });
 
+  it("refuses a replayed settlement: 409, no upstream call, no refund, no second revenue row", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const upstream = vi.fn<UpstreamFn>();
+    const onSettled = vi.fn();
+    const refund = vi.fn();
+    const reserveRefund = vi.fn();
+    const seen = new Set<string>(["0.0.77@5.6"]);
+    const app = createApp({
+      cfg,
+      upstream,
+      payment: passThrough,
+      onSettled,
+      refund,
+      reserveRefund,
+      alreadySettled: (tx) => seen.has(tx),
+      quote: Object.assign(vi.fn(async () => 7527n), { invalidate: vi.fn() }),
+    });
+    const res = await post(app, haiku);
+    expect(res.status).toBe(409);
+    expect(upstream).not.toHaveBeenCalled();
+    expect(refund).not.toHaveBeenCalled();
+    expect(reserveRefund).not.toHaveBeenCalled();
+    expect(onSettled).not.toHaveBeenCalled();
+  });
+
+  it("reserves the worst-case refund before the upstream call and hands its id to the refund", async () => {
+    const order: string[] = [];
+    const reserveRefund = vi.fn(() => {
+      order.push("reserve");
+      return 42;
+    });
+    const upstream = vi.fn<UpstreamFn>(async () => {
+      order.push("upstream");
+      return { status: 200, json: { usage, choices: [] }, payment: { scheme: "upto", authorizedAtomic: 6272n, settledAtomic: 2000n, payTo: "0xbr" } };
+    });
+    const refund = vi.fn(async (_r: { pendingId?: number; upstreamCostAtomic: bigint }) => ({ chargeAtomic: 2400n, refundAtomic: 4127n }));
+    const app = createApp({
+      cfg,
+      upstream,
+      payment: passThrough,
+      onSettled: () => order.push("revenue"),
+      refund,
+      reserveRefund,
+      alreadySettled: () => false,
+      quote: Object.assign(vi.fn(async () => 7527n), { invalidate: vi.fn() }),
+    });
+    await post(app, haiku).expect(200);
+    expect(order).toEqual(["revenue", "reserve", "upstream"]);
+    expect(reserveRefund).toHaveBeenCalledWith({ env: "mainnet", payer: "0.0.77", paidAtomic: 7527n, requestId: expect.any(String) });
+    expect(refund.mock.calls[0]![0]).toMatchObject({ pendingId: 42, upstreamCostAtomic: 2000n });
+  });
+
   it("answers 500 and pays nothing upstream when no settlement was recorded", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const upstream = vi.fn<UpstreamFn>();

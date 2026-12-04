@@ -6,6 +6,9 @@ import { loadConfig } from "../../src/config.js";
 import { createApp } from "../../src/gateway/app.js";
 import { MODELS, type ModelSpec } from "../../src/gateway/models.js";
 import { buildPaymentMiddleware, FACILITATOR_RETRY_MS, USDC_ID } from "../../src/gateway/x402.js";
+import { settlementEntry } from "../../src/db/capital.js";
+import { openDb } from "../../src/db/index.js";
+import { hasRevenueTx, insertEntry } from "../../src/db/ledger.js";
 
 const cfg = loadConfig({
   AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
@@ -335,5 +338,33 @@ describe("upfront flow for metered models", () => {
     expect(onSettled).toHaveBeenCalledWith(expect.objectContaining({ network: "mainnet", payer: "0.0.9", txId: "0.0.1@1.2", amountAtomic: 7527n }));
     expect(refund.mock.calls[0]![0]).toMatchObject({ payer: "0.0.9", paidAtomic: 7527n, upstreamCostAtomic: upstreamStatus === 200 ? 2000n : 0n });
     expect(res.headers["x-rhizo-refund-tx"]).toBe("0.0.5678@1.1");
+  });
+
+  it("refuses a second request whose settlement tx is already in the ledger", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const db = openDb(":memory:");
+    const f = { testnet: stubFacilitator("hedera:testnet"), mainnet: stubFacilitator("hedera:mainnet") };
+    const payment = await buildPaymentMiddleware(cfg, f, quote);
+    payment.stop();
+    const upstream = vi.fn(async () => ({ status: 200, json: { choices: [] }, payment: { scheme: "upto" as const, authorizedAtomic: 6272n, settledAtomic: 2000n, payTo: "0xbr" } }));
+    const app = createApp({
+      cfg,
+      upstream,
+      payment,
+      quote,
+      onSettled: (e) =>
+        void insertEntry(db, settlementEntry({ env: e.network, amount: "0.007527", payer: e.payer, txId: e.txId, explorerUrl: "x", requestId: e.requestId }, [])),
+      alreadySettled: (tx) => hasRevenueTx(db, tx),
+      refund: async () => ({ chargeAtomic: 0n, refundAtomic: 0n }),
+    });
+    const accepted = (await offers(app, body.model))[0]!;
+    const send = (n: number) =>
+      request(app)
+        .post("/v1/chat/completions")
+        .set("payment-signature", encodePaymentSignatureHeader({ x402Version: 2, accepted, payload: { transaction: `t${n}` } } as never))
+        .send(body);
+    expect((await send(1)).status).toBe(200);
+    expect((await send(2)).status).toBe(409);
+    expect(upstream).toHaveBeenCalledOnce();
   });
 });
