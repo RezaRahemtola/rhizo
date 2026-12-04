@@ -10,6 +10,7 @@ import {
   billedOnMaxTokens,
   imageCostAtomic,
   kindOf,
+  speechCostAtomic,
   type ModelSpec,
 } from "./models.js";
 import { MAX_TOKENS_BILLED_DEFAULT, priceAtomic } from "./pricing.js";
@@ -65,6 +66,7 @@ export function buildLlmsTxt(cfg: Config): string {
   const listed = MODELS.filter((m) => m.networks.some((n) => cfg.enabledNetworks.includes(n)));
   const models = listed.filter((m) => kindOf(m) === "chat");
   const images = listed.filter((m) => kindOf(m) === "image");
+  const speech = listed.filter((m) => kindOf(m) === "speech");
 
   return `# Rhizo
 
@@ -73,7 +75,7 @@ export function buildLlmsTxt(cfg: Config): string {
 Base URL: ${api}
 Models: ${api}/models
 Chat: POST ${api}/chat/completions (OpenAI chat completions format, no streaming yet)
-${images.length > 0 ? `Images: POST ${api}/images/generations (OpenAI images format, mainnet only)\n` : ""}No API key and no account: a request without payment returns HTTP 402 with the payment requirements, and the client retries with a signed payment.
+${images.length > 0 ? `Images: POST ${api}/images/generations (OpenAI images format, mainnet only)\n` : ""}${speech.length > 0 ? `Speech: POST ${api}/audio/speech (OpenAI text-to-speech format, mainnet only)\n` : ""}No API key and no account: a request without payment returns HTTP 402 with the payment requirements, and the client retries with a signed payment.
 
 ## Payment
 
@@ -89,7 +91,7 @@ ${networks}
 Free upstream models are served through BlockRun and resold at a flat price. Metered models are served by BlockRun or LibertAI, paid per token.
 
 ${models.map((m) => priceLine(m, cfg.enabledNetworks)).join("\n")}
-${images.length > 0 ? imagesSection(api, images) : ""}
+${images.length > 0 ? imagesSection(api, images) : ""}${speech.length > 0 ? speechSection(api, speech) : ""}
 ## Client example
 
 Needs a Hedera ${net} account funded with USDC (token ${USDC_ID[net]}) and associated to it.
@@ -151,6 +153,40 @@ import OpenAI from "openai";
 const openai = new OpenAI({ baseURL: "${api}", apiKey: "x402", fetch: pay });
 const img = await openai.images.generate({ model: "${example.id}", prompt: "a red apple on a wooden table", response_format: "b64_json" });
 fs.writeFileSync("apple.jpg", Buffer.from(img.data![0]!.b64_json!, "base64"));
+\`\`\`
+`;
+}
+
+function speechLine(m: ModelSpec): string {
+  const sp = m.speech!;
+  const voices = sp.voices.length > 0 ? `voices ${sp.voices.filter((v) => /^[a-z]+$/.test(v)).join(", ")} or an ElevenLabs premade voice_id` : "no voice choice";
+  const speed = sp.speed ? `; speed ${sp.speed[0]} to ${sp.speed[1]}` : "";
+  const slow = m.slow ? "\n  Slow: generation can take a minute or more." : "";
+  return `- ${m.id}: $${usd(priceAtomic(speechCostAtomic(sp, 1000)))} per 1000 characters, at least $${usd(priceAtomic(speechCostAtomic(sp, 0)))}; up to ${sp.maxChars} characters; ${voices}; response_format ${sp.formats.join(", ")}${speed} (${provider(m)})\n  ${m.description}${slow}`;
+}
+
+function speechSection(api: string, speech: ModelSpec[]): string {
+  const example = speech.find((m) => m.id === "elevenlabs/flash-v2.5") ?? speech[0]!;
+  const sp = example.speech!;
+  const voice = sp.voices.length > 0 ? `voice: "${sp.voices[0]}", ` : "";
+  return `
+## Speech
+
+POST ${api}/audio/speech with an OpenAI speech body: model, input, voice, response_format, speed. The answer is the audio itself (binary, with its audio content type). Input length, voice, format and speed are checked per model, and other parameters are refused, with HTTP 400 before any payment. Speech models are refused on the chat and image routes, and other models on this route. Characters are counted as JavaScript string length (an emoji counts 2). Models without a voice choice refuse \`voice\`.
+
+Payment works like image generation: the 402 asks price(upstream quote), where the upstream quote is the per-character cost plus the upstream request fee, with the upstream's minimum. The price is final on success. A failed call is refunded minus the $${usd(FIXED_FEE_ATOMIC)} fixed fee, unless the upstream still billed it. If the audio cannot be downloaded from the upstream after payment, the HTTP 502 error message holds its URL.
+
+${speech.map(speechLine).join("\n")}
+
+Example with the OpenAI SDK and the paying fetch \`pay\` from the client example below (Hedera mainnet account):
+
+\`\`\`ts
+import fs from "node:fs";
+import OpenAI from "openai";
+
+const openai = new OpenAI({ baseURL: "${api}", apiKey: "x402", fetch: pay });
+const audio = await openai.audio.speech.create({ model: "${example.id}", input: "Hello from Rhizo.", ${voice}response_format: "${sp.formats[0]}" });
+fs.writeFileSync("hello.${sp.formats[0]}", Buffer.from(await audio.arrayBuffer()));
 \`\`\`
 `;
 }

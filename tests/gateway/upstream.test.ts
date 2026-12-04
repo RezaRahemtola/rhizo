@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { BASE_NETWORK, BASE_USDC, PriceCeilingError } from "../../src/base/x402client.js";
-import { MODELS } from "../../src/gateway/models.js";
+import { MODELS, SPEECH_MODELS } from "../../src/gateway/models.js";
 import { callUpstream, probeUpstreamPrice, upstreamRequest } from "../../src/gateway/upstream.js";
 
 const cfg = { blockrunApiBase: "https://br.test/api", libertaiApiBase: "https://lt.test" };
@@ -193,5 +193,50 @@ describe("image models upstream", () => {
     const err = await callUpstream(payCfg, cogview, img, { timeoutMs: 200, maxPaymentAtomic: 40000n, fetchImpl: up.fetchImpl, pollMs: 20 }).catch((e) => e);
     expect(err.name).toBe("TimeoutError");
     expect(err.signedPayment?.authorizedAtomic).toBe(31000n);
+  });
+});
+
+describe("speech models upstream", () => {
+  const flash = SPEECH_MODELS.find((m) => m.id === "elevenlabs/flash-v2.5")!;
+  const kokoro = SPEECH_MODELS.find((m) => m.id === "hexgrad/kokoro-82m")!;
+  const speech = { model: flash.id, input: "Hello from Rhizo.", response_format: "mp3" as const, voice: "sarah" };
+  const payCfg = { ...cfg, agentKey: `0x${"11".repeat(32)}` as `0x${string}`, baseRpcUrl: "http://127.0.0.1:1" };
+  const offer = (amount: string) =>
+    accept("exact", amount, { payTo: "0x000000000000000000000000000000000000dEaD", extra: { name: "USD Coin", version: "2" } });
+  const settle = { "PAYMENT-RESPONSE": Buffer.from(JSON.stringify({ success: true, transaction: "0xtts", network: BASE_NETWORK, payer: "0x0" })).toString("base64") };
+
+  function paid(answer: () => Response) {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const r = new Request(input, init);
+      return r.headers.get("PAYMENT-SIGNATURE") ? answer() : reply402([offer("5000")]);
+    });
+    return fetchImpl as unknown as typeof fetch;
+  }
+
+  it("posts the OpenAI speech body to the speech route with the upstream id", () => {
+    expect(upstreamRequest(cfg, flash, speech)).toEqual({
+      url: "https://br.test/api/v1/audio/speech",
+      body: JSON.stringify({ ...speech, model: "elevenlabs/flash-v2.5" }),
+    });
+    const k = { model: kokoro.id, input: "hi", response_format: "wav" as const };
+    expect(upstreamRequest(cfg, kokoro, k)).toEqual({ url: "https://lt.test/v1/audio/speech", body: JSON.stringify({ ...k, model: "kokoro-82m" }) });
+  });
+
+  it("returns binary audio as bytes with its content type", async () => {
+    const wav = Buffer.from("RIFF....WAVE");
+    const fetchImpl = paid(() => new Response(wav, { headers: { "content-type": "audio/wav", ...settle } }));
+    const out = await callUpstream(payCfg, kokoro, { model: kokoro.id, input: "hi", response_format: "wav" }, { timeoutMs: 5000, maxPaymentAtomic: 6000n, fetchImpl });
+    expect(out.status).toBe(200);
+    expect(out.json).toBeUndefined();
+    expect(Buffer.from(out.audio!.bytes).toString()).toBe("RIFF....WAVE");
+    expect(out.audio!.contentType).toBe("audio/wav");
+    expect(out.payment).toMatchObject({ scheme: "exact", authorizedAtomic: 5000n, settledAtomic: 5000n, transaction: "0xtts" });
+  });
+
+  it("parses a JSON answer", async () => {
+    const json = { url: "https://br.test/a.mp3", format: "mp3", characters: 17 };
+    const out = await callUpstream(payCfg, flash, speech, { timeoutMs: 5000, maxPaymentAtomic: 6000n, fetchImpl: paid(() => Response.json(json, { headers: settle })) });
+    expect(out.json).toEqual(json);
+    expect(out.audio).toBeUndefined();
   });
 });

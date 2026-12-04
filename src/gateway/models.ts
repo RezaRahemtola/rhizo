@@ -1,8 +1,9 @@
 import type { Env } from "../config.js";
 import { HBAR_MARGIN_BPS } from "./hbar.js";
 
-export type ModelKind = "chat" | "image";
+export type ModelKind = "chat" | "image" | "speech";
 export type ImageFormat = "url" | "b64_json";
+export type SpeechFormat = "mp3" | "opus" | "pcm" | "wav";
 
 /** Upstream prices of an image model, USD. */
 export type ImageSpec = {
@@ -17,6 +18,25 @@ export type ImageSpec = {
   sendsSize: boolean;
 };
 
+/** Upstream prices and limits of a text-to-speech model, USD. */
+export type SpeechSpec = {
+  per1kChars: number;
+  /** Per request, whatever the length. */
+  requestFee: number;
+  /** Least the upstream charges for a request, fee included. */
+  minCharge: number;
+  /** Most the upstream charges for a request, fee included. */
+  maxCharge?: number;
+  /** In UTF-16 code units (JS string length), as BlockRun counts them. */
+  maxChars: number;
+  /** Accepted `voice` values. Empty: `voice` is refused and the upstream default is used. */
+  voices: string[];
+  /** Formats Rhizo accepts; the first is the default. */
+  formats: SpeechFormat[];
+  /** Inclusive `speed` range; absent means `speed` is refused. */
+  speed?: [number, number];
+};
+
 // Prices are USD per token as the upstream bills them.
 export type ModelSpec = {
   id: string;
@@ -24,6 +44,8 @@ export type ModelSpec = {
   kind?: ModelKind;
   /** Present exactly when kind is "image". */
   image?: ImageSpec;
+  /** Present exactly when kind is "speech". */
+  speech?: SpeechSpec;
   name: string;
   upstream: "blockrun" | "libertai";
   upstreamId: string;
@@ -144,12 +166,118 @@ function image(
 
 export const usdToAtomic = (usd: number): bigint => BigInt(Math.round(usd * 1e6));
 
+const SPEECH_PARAMS = ["input", "voice", "response_format", "speed"];
+
+const ELEVENLABS_ALIASES = ["sarah", "george", "laura", "charlie", "river", "roger", "callum", "harry"];
+// Premade voices from BlockRun's GET /v1/audio/voices; professional clones are left out.
+const ELEVENLABS_VOICE_IDS = [
+  "CwhRBWXzGAHq8TQ4Fs17", "EXAVITQu4vr4xnSDxMaL", "FGY2WhTYpPnrIDTdsKH5", "IKne3meq5aSn9XLyUdCD", "JBFqnCBsd6RMkjVDRZzb",
+  "N2lVS1w4EtoT3dr4eOWO", "SAz9YHcvj6GT2YYXdXww", "SOYHLrjzK2X1ezoPC6cr", "TX3LPaxmHKxFdv7VOQHJ", "Xb7hH8MSUJpSbSDYk0k2",
+  "XrExE9yKIg1WjnnlVkGX", "bIHbv24MWmeRgasZH58o", "cgSgspJ2msm6clMCkdW9", "cjVigY5qzO86Huf0OWal", "hpp4J3VqNfWAUOO0d1Us",
+  "iP95p4xoKVk53GoZ742B", "nPczCjzI2devNBz1zQrb", "onwK4e9ZLuTAKqWW03F9", "pFZP5JQG7iQjIQuC4Bku", "pNInz6obpgDQGcFmaJgB",
+  "pqHfZKP75CvOlQylNhV4",
+];
+
+function speech(
+  upstream: ModelSpec["upstream"],
+  id: string,
+  upstreamId: string,
+  name: string,
+  spec: SpeechSpec & { description: string; slow?: boolean },
+): ModelSpec {
+  const { description, slow, ...sp } = spec;
+  return {
+    id,
+    name,
+    kind: "speech",
+    upstream,
+    upstreamId,
+    billing: "metered",
+    contextLength: 0,
+    maxOutput: 0,
+    networks: ["mainnet"],
+    inputModalities: ["text"],
+    supportedParameters: SPEECH_PARAMS.filter((p) => (p === "voice" ? sp.voices.length > 0 : p === "speed" ? !!sp.speed : true)),
+    description,
+    ...(slow ? { slow } : {}),
+    speech: sp,
+  };
+}
+
+const elevenlabs = (per1kChars: number, maxChars: number): SpeechSpec => ({
+  per1kChars,
+  requestFee: 0.001,
+  minCharge: 0.002,
+  maxChars,
+  voices: [...ELEVENLABS_ALIASES, ...ELEVENLABS_VOICE_IDS],
+  formats: ["mp3", "opus", "pcm", "wav"],
+  speed: [0.7, 1.2],
+});
+
+/** Every speech model Rhizo can serve; only the ids in ENABLED_SPEECH are listed and accepted. */
+export const SPEECH_MODELS: ModelSpec[] = [
+  speech("blockrun", "elevenlabs/flash-v2.5", "elevenlabs/flash-v2.5", "ElevenLabs Flash v2.5", {
+    ...elevenlabs(0.04, 40_000),
+    description: "ElevenLabs' ultra-low-latency speech for real-time voice agents, 32 languages.",
+  }),
+  speech("blockrun", "elevenlabs/multilingual-v2", "elevenlabs/multilingual-v2", "ElevenLabs Multilingual v2", {
+    ...elevenlabs(0.08, 10_000),
+    description: "ElevenLabs' most consistent voice for long-form narration, audiobooks and voiceover, 29 languages.",
+  }),
+  speech("blockrun", "elevenlabs/v3", "elevenlabs/v3", "ElevenLabs v3", {
+    ...elevenlabs(0.08, 5_000),
+    description: "ElevenLabs' most expressive model, with a wide emotional range, 70+ languages.",
+  }),
+  speech("blockrun", "bytedance/seed-audio-1.0", "bytedance/seed-audio-1.0", "Seed Audio 1.0", {
+    per1kChars: 0.315,
+    requestFee: 0.001,
+    minCharge: 0.002,
+    // 120 s of audio at $0.003/s, plus the fee.
+    maxCharge: 0.361,
+    maxChars: 3_000,
+    voices: [],
+    formats: ["mp3", "wav"],
+    description: "ByteDance's prompt-directed audio: describe the voice, emotion and staging in the input. Up to 120 s of audio.",
+    slow: true,
+  }),
+  speech("libertai", "hexgrad/kokoro-82m", "kokoro-82m", "Kokoro 82M", {
+    per1kChars: 0.0007,
+    requestFee: 0,
+    minCharge: 0.005,
+    // LibertAI has no limit; this keeps a call well within the timeout.
+    maxChars: 5_000,
+    voices: [],
+    formats: ["wav"],
+    description: "Hexgrad's open Kokoro 82M, small and cheap. Default voice, WAV only.",
+  }),
+];
+
+/** Speech models live in the catalog. Add an id only after a real paid call to it succeeded (data/scratch/tts-verify.mts). */
+export const ENABLED_SPEECH: ReadonlySet<string> = new Set<string>([]);
+
 /** Upstream cost of `n` images of `size`, atomic USDC: what the upstream's 402 asks. */
 export function imageCostAtomic(spec: ImageSpec, size: string, n: number): bigint {
   return usdToAtomic(spec.sizes[size] ?? 0) * BigInt(n) + usdToAtomic(spec.requestFee);
 }
 
+/** Upstream cost of speaking `chars` characters, atomic USDC: what the upstream's 402 asks. */
+export function speechCostAtomic(spec: SpeechSpec, chars: number): bigint {
+  const cost = BigInt(Math.round(chars * spec.per1kChars * 1000)) + usdToAtomic(spec.requestFee);
+  const min = usdToAtomic(spec.minCharge);
+  const capped = spec.maxCharge !== undefined && cost > usdToAtomic(spec.maxCharge) ? usdToAtomic(spec.maxCharge) : cost;
+  return capped > min ? capped : min;
+}
+
 export const kindOf = (m: Pick<ModelSpec, "kind">): ModelKind => m.kind ?? "chat";
+
+export const ROUTE_OF: Record<ModelKind, string> = {
+  chat: "/v1/chat/completions",
+  image: "/v1/images/generations",
+  speech: "/v1/audio/speech",
+};
+
+/** The 400 message for a model sent to another kind's route. */
+export const wrongRoute = (m: ModelSpec): string => `model ${m.id} is a ${kindOf(m)} model, use POST ${ROUTE_OF[kindOf(m)]}`;
 
 export function billedOnMaxTokens(m: Pick<ModelSpec, "billing" | "upstreamBilling">): boolean {
   return m.billing === "metered" && m.upstreamBilling === "max_tokens";
@@ -1129,6 +1257,7 @@ export const MODELS: ModelSpec[] = [
     sizes: square(0.005),
     description: "Alibaba Tongyi's open Z-Image Turbo, fast and cheap. Returns base64 PNG only.",
   }),
+  ...SPEECH_MODELS.filter((m) => ENABLED_SPEECH.has(m.id)),
 ];
 
 const DATE_SUFFIX = /^-\d{4}-?\d{2}-?\d{2}$/;
@@ -1155,6 +1284,7 @@ function perToken(usd: number): string {
 export function toOpenRouterModel(m: ModelSpec, networks: readonly Env[] = m.networks): Record<string, unknown> {
   const listed = m.networks.filter((n) => networks.includes(n));
   if (m.image) return toOpenRouterImageModel(m, m.image, listed);
+  if (m.speech) return toOpenRouterSpeechModel(m, m.speech, listed);
   const byNetwork = Object.fromEntries(listed.map((n) => [n, usdString(FLAT_PRICE_ATOMIC[n])]));
   const pricing =
     m.billing === "flat"
@@ -1219,6 +1349,34 @@ function toOpenRouterImageModel(m: ModelSpec, img: ImageSpec, listed: Env[]): Re
       price_by_size: Object.fromEntries(Object.keys(img.sizes).map((s) => [s, one(s)])),
       max_n: MAX_IMAGES,
       response_formats: img.formats,
+      ...(m.slow ? { slow: true } : {}),
+    },
+  };
+}
+
+// `pricing.per_1k_chars` is Rhizo's price of a 1000-character request. A request of c characters
+// costs price(upstream cost of c), with the upstream's own minimum and the fixed fee.
+function toOpenRouterSpeechModel(m: ModelSpec, sp: SpeechSpec, listed: Env[]): Record<string, unknown> {
+  return {
+    id: m.id,
+    object: "model",
+    name: m.name,
+    context_length: 0,
+    description: m.description,
+    architecture: { modality: "text->audio", input_modalities: ["text"], output_modalities: ["audio"] },
+    supported_parameters: m.supportedParameters,
+    pricing: { per_1k_chars: usdString(priceAtomic(speechCostAtomic(sp, 1000))) },
+    rhizo: {
+      kind: "speech",
+      networks: listed,
+      payment_assets: ["USDC", "HBAR"],
+      hbar_margin: (Number(HBAR_MARGIN_BPS) / 10_000).toString(),
+      min_fee: usdString(FIXED_FEE_ATOMIC),
+      min_price: usdString(priceAtomic(speechCostAtomic(sp, 0))),
+      max_input_chars: sp.maxChars,
+      voices: sp.voices,
+      response_formats: sp.formats,
+      ...(sp.speed ? { speed: { min: sp.speed[0], max: sp.speed[1] } } : {}),
       ...(m.slow ? { slow: true } : {}),
     },
   };

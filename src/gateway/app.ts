@@ -14,10 +14,11 @@ import { PriceCeilingError, signedPaymentOf, type PayScheme } from "../base/x402
 import { imagesOf, normalizeImageBody, toOpenAiImages, type ImageBody } from "./images.js";
 import { MODELS, kindOf, servedMatches, toOpenRouterModel, type ModelKind, type ModelSpec } from "./models.js";
 import { failureAmounts, maxUpstreamFor, normalizeBody, settleAmounts, usageCostAtomic } from "./pricing.js";
+import { audioContentType, audioUrlOf, fetchAudio, inlineAudioOf, normalizeSpeechBody, type SpeechBody } from "./speech.js";
 import { catalogQuote, type Quote } from "./quote.js";
 import { createRateLimiter } from "./ratelimit.js";
 import type { RefundSender } from "./refunds.js";
-import { IMAGE_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, type UpstreamFn, type UpstreamResult } from "./upstream.js";
+import { IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, type UpstreamFn, type UpstreamResult } from "./upstream.js";
 import { refundTinybars } from "./hbar.js";
 import {
   flowFor,
@@ -76,6 +77,8 @@ export type AppDeps = {
   baseBalance?: BaseBalanceReader;
   /** Fetches upstream image URLs for `b64_json` answers. */
   fetchImage?: typeof fetch;
+  /** Downloads the audio of upstream speech answers that carry a URL. */
+  fetchAudio?: typeof fetch;
 };
 
 function openAiError(res: express.Response, status: number, message: string, type: string) {
@@ -112,7 +115,7 @@ function upstreamSpend(model: ModelSpec, out: UpstreamResult, ceiling: bigint): 
 }
 
 type Outcome = { spend?: UpstreamSpend } & (
-  | { ok: true; json: any }
+  | { ok: true; json: any; audio?: UpstreamResult["audio"] }
   | { ok: false; status: number; message: string; type: string; record: "upstream_error" | "timeout" }
 );
 
@@ -163,7 +166,8 @@ export function createApp(deps: AppDeps): Express {
   type Locals = GatewayLocals & { amountAtomic: bigint; paid?: SignedPayment };
 
   const validateFor = (kind: ModelKind): RequestHandler => async (req, res, next) => {
-    const { body, model } = kind === "image" ? normalizeImageBody(req.body, validationNetworks) : normalizeBody(req.body, validationNetworks);
+    const normalize = kind === "image" ? normalizeImageBody : kind === "speech" ? normalizeSpeechBody : normalizeBody;
+    const { body, model } = normalize(req.body, validationNetworks);
     const locals = res.locals as Locals;
     locals.body = body;
     locals.model = model;
@@ -179,8 +183,8 @@ export function createApp(deps: AppDeps): Express {
       // Checked before the customer pays: an upstream payment the Base wallet cannot cover would fail after settlement.
       const usdc = (await deps.baseBalance?.get())?.usdc;
       if (usdc != null && parseUnits(usdc, 6) < maxUpstreamFor(locals.amountAtomic)) {
-        const lower = kindOf(model) === "image" ? "n" : "max_tokens";
-        throw new HttpError(503, `this model is temporarily unavailable, retry later or lower ${lower}`, "service_unavailable");
+        const lower = { chat: "lower max_tokens", image: "lower n", speech: "shorten the input" }[kindOf(model)];
+        throw new HttpError(503, `this model is temporarily unavailable, retry later or ${lower}`, "service_unavailable");
       }
       return next();
     }
@@ -218,7 +222,7 @@ export function createApp(deps: AppDeps): Express {
     let spend: UpstreamSpend | undefined;
     try {
       const out = await deps.upstream(model, body, {
-        timeoutMs: kindOf(model) === "image" ? IMAGE_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS,
+        timeoutMs: { chat: UPSTREAM_TIMEOUT_MS, image: IMAGE_TIMEOUT_MS, speech: SPEECH_TIMEOUT_MS }[kindOf(model)],
         ...(ceiling !== undefined ? { maxPaymentAtomic: ceiling } : {}),
       });
       spend = metered && ceiling !== undefined ? upstreamSpend(model, out, ceiling) : undefined;
@@ -232,13 +236,22 @@ export function createApp(deps: AppDeps): Express {
         }
         return fail(`upstream returned ${out.status}${text ? `: ${text}` : ""}`);
       }
+      if (kindOf(model) === "speech" && out.audio) {
+        if (out.audio.bytes.length === 0) return fail("upstream returned no audio");
+        return { ok: true, json: undefined, audio: out.audio, spend };
+      }
       if (out.json === undefined || out.json === null) return fail("upstream returned an unparseable response");
       const served = out.json?.model;
       if (typeof served === "string" && !servedMatches(model, served)) {
         console.error(`[upstream] ${model.id} request=${requestId} served ${served}`);
         return fail("upstream served a different model");
       }
-      if (kindOf(model) === "image") {
+      if (kindOf(model) === "speech") {
+        if (!inlineAudioOf(out.json) && !audioUrlOf(out.json)) {
+          console.error(`[upstream] ${model.id} request=${requestId} returned no audio`);
+          return fail("upstream returned no audio");
+        }
+      } else if (kindOf(model) === "image") {
         if (!imagesOf(out.json, (body as ImageBody).n)) {
           console.error(`[upstream] ${model.id} request=${requestId} returned no usable images`);
           return fail("upstream returned no image");
@@ -278,7 +291,9 @@ export function createApp(deps: AppDeps): Express {
     );
     const finish = (r: Parameters<RequestRecorder["finish"]>[1]) => record(() => deps.requests?.finish(requestId, r));
     const reply = async (o: Outcome) => {
-      if (o.ok && kindOf(model) === "image") {
+      if (o.ok && kindOf(model) === "speech") {
+        await replyAudio(o, body as SpeechBody);
+      } else if (o.ok && kindOf(model) === "image") {
         const image = body as ImageBody;
         const created = Number.isInteger(o.json?.created) ? o.json.created : Math.floor(Date.now() / 1000);
         const json = await toOpenAiImages(imagesOf(o.json, image.n)!, image.response_format, created, deps.fetchImage);
@@ -296,6 +311,26 @@ export function createApp(deps: AppDeps): Express {
         finish({ status: o.record });
         openAiError(res, o.status, o.message, o.type);
       }
+    };
+
+    // The upstream has been paid by now: a download failure still hands the customer the URL.
+    const replyAudio = async (o: Extract<Outcome, { ok: true }>, speech: SpeechBody) => {
+      let audio = o.audio;
+      const inline = audio ? undefined : inlineAudioOf(o.json);
+      if (inline) audio = { bytes: inline, contentType: null };
+      const url = audio ? undefined : audioUrlOf(o.json);
+      if (url) {
+        try {
+          audio = await fetchAudio(url, deps.fetchAudio ?? fetch).then((a) => ({ bytes: a.bytes, contentType: a.contentType ?? null }));
+        } catch (err) {
+          console.error(`[upstream] ${model.id} request=${requestId} audio download failed: ${err instanceof Error ? err.message : "unknown error"}`);
+          finish({ status: "upstream_error" });
+          openAiError(res, 502, `audio download failed, it is at ${url}`, "upstream_error");
+          return;
+        }
+      }
+      finish({ status: "ok" });
+      res.status(200).type(audioContentType(audio!.contentType, speech.response_format)).send(Buffer.from(audio!.bytes));
     };
 
     if (flowFor(model) === "authorization") {
@@ -404,6 +439,7 @@ export function createApp(deps: AppDeps): Express {
 
   app.post("/v1/chat/completions", validateFor("chat"), deps.payment, serve);
   app.post("/v1/images/generations", validateFor("image"), deps.payment, serve);
+  app.post("/v1/audio/speech", validateFor("speech"), deps.payment, serve);
 
   const onError: ErrorRequestHandler = (err, _req, res, _next) => {
     if (err instanceof HttpError) {

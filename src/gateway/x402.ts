@@ -6,6 +6,7 @@ import type { RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
 import { createHollowChecker, hollowAccountMessage } from "./hollow.js";
 import { normalizeImageBody } from "./images.js";
+import { normalizeSpeechBody } from "./speech.js";
 import { normalizeBody, type GatewayBody } from "./pricing.js";
 import { catalogQuote, type Quote } from "./quote.js";
 import { HBAR_ASSET, usdToTinybars, type HbarRateSource } from "./hbar.js";
@@ -94,11 +95,14 @@ export function signedPayment(paymentSignatureHeader: string | undefined): Signe
 // res.locals keys set by the validation middleware in app.ts.
 export type GatewayLocals = { body: GatewayBody; model: ModelSpec; requestId: string };
 
-/** Normalizes a body of either route; the route itself was checked against the model's kind by app.ts. */
+/** Normalizes a body of any route; the route itself was checked against the model's kind by app.ts. */
 export function normalizeAnyBody(raw: unknown, networks: Env | readonly Env[]): { body: GatewayBody; model: ModelSpec } {
   const id = (raw as { model?: unknown } | null)?.model;
   const model = typeof id === "string" ? findModel(id, networks) : undefined;
-  return model && kindOf(model) === "image" ? normalizeImageBody(raw, networks) : normalizeBody(raw, networks);
+  const kind = model ? kindOf(model) : "chat";
+  if (kind === "image") return normalizeImageBody(raw, networks);
+  if (kind === "speech") return normalizeSpeechBody(raw, networks);
+  return normalizeBody(raw, networks);
 }
 
 export function networksWithAccount(cfg: Config): Env[] {
@@ -218,6 +222,7 @@ async function buildDispatchUnsafe(
         {
           "POST /v1/chat/completions": { accepts, description: "OpenAI-compatible chat completion", mimeType: "application/json" },
           "POST /v1/images/generations": { accepts, description: "OpenAI-compatible image generation", mimeType: "application/json" },
+          "POST /v1/audio/speech": { accepts, description: "OpenAI-compatible text-to-speech", mimeType: "audio/mpeg" },
         },
         server,
         undefined,

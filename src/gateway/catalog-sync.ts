@@ -138,10 +138,64 @@ export async function syncImageModels(cfg: Cfg, fetchImpl: typeof fetch = fetch,
   return images;
 }
 
+type CharPrices = Map<string, { per1kChars: number; requestFee?: number }>;
+
+// BlockRun's main list has speech models with USD per 1k characters and the per-request fee.
+function blockrunSpeechPrices(json: any): CharPrices {
+  const out: CharPrices = new Map();
+  for (const m of json?.data ?? []) {
+    const per1kChars = num(m?.pricing?.per_1k_chars);
+    if (typeof m?.id === "string" && per1kChars !== undefined) out.set(m.id, { per1kChars, requestFee: num(m.pricing.transaction_fee) });
+  }
+  return out;
+}
+
+// LibertAI prices speech per input character.
+function libertaiSpeechPrices(json: any): CharPrices {
+  const out: CharPrices = new Map();
+  for (const m of json?.data ?? []) {
+    const perChar = num(m?.pricing?.input_character);
+    if (typeof m?.id === "string" && perChar !== undefined && m?.architecture?.output_modalities?.includes("audio")) {
+      out.set(m.id, { per1kChars: perChar * 1000 });
+    }
+  }
+  return out;
+}
+
+/** Refreshes the per-character prices of the speech models; the object is replaced, never mutated. */
+export async function syncSpeechModels(cfg: Cfg, fetchImpl: typeof fetch = fetch, models: ModelSpec[] = MODELS): Promise<ModelSpec[]> {
+  const sources = {
+    libertai: { url: `${cfg.libertaiApiBase}/v1/models`, parse: libertaiSpeechPrices },
+    blockrun: { url: `${cfg.blockrunApiBase}/v1/models`, parse: blockrunSpeechPrices },
+  } as const;
+  const speech = models.filter((m) => kindOf(m) === "speech" && m.speech);
+  for (const upstream of ["libertai", "blockrun"] as const) {
+    const mine = speech.filter((m) => m.upstream === upstream);
+    if (mine.length === 0) continue;
+    let prices: CharPrices;
+    try {
+      prices = sources[upstream].parse(await load(sources[upstream].url, fetchImpl));
+    } catch (err) {
+      console.error(`[catalog] ${upstream} speech price sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
+      continue;
+    }
+    for (const m of mine) {
+      const p = prices.get(m.upstreamId);
+      if (!p) {
+        console.warn(`[catalog] ${upstream} no longer lists ${m.upstreamId}`);
+        continue;
+      }
+      m.speech = { ...m.speech!, per1kChars: p.per1kChars, ...(p.requestFee !== undefined ? { requestFee: p.requestFee } : {}) };
+    }
+  }
+  return speech;
+}
+
 export function startCatalogSync(cfg: Cfg, intervalMs = CATALOG_SYNC_MS): () => void {
   const run = () => {
     void syncPaidModels(cfg).catch(() => {});
     void syncImageModels(cfg).catch(() => {});
+    void syncSpeechModels(cfg).catch(() => {});
   };
   run();
   const timer = setInterval(run, intervalMs);

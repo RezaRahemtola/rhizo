@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { syncImageModels, syncPaidModels } from "../../src/gateway/catalog-sync.js";
-import { MODELS, type ModelSpec } from "../../src/gateway/models.js";
+import { syncImageModels, syncPaidModels, syncSpeechModels } from "../../src/gateway/catalog-sync.js";
+import { MODELS, SPEECH_MODELS, type ModelSpec } from "../../src/gateway/models.js";
 
 const cfg = { blockrunApiBase: "https://br.test/api", libertaiApiBase: "https://lt.test" };
 const copy = (): ModelSpec[] => MODELS.map((m) => ({ ...m }));
@@ -82,5 +82,27 @@ describe("syncImageModels", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const out = await syncPaidModels(cfg, lists(), copy());
     expect(out.some((m) => m.kind === "image")).toBe(false);
+  });
+});
+
+describe("syncSpeechModels", () => {
+  it("updates per-character prices from both lists, without touching the shared catalog", async () => {
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u === "https://lt.test/v1/models") {
+        return Response.json({ data: [{ id: "kokoro-82m", pricing: { input_character: "0.000001" }, architecture: { output_modalities: ["audio"] } }] });
+      }
+      if (u === "https://br.test/api/v1/models") {
+        return Response.json({ data: [{ id: "elevenlabs/v3", pricing: { per_1k_chars: 0.09, transaction_fee: 0.002, max_input_chars: 5000 } }] });
+      }
+      return new Response("nope", { status: 404 });
+    }) as unknown as typeof fetch;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const models = SPEECH_MODELS.map((m) => ({ ...m }));
+    const out = await syncSpeechModels(cfg, fetchImpl, models);
+    expect(out).toHaveLength(SPEECH_MODELS.length);
+    expect(models.find((m) => m.id === "elevenlabs/v3")!.speech).toMatchObject({ per1kChars: 0.09, requestFee: 0.002, maxChars: 5000 });
+    expect(models.find((m) => m.upstreamId === "kokoro-82m")!.speech!.per1kChars).toBeCloseTo(0.001, 12);
+    expect(SPEECH_MODELS.find((m) => m.id === "elevenlabs/v3")!.speech!.per1kChars).toBe(0.08);
   });
 });

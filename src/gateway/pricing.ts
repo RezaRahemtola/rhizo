@@ -3,7 +3,8 @@ import { z } from "zod";
 import type { Env } from "../config.js";
 import { HttpError } from "./errors.js";
 import { catalogImageCostAtomic, type ImageBody } from "./images.js";
-import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP_DEN, MARKUP_NUM, billedOnMaxTokens, findModel, kindOf, priceAtomic, type ModelSpec } from "./models.js";
+import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP_DEN, MARKUP_NUM, billedOnMaxTokens, findModel, kindOf, priceAtomic, wrongRoute, type ModelSpec } from "./models.js";
+import { catalogSpeechCostAtomic, type SpeechBody } from "./speech.js";
 
 export { markupAtomic, priceAtomic } from "./models.js";
 
@@ -15,8 +16,8 @@ export type ChatBody = {
   [k: string]: unknown;
 };
 
-/** A validated request body of either route. */
-export type GatewayBody = ChatBody | ImageBody;
+/** A validated request body of any route. */
+export type GatewayBody = ChatBody | ImageBody | SpeechBody;
 
 export type Usage = {
   prompt_tokens: number;
@@ -60,7 +61,7 @@ export function normalizeBody(raw: unknown, networks: Env | readonly Env[]): { b
   if (data.stream) throw new HttpError(400, "streaming not supported yet");
   const model = findModel(data.model, networks);
   if (!model) throw new HttpError(400, `unknown model: ${data.model}`);
-  if (kindOf(model) !== "chat") throw new HttpError(400, `model ${model.id} is an image model, use POST /v1/images/generations`);
+  if (kindOf(model) !== "chat") throw new HttpError(400, wrongRoute(model));
   if (!model.inputModalities.includes("image") && hasImageParts(data.messages)) {
     throw new HttpError(400, `model ${model.id} does not accept image input`);
   }
@@ -109,6 +110,7 @@ function countTokens(text: string): number {
 export function quoteAtomic(body: GatewayBody, model: ModelSpec, env: Env): bigint {
   if (model.billing === "flat") return FLAT_PRICE_ATOMIC[env];
   if (kindOf(model) === "image") return priceAtomic(catalogImageCostAtomic(body as ImageBody, model));
+  if (kindOf(model) === "speech") return priceAtomic(catalogSpeechCostAtomic(body as SpeechBody, model));
   body = body as ChatBody;
   const inTokens = countTokens(JSON.stringify(body));
   const cost = inTokens * (model.inPrice ?? 0) + (body.max_tokens ?? DEFAULT_MAX_TOKENS) * (model.outPrice ?? 0);

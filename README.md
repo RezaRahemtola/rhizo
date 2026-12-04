@@ -76,6 +76,17 @@ const img = await openai.images.generate({ model: "zai/cogview-4", prompt: "a re
 fs.writeFileSync("apple.jpg", Buffer.from(img.data![0]!.b64_json!, "base64"));
 ```
 
+## Speech
+
+`POST /v1/audio/speech` turns text into speech on mainnet, in the OpenAI format: `model`, `input`, `voice`, `response_format`, `speed`. The answer is the audio itself, with its audio content type. Input length, voice, format and speed are checked per model before any payment, and models of other kinds are refused (speech models on the chat and image routes too). Speech models are listed in `/v1/models` with `architecture.output_modalities: ["audio"]`, `pricing.per_1k_chars` (a 1000-character request) and the voices, formats and limits under `rhizo`.
+
+Payment works like images: the 402 asks price(c), where c is the upstream quote for your input (per-character price plus request fee, with the upstream minimum). The price is final on success.
+
+```ts
+const audio = await openai.audio.speech.create({ model: "elevenlabs/flash-v2.5", input: "Hello from Rhizo.", voice: "sarah", response_format: "mp3" });
+fs.writeFileSync("hello.mp3", Buffer.from(await audio.arrayBuffer()));
+```
+
 ## Configuration
 
 Copy `.env.example` to `.env`.

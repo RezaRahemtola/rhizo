@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Env } from "../config.js";
 import { HttpError } from "./errors.js";
-import { MAX_IMAGES, MAX_PROMPT_CHARS, findModel, imageCostAtomic, kindOf, type ImageFormat, type ModelSpec } from "./models.js";
+import { MAX_IMAGES, MAX_PROMPT_CHARS, findModel, imageCostAtomic, kindOf, wrongRoute, type ImageFormat, type ModelSpec } from "./models.js";
 
 /** A validated image request; every field is set, so equal requests quote equal. */
 export type ImageBody = {
@@ -36,7 +36,7 @@ export function normalizeImageBody(raw: unknown, networks: Env | readonly Env[])
   const model = findModel(data.model, networks);
   if (!model) throw new HttpError(400, `unknown model: ${data.model}`);
   if (kindOf(model) !== "image" || !model.image) {
-    throw new HttpError(400, `model ${model.id} is a chat model, use POST /v1/chat/completions`);
+    throw new HttpError(400, wrongRoute(model));
   }
   const extra = Object.keys(data).filter((k) => !KNOWN.has(k));
   if (extra.length > 0) throw new HttpError(400, `parameter ${extra[0]} is not supported for model ${model.id}`);

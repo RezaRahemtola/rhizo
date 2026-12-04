@@ -3,17 +3,19 @@ import type { PaymentRequired } from "@x402/core/types";
 import { BASE_NETWORK, BASE_USDC, paidRequest, type UpstreamPayment } from "../base/x402client.js";
 import type { Config } from "../config.js";
 import { upstreamImageBody, type ImageBody } from "./images.js";
-import { kindOf, type ModelSpec } from "./models.js";
+import { kindOf, ROUTE_OF, type ModelSpec } from "./models.js";
 import type { ChatBody, GatewayBody } from "./pricing.js";
+import { upstreamSpeechBody, type SpeechBody } from "./speech.js";
 
-export type UpstreamResult = { status: number; json: any; payment?: UpstreamPayment };
+/** `audio` is set instead of `json` when a 2xx speech answer is not JSON. */
+export type UpstreamResult = { status: number; json: any; payment?: UpstreamPayment; audio?: { bytes: Uint8Array; contentType: string | null } };
 
 export type CallUpstreamOpts = {
   timeoutMs: number;
   fetchImpl?: typeof fetch;
   /** Required for metered models: the most the upstream may be paid. */
   maxPaymentAtomic?: bigint;
-  /** Interval between polls of an async image job. */
+  /** Interval between polls of an async image or speech job. */
   pollMs?: number;
 };
 
@@ -23,6 +25,8 @@ export const UPSTREAM_TIMEOUT_MS = 120_000;
 /** Slow image models run for minutes upstream. */
 export const IMAGE_TIMEOUT_MS = 300_000;
 export const IMAGE_POLL_MS = 3_000;
+/** Seed Audio renders up to 120 s of audio. */
+export const SPEECH_TIMEOUT_MS = 180_000;
 export const PROBE_TIMEOUT_MS = 15_000;
 
 type UpstreamCfg = Pick<Config, "blockrunApiBase" | "libertaiApiBase">;
@@ -30,17 +34,17 @@ type UpstreamCfg = Pick<Config, "blockrunApiBase" | "libertaiApiBase">;
 // The probe and the paid call must send byte-identical bodies: the upstream's 402 amount depends on it.
 export function upstreamRequest(cfg: UpstreamCfg, model: ModelSpec, body: GatewayBody): { url: string; body: string } {
   const base = model.upstream === "libertai" ? cfg.libertaiApiBase : cfg.blockrunApiBase;
-  if (kindOf(model) === "image") {
-    return { url: `${base}/v1/images/generations`, body: JSON.stringify(upstreamImageBody(model, body as ImageBody)) };
-  }
-  return { url: `${base}/v1/chat/completions`, body: JSON.stringify({ ...(body as ChatBody), model: model.upstreamId }) };
+  const url = `${base}${ROUTE_OF[kindOf(model)]}`;
+  if (kindOf(model) === "image") return { url, body: JSON.stringify(upstreamImageBody(model, body as ImageBody)) };
+  if (kindOf(model) === "speech") return { url, body: JSON.stringify(upstreamSpeechBody(model, body as SpeechBody)) };
+  return { url, body: JSON.stringify({ ...(body as ChatBody), model: model.upstreamId }) };
 }
 
-// paidRequest prefers `upto` when offered; the probe must pick the same offer. Image calls pay
-// `exact` only: an `upto` charge has no usage to be checked against.
+// paidRequest prefers `upto` when offered; the probe must pick the same offer. Image and speech
+// calls pay `exact` only: an `upto` charge has no usage to be checked against.
 const CHAT_SCHEMES = ["upto", "exact"] as const;
-const IMAGE_SCHEMES = ["exact"] as const;
-const schemesFor = (model: ModelSpec) => (kindOf(model) === "image" ? IMAGE_SCHEMES : CHAT_SCHEMES);
+const MEDIA_SCHEMES = ["exact"] as const;
+const schemesFor = (model: ModelSpec) => (kindOf(model) === "chat" ? CHAT_SCHEMES : MEDIA_SCHEMES);
 
 /** The most the upstream would take for this body, read from its unpaid 402. */
 export async function probeUpstreamPrice(
@@ -99,7 +103,7 @@ export async function callUpstream(
   }
   if (opts.maxPaymentAtomic === undefined) throw new Error(`metered model ${model.id} needs a payment ceiling`);
   const fetchImpl = opts.fetchImpl ?? fetch;
-  // The signed payment header of the paid retry, reused to poll an async image job.
+  // The signed payment header of the paid retry, reused to poll an async job.
   let paymentHeaders: Record<string, string> | undefined;
   const capturing: typeof fetch = async (input, reqInit) => {
     const headers = new Headers(input instanceof Request ? input.headers : reqInit?.headers);
@@ -112,14 +116,18 @@ export async function callUpstream(
     schemes: schemesFor(model),
     fetchImpl: capturing,
   });
+  const contentType = response.headers.get("content-type");
+  if (kindOf(model) === "speech" && response.ok && response.status !== 202 && !/json/i.test(contentType ?? "")) {
+    return { status: response.status, json: undefined, payment, audio: { bytes: new Uint8Array(await response.arrayBuffer()), contentType } };
+  }
   const json = parse(await response.text(), response.ok);
-  if (response.status !== 202 || kindOf(model) !== "image" || !payment) return { status: response.status, json, payment };
-  if (!paymentHeaders) throw Object.assign(new Error("async image job without a captured payment header"), { signedPayment: payment });
+  if (response.status !== 202 || kindOf(model) === "chat" || !payment) return { status: response.status, json, payment };
+  if (!paymentHeaders) throw Object.assign(new Error("async job without a captured payment header"), { signedPayment: payment });
   return pollImageJob(req.url, json, paymentHeaders, payment, init.signal!, fetchImpl, opts.pollMs ?? IMAGE_POLL_MS);
 }
 
 /**
- * Polls a BlockRun async image job (202 with `poll_url`) with the POST's own payment header, which
+ * Polls a BlockRun async image or speech job (202 with `poll_url`) with the POST's own payment header, which
  * stays valid for the job. The job settles once, on completion. Throws with `signedPayment` set
  * when the job does not complete: it may still settle later.
  */
