@@ -1,5 +1,5 @@
 import { useIsFetching } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { type ComponentProps, useEffect, useState } from "react";
 import { DecisionsFeed } from "@/components/decisions-feed";
 import { ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
@@ -9,9 +9,8 @@ import { LiveDot } from "@/components/live-dot";
 import { BalancesCard, PositionsCard } from "@/components/positions-balances";
 import { Stat, toneOf } from "@/components/stat";
 import { Card } from "@/components/ui/card";
-import { hashscan, int, usd } from "@/lib/format";
+import { hashscan, int, plural, usd, usdExact } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
-import { cn } from "@/lib/utils";
 import { useSummary } from "@/lib/queries";
 
 function useUpdatedAgo(updatedAt: number): string {
@@ -25,6 +24,14 @@ function useUpdatedAgo(updatedAt: number): string {
   return s < 2 ? "updated just now" : `updated ${s}s ago`;
 }
 
+function Cell(props: ComponentProps<typeof Stat>) {
+  return (
+    <Card className="min-w-0 gap-0 p-4">
+      <Stat {...props} />
+    </Card>
+  );
+}
+
 function Overview() {
   const s = useSummary();
   const d = s.data;
@@ -32,40 +39,35 @@ function Overview() {
   const gas = d?.gasUsd ?? null;
   const net = d?.netAfterGasUsd ?? d?.netUsd;
   return (
-    <Card className="gap-0 py-0">
+    <div className="flex flex-col gap-4">
       <ErrorNote error={s.error} />
-      <dl
-        className={cn(
-          "grid grid-cols-2 divide-border md:divide-x",
-          gas === null ? "md:grid-cols-[1.4fr_1fr_1fr_1fr_1fr_1fr_1fr]" : "md:grid-cols-[1.4fr_1fr_1fr_1fr_1fr_1fr_1fr_1fr]",
-        )}
-      >
+      <Card className="gap-0 p-5 sm:p-6">
         <Stat
           size="lg"
-          className="col-span-2 border-b p-5 md:col-span-1 md:border-b-0"
           label="Net P&L"
           loading={s.isPending}
           tone={toneOf(net)}
           value={net !== undefined ? usd(net, true) : undefined}
+          title={net !== undefined ? usdExact(net, true) : undefined}
           hint={gas === null ? "revenue − costs + trading" : "revenue − costs − gas + trading"}
         />
-        <Stat className="border-b p-5 md:border-b-0" label="External revenue" loading={s.isPending} value={d && usd(d.revenueUsd)} hint={d && `${int(d.paidRequests)} paid requests`} />
-        <Stat className="border-b border-l p-5 md:border-b-0 md:border-l-0" label="Costs" loading={s.isPending} value={d && usd(d.costsUsd)} hint="upstream, fees" />
-        {gas !== null && (
-          <Stat className="border-b p-5 md:border-b-0" label="Gas (Hedera)" loading={s.isPending} value={usd(gas)} hint="network fees paid, mainnet" />
-        )}
-        <Stat className="p-5" label="Trading" loading={s.isPending} tone={toneOf(d?.tradingPnlUsd)} value={d && usd(d.tradingPnlUsd, true)} hint="prediction markets" />
-        <Stat className="border-b border-l p-5 md:border-b-0 md:border-l-0" label="Hedera txs" loading={s.isPending} value={d && int(d.hederaTxCount)} hint="payments + HCS messages" />
-        <Stat
-          className="border-t p-5 md:border-t-0"
+      </Card>
+      <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Cell label="External revenue" loading={s.isPending} value={d && usd(d.revenueUsd)} title={d && usdExact(d.revenueUsd)} hint={d && plural(d.paidRequests, "paid request")} />
+        <Cell label="Costs" loading={s.isPending} value={d && usd(d.costsUsd)} title={d && usdExact(d.costsUsd)} hint="upstream, fees" />
+        {gas !== null && <Cell label="Gas (Hedera)" loading={s.isPending} value={usd(gas)} title={usdExact(gas)} hint="network fees paid, mainnet" />}
+        <Cell label="Trading" loading={s.isPending} tone={toneOf(d?.tradingPnlUsd)} value={d && usd(d.tradingPnlUsd, true)} title={d && usdExact(d.tradingPnlUsd, true)} hint="prediction markets" />
+        <Cell label="Hedera txs" loading={s.isPending} value={d && int(d.hederaTxCount)} hint="payments + HCS messages" />
+        <Cell
           label="Owner usage"
           loading={s.isPending}
           value={d && usd(d.ownerRevenueUsd)}
-          hint={d && `${int(d.ownerRequests)} requests paid · cost ${usd(d.ownerCostUsd)} · net ${usd(d.ownerNetUsd, true)}`}
+          title={d && usdExact(d.ownerRevenueUsd)}
+          hint={d && `${plural(d.ownerRequests, "request")} paid · cost ${usd(d.ownerCostUsd)} · net ${usd(d.ownerNetUsd, true)}`}
         />
-        <Stat className="border-l border-t p-5 md:border-t-0 md:border-l-0" label="Capital provided" loading={s.isPending} value={d && usd(d.capitalInUsd - d.capitalOutUsd)} hint="owner funding, not revenue" />
+        <Cell label="Capital provided" loading={s.isPending} value={d && usd(d.capitalInUsd - d.capitalOutUsd)} title={d && usdExact(d.capitalInUsd - d.capitalOutUsd)} hint="owner funding, not revenue" />
       </dl>
-    </Card>
+    </div>
   );
 }
 

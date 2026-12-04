@@ -31,9 +31,8 @@ function price(m: Model, env: Env): { main: string; unit: string } {
     return { main: usd(Number(onEnv)), unit: `per request on ${env}` };
   }
   const perM = (v: string | undefined) => usd(Number(v ?? 0) * 1e6);
-  const min = m.rhizo?.min_fee ? `, min ${usd(Number(m.rhizo.min_fee))} margin` : "";
   const where = m.rhizo?.networks && !m.rhizo.networks.includes(env) ? ", mainnet only" : "";
-  return { main: `${perM(m.pricing.prompt)} / ${perM(m.pricing.completion)}`, unit: `per 1M tokens in / out${min}${where}` };
+  return { main: `${perM(m.pricing.prompt)} / ${perM(m.pricing.completion)}`, unit: `per 1M tokens in / out${where}` };
 }
 
 function capabilityBadges(m: Model): Array<{ label: string; muted?: boolean }> {
@@ -170,7 +169,7 @@ function Models() {
           <h2 id="models" className="text-2xl font-semibold tracking-tight">
             Models
           </h2>
-          <p className="mt-1 text-muted-foreground">Prices as served by /v1/models. Pay only for the calls you make.</p>
+          <p className="mt-1 text-muted-foreground">Pay only for the calls you make.</p>
         </div>
         <ExternalLink href={`${API_URL}/v1/models`} className="text-sm text-muted-foreground">
           JSON

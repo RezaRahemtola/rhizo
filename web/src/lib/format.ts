@@ -1,17 +1,26 @@
 import type { Env } from "./api";
 
-const usdFmt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const usdFmt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const usdFine = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 });
+const usdFull = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 8 });
 const intFmt = new Intl.NumberFormat("en-US");
 const compactFmt = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
-// Sub-cent values keep their precision; a $0.002 payment must not render as $0.00.
-export function usd(v: number, signed = false): string {
-  const abs = Math.abs(v);
-  const s = abs !== 0 && abs < 1 ? usdFine.format(abs) : usdFmt.format(abs);
-  if (v < 0) return `−${s}`;
+// At most 4 decimals from one cent up; sub-cent values keep up to 6 so a $0.002 payment never renders as $0.00.
+function signedUsd(v: number, signed: boolean, f: Intl.NumberFormat): string {
+  const s = f.format(Math.abs(v));
+  if (v < 0 && Number(s.replace(/[^0-9.]/g, "")) !== 0) return `−${s}`;
   return signed && v > 0 ? `+${s}` : s;
 }
+
+export function usd(v: number, signed = false): string {
+  return signedUsd(v, signed, Math.abs(v) < 0.01 ? usdFine : usdFmt);
+}
+
+// Full-precision form for title attributes.
+export const usdExact = (v: number, signed = false): string => signedUsd(v, signed, usdFull);
+
+export const plural = (n: number, one: string, many = `${one}s`): string => `${int(n)} ${n === 1 ? one : many}`;
 
 export const int = (v: number) => intFmt.format(v);
 export const compact = (v: number) => compactFmt.format(v);
