@@ -120,7 +120,7 @@ describe("dashboard api", () => {
         ledgerTopic: "0.0.700",
         decisionsTopic: "0.0.701",
         usdcToken: "0.0.429274",
-        facilitator: "https://x402.org/facilitator",
+        facilitator: "https://api.testnet.blocky402.com",
         pricePerRequestUsd: 0.003,
       },
     ]);

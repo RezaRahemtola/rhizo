@@ -31,7 +31,7 @@ export type SettledPayment = {
 
 export const USDC_ID: Record<Env, string> = { testnet: "0.0.429274", mainnet: "0.0.456858" };
 export const FACILITATOR_URL: Record<Env, string> = {
-  testnet: "https://x402.org/facilitator",
+  testnet: "https://api.testnet.blocky402.com",
   mainnet: "https://api.blocky402.com",
 };
 export const CAIP2: Record<Env, `hedera:${Env}`> = { testnet: "hedera:testnet", mainnet: "hedera:mainnet" };
