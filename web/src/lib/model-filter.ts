@@ -6,14 +6,16 @@ export type ModelLike = {
   id: string;
   name: string;
   context_length: number;
-  architecture?: { input_modalities?: string[] };
+  architecture?: { input_modalities?: string[]; output_modalities?: string[] };
   supported_parameters?: string[];
   rhizo?: { networks?: Network[]; upstream_billing?: "usage" | "max_tokens" };
-  pricing: { request?: string; prompt?: string; completion?: string };
+  pricing: { request?: string; prompt?: string; completion?: string; per_image?: string };
 };
 
+export type ModelType = "chat" | "image";
+
 export type Capability = "vision" | "tools" | "reasoning";
-export type BillingKind = "free" | "usage" | "max_tokens";
+export type BillingKind = "free" | "usage" | "max_tokens" | "per_image";
 export type SortKey = "name" | "price" | "context";
 export type SortDir = "asc" | "desc";
 
@@ -32,6 +34,8 @@ export const PROVIDER_LABELS: Record<string, string> = {
   xiaomi: "Xiaomi",
   tencent: "Tencent",
   poolside: "Poolside",
+  bytedance: "ByteDance",
+  alibaba: "Alibaba",
 };
 
 export function providerOf(id: string): string {
@@ -51,8 +55,13 @@ export function capabilitiesOf(m: ModelLike): Capability[] {
   return out;
 }
 
+export function typeOf(m: ModelLike): ModelType {
+  return m.architecture?.output_modalities?.includes("image") ? "image" : "chat";
+}
+
 /** `free`: flat price per request, the upstream costs nothing. */
 export function billingOf(m: ModelLike): BillingKind {
+  if (typeOf(m) === "image") return "per_image";
   if (m.pricing.request !== undefined) return "free";
   return m.rhizo?.upstream_billing === "max_tokens" ? "max_tokens" : "usage";
 }
@@ -64,6 +73,8 @@ export function onNetwork(m: ModelLike, env: Network): boolean {
 export type ModelFilter = {
   env: Network;
   query?: string;
+  /** Empty means every type. */
+  types?: readonly ModelType[];
   /** Empty means every provider. */
   providers?: readonly string[];
   /** A model must have all of them. */
@@ -76,6 +87,7 @@ export function filterModels<M extends ModelLike>(models: readonly M[], f: Model
   const q = f.query?.trim().toLowerCase() ?? "";
   return models.filter((m) => {
     if (!onNetwork(m, f.env)) return false;
+    if (f.types?.length && !f.types.includes(typeOf(m))) return false;
     if (q && !m.name.toLowerCase().includes(q) && !m.id.toLowerCase().includes(q)) return false;
     if (f.providers?.length && !f.providers.includes(providerOf(m.id))) return false;
     if (f.capabilities?.length) {
@@ -87,8 +99,9 @@ export function filterModels<M extends ModelLike>(models: readonly M[], f: Model
   });
 }
 
-/** USD per 1M input plus output tokens; flat models rank below every metered one. */
+/** USD per 1M input plus output tokens, or USD per image; flat models rank below every metered one. */
 export function priceRank(m: ModelLike): number {
+  if (m.pricing.per_image !== undefined) return Number(m.pricing.per_image);
   if (m.pricing.request !== undefined) return -1;
   return (Number(m.pricing.prompt ?? 0) + Number(m.pricing.completion ?? 0)) * 1e6;
 }
@@ -102,9 +115,9 @@ export function sortModels<M extends ModelLike>(models: readonly M[], key: SortK
   });
 }
 
-/** The listed ids available on `env`, in that order, topped up with other models of `env` to `size`. */
+/** The listed ids available on `env`, in that order, topped up with other chat models of `env` to `size`. */
 export function featuredModels<M extends ModelLike>(models: readonly M[], env: Network, ids: readonly string[], size: number): M[] {
-  const live = models.filter((m) => onNetwork(m, env));
+  const live = models.filter((m) => onNetwork(m, env) && typeOf(m) === "chat");
   const picked = ids.flatMap((id) => live.find((m) => m.id === id) ?? []);
   for (const m of live) {
     if (picked.length >= size) break;

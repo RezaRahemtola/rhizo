@@ -1,4 +1,6 @@
+import alibaba from "@lobehub/icons-static-svg/icons/alibaba-color.svg?raw";
 import anthropic from "@lobehub/icons-static-svg/icons/claude-color.svg?raw";
+import bytedance from "@lobehub/icons-static-svg/icons/bytedance-color.svg?raw";
 import deepseek from "@lobehub/icons-static-svg/icons/deepseek-color.svg?raw";
 import google from "@lobehub/icons-static-svg/icons/gemini-color.svg?raw";
 import minimax from "@lobehub/icons-static-svg/icons/minimax-color.svg?raw";
@@ -18,7 +20,9 @@ import { cn } from "@/lib/utils";
 
 // Bundled SVG markup from a trusted package; monochrome icons use currentColor and follow the theme.
 const LOGOS: Record<string, string> = {
+  alibaba,
   anthropic,
+  bytedance,
   deepseek,
   google,
   minimax,

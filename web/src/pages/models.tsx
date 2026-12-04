@@ -20,14 +20,21 @@ import {
   providerLabel,
   providerOf,
   sortModels,
+  typeOf,
   type BillingKind,
   type Capability,
+  type ModelType,
   type SortDir,
   type SortKey,
 } from "@/lib/model-filter";
 import { useNetwork } from "@/lib/network";
 import { useModels } from "@/lib/queries";
 import { cn } from "@/lib/utils";
+
+const TYPES: Array<{ key: ModelType; label: string }> = [
+  { key: "chat", label: "Chat" },
+  { key: "image", label: "Image" },
+];
 
 const CAPABILITIES: Array<{ key: Capability; label: string }> = [
   { key: "vision", label: "Vision" },
@@ -156,6 +163,7 @@ export function ModelsPage() {
   const q = useModels();
   const { env } = useNetwork();
   const [query, setQuery] = useState("");
+  const [types, setTypes] = useState<ModelType[]>([]);
   const [providers, setProviders] = useState<string[]>([]);
   const [caps, setCaps] = useState<Capability[]>([]);
   const [billing, setBilling] = useState<BillingKind[]>([]);
@@ -169,12 +177,13 @@ export function ModelsPage() {
     return [...counts].sort((a, b) => providerLabel(a[0]).localeCompare(providerLabel(b[0])));
   }, [onEnv]);
   const shown = useMemo(
-    () => sortModels(filterModels(onEnv, { env, query, providers, capabilities: caps, billing }), sortKey, dir),
-    [onEnv, env, query, providers, caps, billing, sortKey, dir],
+    () => sortModels(filterModels(onEnv, { env, query, types, providers, capabilities: caps, billing }), sortKey, dir),
+    [onEnv, env, query, types, providers, caps, billing, sortKey, dir],
   );
-  const filtered = query !== "" || providers.length > 0 || caps.length > 0 || billing.length > 0;
+  const filtered = query !== "" || types.length > 0 || providers.length > 0 || caps.length > 0 || billing.length > 0;
   const reset = () => {
     setQuery("");
+    setTypes([]);
     setProviders([]);
     setCaps([]);
     setBilling([]);
@@ -201,7 +210,7 @@ export function ModelsPage() {
         </ExternalLink>
       </div>
 
-      <dl className="mt-6 grid grid-cols-1 gap-3 text-sm md:grid-cols-3">
+      <dl className="mt-6 grid grid-cols-1 gap-3 text-sm md:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-lg border bg-card p-4">
           <dt className="font-medium">Free (flat fee)</dt>
           <dd className="mt-1 text-pretty text-muted-foreground">The upstream is free. You pay one flat fee per request.</dd>
@@ -215,6 +224,12 @@ export function ModelsPage() {
         <div className="rounded-lg border bg-card p-4">
           <dt className="font-medium">max_tokens-priced</dt>
           <dd className="mt-1 text-pretty text-muted-foreground">{MAX_TOKENS_NOTE}</dd>
+        </div>
+        <div className="rounded-lg border bg-card p-4">
+          <dt className="font-medium">Per image</dt>
+          <dd className="mt-1 text-pretty text-muted-foreground">
+            Image models, on POST /v1/images/generations. The price is set upfront for n images and is final once they are generated.
+          </dd>
         </div>
       </dl>
 
@@ -252,6 +267,14 @@ export function ModelsPage() {
           </Select>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="Type" className="flex flex-wrap gap-2">
+            {TYPES.map((t) => (
+              <Chip key={t.key} pressed={types.includes(t.key)} onClick={() => setTypes(toggle(types, t.key))}>
+                {t.label}
+              </Chip>
+            ))}
+          </div>
+          <span aria-hidden="true" className="mx-1 hidden h-5 w-px bg-border sm:block" />
           <ProviderPicker all={providerCounts} selected={providers} onChange={setProviders} />
           <span aria-hidden="true" className="mx-1 hidden h-5 w-px bg-border sm:block" />
           <div role="group" aria-label="Capabilities" className="flex flex-wrap gap-2">
@@ -310,6 +333,7 @@ export function ModelsPage() {
                 <TableBody>
                   {shown.map((m) => {
                     const p = modelPrice(m, env);
+                    const image = typeOf(m) === "image";
                     return (
                       <TableRow key={m.id}>
                         <TableCell className="py-2.5 pl-5 whitespace-normal">
@@ -327,9 +351,9 @@ export function ModelsPage() {
                           )}
                           <CapabilityBadges model={m} className="mt-1" />
                         </TableCell>
-                        <TableCell className="text-right font-mono tabular">{tokens(m.context_length)}</TableCell>
+                        <TableCell className="text-right font-mono tabular">{image ? "–" : tokens(m.context_length)}</TableCell>
                         <TableCell className="hidden text-right font-mono tabular lg:table-cell">
-                          {m.top_provider ? tokens(m.top_provider.max_completion_tokens) : "–"}
+                          {!image && m.top_provider ? tokens(m.top_provider.max_completion_tokens) : "–"}
                         </TableCell>
                         <TableCell className="pr-5 text-right">
                           <span className="font-mono whitespace-nowrap tabular">{p.main}</span>

@@ -157,11 +157,21 @@ export type Model = {
   name: string;
   context_length: number;
   description?: string;
-  architecture?: { input_modalities?: string[] };
+  architecture?: { input_modalities?: string[]; output_modalities?: string[] };
   supported_parameters?: string[];
-  rhizo?: { slow?: boolean; networks?: Env[]; request_by_network?: Partial<Record<Env, string>>; min_fee?: string; upstream_billing?: "usage" | "max_tokens" };
+  rhizo?: {
+    kind?: "chat" | "image";
+    slow?: boolean;
+    networks?: Env[];
+    request_by_network?: Partial<Record<Env, string>>;
+    min_fee?: string;
+    upstream_billing?: "usage" | "max_tokens";
+    sizes?: string[];
+    default_size?: string;
+    price_by_size?: Record<string, string>;
+  };
   top_provider?: { context_length: number; max_completion_tokens: number };
-  pricing: { request?: string; prompt?: string; completion?: string; input_cache_read?: string };
+  pricing: { request?: string; prompt?: string; completion?: string; input_cache_read?: string; per_image?: string };
 };
 
 async function getJson<T>(url: string): Promise<T> {

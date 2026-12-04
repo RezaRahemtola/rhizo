@@ -25,7 +25,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { API_URL, httpsOnly } from "@/lib/api";
 import { compact, hashscan, int, tokens, usd } from "@/lib/format";
-import { featuredModels, onNetwork } from "@/lib/model-filter";
+import { featuredModels, onNetwork, typeOf, type ModelLike } from "@/lib/model-filter";
 import { useNetwork } from "@/lib/network";
 import { useModels, useSummary } from "@/lib/queries";
 import { curlSnippet, installSnippet, openaiInstallSnippet, openaiSnippet, tsSnippet } from "@/lib/snippets";
@@ -154,6 +154,11 @@ function HowItWorks() {
   );
 }
 
+function modelCounts(models: ModelLike[]): string {
+  const images = models.filter((m) => typeOf(m) === "image").length;
+  return images > 0 ? `${models.length - images} chat, ${images} image` : String(models.length);
+}
+
 function Models() {
   const q = useModels();
   const { env } = useNetwork();
@@ -225,7 +230,7 @@ function Models() {
             to="/models"
             className="inline-flex items-center gap-1.5 rounded-sm text-sm font-medium text-spore underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
           >
-            See all models{q.data ? ` (${q.data.filter((m) => onNetwork(m, env)).length})` : ""}
+            See all models{q.data ? ` (${modelCounts(q.data.filter((m) => onNetwork(m, env)))})` : ""}
             <ArrowRightIcon aria-hidden="true" className="size-4" />
           </Link>
         </div>

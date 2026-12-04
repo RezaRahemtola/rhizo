@@ -6,6 +6,7 @@ import {
   providerLabel,
   providerOf,
   sortModels,
+  typeOf,
   type ModelLike,
 } from "../../web/src/lib/model-filter.js";
 
@@ -64,5 +65,25 @@ describe("model filters", () => {
     const ids = ["openai/gpt-sol", "missing/model", "nvidia/nemotron"];
     expect(featuredModels(MODELS, "mainnet", ids, 3).map((m) => m.id)).toEqual(["openai/gpt-sol", "nvidia/nemotron", "anthropic/claude-opus"]);
     expect(featuredModels(MODELS, "testnet", ids, 6).map((m) => m.id)).toEqual(["nvidia/nemotron"]);
+  });
+
+  it("filters by type, keeps image models out of the featured picks and ranks them per image", () => {
+    const image = (id: string, perImage: string): ModelLike => ({
+      id,
+      name: id,
+      context_length: 0,
+      architecture: { input_modalities: ["text"], output_modalities: ["image"] },
+      rhizo: { networks: ["mainnet"] },
+      pricing: { per_image: perImage },
+    });
+    const all = [...MODELS, image("zai/cogview-4", "0.0192"), image("openai/gpt-image-1", "0.0252")];
+    expect(all.map(typeOf)).toEqual(["chat", "chat", "chat", "chat", "image", "image"]);
+    expect(billingOf(all[4]!)).toBe("per_image");
+    const ids = (types: Array<"chat" | "image">) => filterModels(all, { env: "mainnet", types }).map((m) => m.id);
+    expect(ids(["image"])).toEqual(["zai/cogview-4", "openai/gpt-image-1"]);
+    expect(ids(["chat"])).toHaveLength(4);
+    expect(ids([])).toHaveLength(6);
+    expect(sortModels(filterModels(all, { env: "mainnet", types: ["image"] }), "price", "desc").map((m) => m.id)).toEqual(["openai/gpt-image-1", "zai/cogview-4"]);
+    expect(featuredModels(all, "mainnet", ["zai/cogview-4"], 6).every((m) => typeOf(m) === "chat")).toBe(true);
   });
 });
