@@ -2,6 +2,7 @@ import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { createGasTracker } from "../../src/dashboard/gas.js";
+import { insertDecision, updateDecisionOutcome } from "../../src/db/decisions.js";
 import { openDb } from "../../src/db/index.js";
 import { insertEntry } from "../../src/db/ledger.js";
 import { createApp } from "../../src/gateway/app.js";
@@ -333,6 +334,50 @@ describe("setup gas in /api/summary and /api/entries", () => {
     const rows = (await request(build(db)).get("/api/entries?env=testnet")).body;
     expect(rows.filter((r: any) => r.kind === "setup_cost")).toHaveLength(2);
     expect(rows.find((r: any) => r.kind === "setup_cost").explorerUrl).toContain("hashscan.io/testnet");
+  });
+});
+
+describe("staking rows in /api/entries", () => {
+  const cfg = loadConfig({
+    AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
+    ENABLED_NETWORKS: "mainnet",
+    HEDERA_MAINNET_ACCOUNT: ACCOUNT,
+    HCS_MAINNET_DECISIONS_TOPIC: "0.0.777",
+  });
+  const gasItem = (sec: number, label: string, setup: boolean) => ({
+    txId: `${ACCOUNT}@${sec}.0`,
+    consensusTimestamp: new Date(sec * 1000).toISOString(),
+    type: "CRYPTOUPDATEACCOUNT",
+    label,
+    feeHbar: "0.00469796",
+    feeUsd: 0.0005,
+    explorerUrl: `https://hashscan.io/mainnet/transaction/${sec}.000000000`,
+    setup,
+  });
+  const details = { totalHbar: "0", totalUsd: 0, setupHbar: "0", setupUsd: 0, operatingHbar: "0", operatingUsd: 0, count: 3, truncated: false, categories: [], items: [gasItem(30, "Staking (node 3)", false), gasItem(20, "Account update", true), gasItem(10, "Staking (node 5)", false)] };
+
+  it("returns a staking row per executed stake decision, linked to it, ordered and paged with the rest", async () => {
+    const db = openDb(":memory:");
+    const id = insertDecision(db, { cycleId: "c1", env: "mainnet", action: "stake_hbar" });
+    updateDecisionOutcome(db, id, `executed: staked to node 3, tx ${ACCOUNT}@30.0`, "ok");
+    db.prepare(`UPDATE decisions SET hcs_topic = '0.0.777', hcs_seq = 42 WHERE id = ?`).run(id);
+    insertEntry(db, { ts: new Date(25_000).toISOString(), env: "mainnet", kind: "revenue", chain: "hedera", asset: "USDC", amount: "1.000000", usdValue: 1 });
+    const app = createApp({ cfg, db, upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { mainnet: { current: () => 0, currentHbar: () => "0", details: () => details } } });
+    const all = (await request(app).get("/api/entries?env=mainnet")).body;
+    expect(all.map((r: any) => r.kind)).toEqual(["staking", "revenue", "setup_cost"]);
+    expect(all[0]).toMatchObject({ chain: "hedera", asset: "HBAR", amount: "-0.00469796", usdValue: -0.0005, note: "Staking (node 3)", txId: `${ACCOUNT}@30.0`, decisionId: id, hcsTopic: "0.0.777", hcsSeq: 42, gasType: "CRYPTOUPDATEACCOUNT" });
+    expect(all[0].explorerUrl).toContain("hashscan.io/mainnet/transaction");
+    expect(all[0].hcsMirrorUrl).toContain("/topics/0.0.777/messages/42");
+    const pages = [0, 1, 2].map((o) => request(app).get(`/api/entries?env=mainnet&limit=1&offset=${o}`));
+    const ids = (await Promise.all(pages)).map((r) => r.body[0].id);
+    expect(ids).toEqual(all.map((r: any) => r.id));
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it("omits staking gas items that match no executed decision", async () => {
+    const app = createApp({ cfg, db: openDb(":memory:"), upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { mainnet: { current: () => 0, currentHbar: () => "0", details: () => details } } });
+    const rows = (await request(app).get("/api/entries?env=mainnet")).body;
+    expect(rows.map((r: any) => r.kind)).toEqual(["setup_cost"]);
   });
 });
 

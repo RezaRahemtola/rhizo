@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
-import { listDecisions, type DecisionRow } from "../db/decisions.js";
+import { executedStakes, listDecisions, type DecisionRow, type ExecutedStake } from "../db/decisions.js";
 import type { Db } from "../db/index.js";
 import { capitalBreakdown, listEntries, summary, type LedgerRow } from "../db/ledger.js";
 import type { BaseBalanceReader } from "../base/balance.js";
@@ -55,16 +55,17 @@ function intParam(v: unknown, name: string, def: number, min: number, max: numbe
   return Math.min(Math.max(Number(v), min), max);
 }
 
-type SetupRow = Omit<LedgerRow, "kind"> & { kind: "setup_cost"; /** Mirror transaction name. */ gasType: string };
+type SyntheticRow = Omit<LedgerRow, "kind"> & { kind: "setup_cost" | "staking"; /** Mirror transaction name. */ gasType: string };
 
 // Synthetic rows from the mirror node; never stored or published. Negative ids cannot collide with DB ids;
 // `id` numbers items oldest-first so existing rows keep their id as newer ones arrive.
-function setupRow(it: GasItem, env: Env, id: number): SetupRow {
+// A staking row points at its decision: `decisionId` plus the decision's HCS topic and sequence.
+function syntheticRow(it: GasItem, env: Env, id: number, stake?: ExecutedStake): SyntheticRow {
   return {
     id,
     ts: it.consensusTimestamp,
     env,
-    kind: "setup_cost",
+    kind: stake ? "staking" : "setup_cost",
     chain: "hedera",
     asset: "HBAR",
     amount: `-${it.feeHbar}`,
@@ -74,11 +75,11 @@ function setupRow(it: GasItem, env: Env, id: number): SetupRow {
     explorerUrl: it.explorerUrl,
     linkStatus: "linked",
     requestId: null,
-    decisionId: null,
+    decisionId: stake?.decisionId ?? null,
     note: it.label,
     gasType: it.type,
-    hcsTopic: null,
-    hcsSeq: null,
+    hcsTopic: stake?.hcsTopic ?? null,
+    hcsSeq: stake?.hcsSeq ?? null,
     model: null,
     upstreamProvider: null,
     upstreamCost: null,
@@ -94,13 +95,13 @@ function setupRow(it: GasItem, env: Env, id: number): SetupRow {
   };
 }
 
-function setupRows(items: GasItem[], env: Env): SetupRow[] {
-  const setup = items.filter((i) => i.setup && Number(i.feeHbar) > 0);
-  return setup.map((it, i) => setupRow(it, env, -(setup.length - i)));
+function syntheticRows(items: GasItem[], env: Env, stakes: Map<string, ExecutedStake>): SyntheticRow[] {
+  const picked = items.filter((i) => Number(i.feeHbar) > 0 && (i.setup || stakes.has(i.txId)));
+  return picked.map((it, i) => syntheticRow(it, env, -(picked.length - i), it.setup ? undefined : stakes.get(it.txId)));
 }
 
-/** Merges setup rows into the newest-first DB order before paging, so offsets stay consistent. */
-export function mergeEntries(dbRows: LedgerRow[], setup: SetupRow[], limit: number, offset: number): (LedgerRow | SetupRow)[] {
+/** Merges synthetic rows into the newest-first DB order before paging, so offsets stay consistent. */
+export function mergeEntries(dbRows: LedgerRow[], setup: SyntheticRow[], limit: number, offset: number): (LedgerRow | SyntheticRow)[] {
   const merged = [...dbRows, ...setup].sort((a, b) => (a.ts === b.ts ? 0 : a.ts < b.ts ? 1 : -1));
   return merged.slice(offset, offset + limit);
 }
@@ -190,7 +191,7 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: GasByEnv, baseBalance
       const env = envOf(q.env);
       const limit = intParam(q.limit, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT);
       const offset = intParam(q.offset, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
-      const setup = setupRows(gas?.[env]?.details?.()?.items ?? [], env);
+      const setup = syntheticRows(gas?.[env]?.details?.()?.items ?? [], env, executedStakes(db, env));
       if (setup.length === 0) return listEntries(db, env, limit, offset).map(entryJson);
       return mergeEntries(listEntries(db, env, limit + offset, 0), setup, limit, offset).map(entryJson);
     }),

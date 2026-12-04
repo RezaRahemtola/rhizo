@@ -123,13 +123,22 @@ export function lastCycleStart(db: Db, env: Env): number | undefined {
   return Number.isNaN(ms) ? undefined : ms;
 }
 
-/** Transaction ids (SDK form 0.0.x@s.n) of executed stake_hbar decisions, mapped to the node staked to. */
-export function executedStakeTxs(db: Db, env: Env): Map<string, number> {
-  const out = new Map<string, number>();
-  const rows = db.prepare(`SELECT outcome FROM decisions WHERE env = ? AND action = 'stake_hbar' AND dry = 0 AND outcome LIKE 'executed: staked to node %'`).all(env) as { outcome: string }[];
-  for (const { outcome } of rows) {
-    const m = /staked to node (\d+), tx (\S+)$/.exec(outcome);
-    if (m) out.set(m[2]!, Number(m[1]));
+export type ExecutedStake = { node: number; decisionId: number; hcsTopic: string | null; hcsSeq: number | null };
+
+/** Executed stake_hbar decisions by transaction id (SDK form 0.0.x@s.n). */
+export function executedStakes(db: Db, env: Env): Map<string, ExecutedStake> {
+  const out = new Map<string, ExecutedStake>();
+  const rows = db
+    .prepare(`SELECT id, outcome, hcs_topic, hcs_seq FROM decisions WHERE env = ? AND action = 'stake_hbar' AND dry = 0 AND outcome LIKE 'executed: staked to node %'`)
+    .all(env) as { id: number; outcome: string; hcs_topic: string | null; hcs_seq: number | null }[];
+  for (const r of rows) {
+    const m = /staked to node (\d+), tx (\S+)$/.exec(r.outcome);
+    if (m) out.set(m[2]!, { node: Number(m[1]), decisionId: r.id, hcsTopic: r.hcs_topic, hcsSeq: r.hcs_seq });
   }
   return out;
+}
+
+/** Transaction ids (SDK form 0.0.x@s.n) of executed stake_hbar decisions, mapped to the node staked to. */
+export function executedStakeTxs(db: Db, env: Env): Map<string, number> {
+  return new Map([...executedStakes(db, env)].map(([tx, s]) => [tx, s.node]));
 }

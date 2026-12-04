@@ -6,7 +6,7 @@ import { EmptyState, ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Pagination, PaginationContent, PaginationEllipsis, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious } from "@/components/ui/pagination";
+import { ListPager } from "@/components/list-pager";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -24,7 +24,7 @@ const ALL = "all";
 
 const PROVIDER_NAME: Record<string, string> = { blockrun: "BlockRun", libertai: "LibertAI" };
 function HcsCell({ row, onChain }: { row: LedgerEntry; onChain: boolean | undefined }) {
-  if (row.kind === "setup_cost") return <span className="text-xs text-muted-foreground">-</span>;
+  if (row.kind === "setup_cost" || row.kind === "staking") return <span className="text-xs text-muted-foreground">-</span>;
   if (row.hcsSeq == null) {
     return (
       <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
@@ -87,7 +87,8 @@ function AmountCell({ row: r }: { row: LedgerEntry }) {
 
 const isCapital = (r: LedgerEntry) => r.kind === "capital_in" || r.kind === "capital_out";
 const isSetup = (r: LedgerEntry) => r.kind === "setup_cost";
-const hasDetails = (r: LedgerEntry) => !!r.saleStatus || isCapital(r) || isSetup(r);
+const isStaking = (r: LedgerEntry) => r.kind === "staking";
+const hasDetails = (r: LedgerEntry) => !!r.saleStatus || isCapital(r) || isSetup(r) || isStaking(r);
 
 function TxLink({ url, tx, pending }: { url: string | null | undefined; tx: string | null | undefined; pending?: string }) {
   const href = httpsOnly(url);
@@ -197,6 +198,38 @@ function SetupDetails({ row: r }: { row: LedgerEntry }) {
   );
 }
 
+function StakingDetails({ row: r }: { row: LedgerEntry }) {
+  const node = /\(node (\d+)\)/.exec(r.note ?? "")?.[1];
+  const decision = httpsOnly(r.hcsMirrorUrl) ?? httpsOnly(r.hcsExplorerUrl);
+  return (
+    <>
+      <SubRow label="Node">
+        <span className="font-mono text-xs">{node ?? "-"}</span>
+      </SubRow>
+      <SubRow label="Fee" amount={`${plainAmount(r.amount)} ${r.asset}`} />
+      <SubRow label="Fee in USD" amount={exact(Math.abs(r.usdValue))}>
+        <span className="text-xs text-muted-foreground">at today's rate</span>
+      </SubRow>
+      <SubRow label="Transaction">
+        <TxLink url={r.explorerUrl} tx={r.txId} />
+      </SubRow>
+      <SubRow label="Decision">
+        {r.hcsSeq == null ? (
+          <span className="text-xs text-muted-foreground">HCS: queued</span>
+        ) : decision ? (
+          <ExternalLink href={decision} className="font-mono text-xs">
+            #{r.decisionId} (HCS #{r.hcsSeq})
+          </ExternalLink>
+        ) : (
+          <span className="font-mono text-xs">
+            #{r.decisionId} (HCS #{r.hcsSeq})
+          </span>
+        )}
+      </SubRow>
+    </>
+  );
+}
+
 function LedgerRow({ row: r, onChain, open, onToggle }: { row: LedgerEntry; onChain: boolean | undefined; open: boolean; onToggle: () => void }) {
   const details = hasDetails(r);
   const panel = `ledger-details-${r.id}`;
@@ -223,7 +256,7 @@ function LedgerRow({ row: r, onChain, open, onToggle }: { row: LedgerEntry; onCh
           </time>
         </TableCell>
         <TableCell>
-          {isSetup(r) ? (r.note ? `Setup costs (${r.note})` : "Setup costs") : (KIND_LABEL[r.kind] ?? r.kind)}
+          {isSetup(r) ? (r.note ? `Setup costs (${r.note})` : "Setup costs") : isStaking(r) ? (r.note ?? "Staking") : (KIND_LABEL[r.kind] ?? r.kind)}
           {r.saleStatus && r.saleStatus !== "final" && <span className="ml-1 text-xs text-muted-foreground">({r.saleStatus.replace("_", " ")})</span>}
           {r.model && <span className="block font-mono text-xs text-muted-foreground">{r.model}</span>}
         </TableCell>
@@ -245,7 +278,7 @@ function LedgerRow({ row: r, onChain, open, onToggle }: { row: LedgerEntry; onCh
         <TableRow id={panel} className="bg-muted/30 hover:bg-muted/30">
           <TableCell colSpan={8} className="py-1 pl-3 whitespace-normal">
             {/* Sticky and viewport-wide so the sub-rows stay in view while the table scrolls sideways. */}
-            <ul className="sticky left-0 w-[min(100%,calc(100vw-4rem))] pl-8">{r.saleStatus ? <SaleDetails row={r} /> : isSetup(r) ? <SetupDetails row={r} /> : <CapitalDetails row={r} onChain={onChain} />}</ul>
+            <ul className="sticky left-0 w-[min(100%,calc(100vw-4rem))] pl-8">{r.saleStatus ? <SaleDetails row={r} /> : isSetup(r) ? <SetupDetails row={r} /> : isStaking(r) ? <StakingDetails row={r} /> : <CapitalDetails row={r} onChain={onChain} />}</ul>
           </TableCell>
         </TableRow>
       )}
@@ -254,55 +287,6 @@ function LedgerRow({ row: r, onChain, open, onToggle }: { row: LedgerEntry; onCh
 }
 
 const SETUP_KIND = "setup_cost";
-
-// Page numbers with the first, last and current +-1 always shown; gaps collapse to an ellipsis.
-function pageItems(page: number, total: number): (number | "gap")[] {
-  const keep = [...new Set([1, total, page - 1, page, page + 1])].filter((p) => p >= 1 && p <= total).sort((a, b) => a - b);
-  const out: (number | "gap")[] = [];
-  keep.forEach((p, i) => {
-    const prev = keep[i - 1];
-    if (prev !== undefined && p - prev === 2) out.push(prev + 1);
-    else if (prev !== undefined && p - prev > 2) out.push("gap");
-    out.push(p);
-  });
-  return out;
-}
-
-function LedgerPager({ page, count, onPage }: { page: number; count: number; onPage: (p: number) => void }) {
-  const pages = Math.ceil(count / PAGE_SIZE);
-  const from = (page - 1) * PAGE_SIZE + 1;
-  const to = Math.min(page * PAGE_SIZE, count);
-  return (
-    <div className="flex flex-col items-center justify-between gap-3 px-5 sm:flex-row">
-      <p className="text-sm text-muted-foreground tabular" aria-live="polite">
-        Showing {from}–{to} of {count}
-      </p>
-      {pages > 1 && (
-        <Pagination className="mx-0 w-auto">
-          <PaginationContent>
-            <PaginationItem>
-              <PaginationPrevious disabled={page === 1} onClick={() => onPage(page - 1)} />
-            </PaginationItem>
-            {pageItems(page, pages).map((p, i) => (
-              <PaginationItem key={p === "gap" ? `gap-${i}` : p}>
-                {p === "gap" ? (
-                  <PaginationEllipsis />
-                ) : (
-                  <PaginationLink isActive={p === page} aria-label={`Go to page ${p}`} onClick={() => onPage(p)}>
-                    {p}
-                  </PaginationLink>
-                )}
-              </PaginationItem>
-            ))}
-            <PaginationItem>
-              <PaginationNext disabled={page === pages} onClick={() => onPage(page + 1)} />
-            </PaginationItem>
-          </PaginationContent>
-        </Pagination>
-      )}
-    </div>
-  );
-}
 
 function KindFilter({ kinds, hidden, onToggle }: { kinds: string[]; hidden: ReadonlySet<string>; onToggle: (kind: string) => void }) {
   const shown = kinds.length - kinds.filter((k) => hidden.has(k)).length;
@@ -450,7 +434,7 @@ export function LedgerTable({ includeSetup, onIncludeSetupChange }: { includeSet
             </TableBody>
           </Table>
         )}
-        {visible.length > 0 && <LedgerPager page={current} count={visible.length} onPage={setPage} />}
+        {visible.length > 0 && <ListPager page={current} count={visible.length} pageSize={PAGE_SIZE} onPage={setPage} />}
       </CardContent>
     </Card>
   );

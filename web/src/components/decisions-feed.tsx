@@ -1,6 +1,7 @@
 import { BrainCircuitIcon, CheckCircle2Icon, ChevronRightIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { EmptyState, ErrorNote } from "@/components/empty-state";
+import { ListPager } from "@/components/list-pager";
 import { ExternalLink } from "@/components/external-link";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -26,6 +27,8 @@ const ACTION_LABEL: Record<string, string> = {
   bridge_to_base: "Bridge to Base",
   hold: "Hold",
 };
+
+const PAGE_SIZE = 3;
 
 type Cycle = { id: string; ts: string; items: Decision[] };
 
@@ -155,11 +158,11 @@ function StepBlock({ items, label, verified }: { items: Decision[]; label?: stri
   );
 }
 
-function CycleItem({ c, verified, open }: { c: Cycle; verified: (d: Decision) => boolean | undefined; open: boolean }) {
+function CycleItem({ c, verified }: { c: Cycle; verified: (d: Decision) => boolean | undefined }) {
   const steps = bySteps(c.items);
   return (
     <li>
-      <details open={open} className="group rounded-lg border">
+      <details className="group rounded-lg border">
         <summary className="flex cursor-pointer list-none items-start gap-2 p-4 select-none [&::-webkit-details-marker]:hidden">
           <ChevronRightIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 transition-transform group-open:rotate-90" />
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -189,7 +192,7 @@ function CycleItem({ c, verified, open }: { c: Cycle; verified: (d: Decision) =>
 
 export function DecisionsFeed() {
   const { env, network } = useNetwork();
-  const q = useDecisions(60);
+  const q = useDecisions(200);
   const mirror = useTopicMessages(network?.decisionsTopic, 50);
   const verified = useMemo(() => {
     const ids = new Map<number, unknown>();
@@ -197,6 +200,15 @@ export function DecisionsFeed() {
     return (d: Decision) => (d.hcsSeq == null || !mirror.data ? undefined : ids.get(d.hcsSeq) === d.id);
   }, [mirror.data]);
   const cycles = useMemo(() => byCycle(q.data ?? []), [q.data]);
+  const [page, setPage] = useState(1);
+  // Resetting during render keeps the first paint of a new network on page 1.
+  const [pageEnv, setPageEnv] = useState(env);
+  if (env !== pageEnv) {
+    setPageEnv(env);
+    setPage(1);
+  }
+  const pages = Math.max(1, Math.ceil(cycles.length / PAGE_SIZE));
+  const current = Math.min(page, pages);
 
   return (
     <Card className="gap-4">
@@ -212,8 +224,8 @@ export function DecisionsFeed() {
           <Skeleton className="h-28 w-full" />
         ) : cycles.length > 0 ? (
           <ol className="flex flex-col gap-3">
-            {cycles.map((c, i) => (
-              <CycleItem key={c.id} c={c} verified={verified} open={i === 0} />
+            {cycles.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE).map((c) => (
+              <CycleItem key={c.id} c={c} verified={verified} />
             ))}
           </ol>
         ) : (
@@ -224,6 +236,7 @@ export function DecisionsFeed() {
             Every decision, including the ones its guardrails block, lands here and on the HCS decisions topic.
           </EmptyState>
         )}
+        {cycles.length > 0 && <ListPager page={current} count={cycles.length} pageSize={PAGE_SIZE} onPage={setPage} />}
       </CardContent>
     </Card>
   );

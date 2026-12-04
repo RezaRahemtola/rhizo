@@ -119,7 +119,8 @@ export type LedgerKind =
   | "capital_out"
   | "sale"
   | "owner_sale"
-  | "setup_cost";
+  | "setup_cost"
+  | "staking";
 
 type HcsLinks = { hcsTopic: string | null; hcsSeq: number | null; hcsExplorerUrl: string | null; hcsMirrorUrl: string | null };
 
@@ -153,7 +154,7 @@ export type LedgerEntry = HcsLinks & {
   refundExplorerUrl?: string | null;
   margin?: string | null;
   saleStatus?: "pending" | "final" | "refund_owed" | null;
-  /** Setup cost rows only: mirror transaction name. */
+  /** Setup cost and staking rows: mirror transaction name. */
   gasType?: string;
 };
 
