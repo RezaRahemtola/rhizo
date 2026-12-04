@@ -166,6 +166,18 @@ describe("summary owner split", () => {
   });
 });
 
+describe("summary legacy upstream cost without request id", () => {
+  it("counts it as an external cost even when owner_revenue rows have request ids", () => {
+    insertEntry(db, { env: "mainnet", kind: "owner_revenue", chain: "hedera", asset: "USDC", amount: "0.006000", usdValue: 0.006, requestId: "owner-1" });
+    insertEntry(db, { env: "mainnet", kind: "upstream_cost", chain: "base", asset: "USDC", amount: "-0.002000", usdValue: -0.002, requestId: "owner-1" });
+    insertEntry(db, { env: "mainnet", kind: "upstream_cost", chain: "base", asset: "USDC", amount: "-0.004000", usdValue: -0.004 });
+    insertEntry(db, { env: "mainnet", kind: "hedera_fee", chain: "hedera", asset: "HBAR", amount: "-0.001", usdValue: -0.001 });
+    const s = summary(db, "mainnet");
+    expect(s.costsUsd).toBe(0.005);
+    expect(s.ownerCostUsd).toBe(0.002);
+  });
+});
+
 describe("sale HCS message", () => {
   it("is compact, carries amounts and tx ids, and marks a computed cost", () => {
     const id = beginSale(db, start({ provider: "libertai", model: "zai/glm-5.3-flash" }));

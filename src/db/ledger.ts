@@ -217,9 +217,12 @@ export function summary(db: Db, env: Env): Summary {
   const revenueUsd = round6(
     sum("kind IN ('revenue', 'sale')") - sumAbs(`kind = 'refund' AND (note IS NULL OR NOT ${ownerNote})`),
   );
-  const ownerLegacyCost = `kind = 'upstream_cost' AND request_id IN (SELECT request_id FROM ledger_entries WHERE kind = 'owner_revenue' AND request_id IS NOT NULL)`;
+  // NULL request_ids must stay out of IN / NOT IN (three-valued logic would drop the row from both sides).
+  const ownerRequestIds = `(SELECT request_id FROM ledger_entries WHERE kind = 'owner_revenue' AND request_id IS NOT NULL)`;
+  const ownerLegacyCost = `kind = 'upstream_cost' AND request_id IS NOT NULL AND request_id IN ${ownerRequestIds}`;
+  const notOwnerLegacyCost = `(kind <> 'upstream_cost' OR request_id IS NULL OR request_id NOT IN ${ownerRequestIds})`;
   const costsUsd = round6(
-    sumAbs(`kind IN ('upstream_cost','agent_inference_cost','hedera_fee','trading_fee','bridge','swap') AND NOT (${ownerLegacyCost})`) +
+    sumAbs(`kind IN ('upstream_cost','agent_inference_cost','hedera_fee','trading_fee','bridge','swap') AND ${notOwnerLegacyCost}`) +
       sumText("upstream_cost", "kind = 'sale'"),
   );
   const ownerRevenueUsd = round6(sum("kind IN ('owner_revenue', 'owner_sale')") - sumAbs(`kind = 'refund' AND ${ownerNote}`));
