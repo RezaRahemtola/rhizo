@@ -54,6 +54,7 @@ function ActionRow({ d, verified }: { d: Decision; verified: boolean | undefined
             {rejected ? "blocked by guard" : "guard ok"}
           </Badge>
         )}
+        {d.dry && <Badge variant="outline">dry run, not executed</Badge>}
         {d.outcome && <Badge variant="secondary">{d.outcome.length > 60 ? `${d.outcome.slice(0, 60)}…` : d.outcome}</Badge>}
       </div>
       {rejected && <p className="text-xs text-muted-foreground">{d.guardResult}</p>}

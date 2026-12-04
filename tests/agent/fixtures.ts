@@ -17,6 +17,7 @@ export function state(over: Partial<AgentState> = {}): AgentState {
     ],
     bestNodeId: 3,
     bridge: { amountUsdc: 10, feeHbar: 61.3, feeUsd: 3.07, feeShare: 0.312, at: "2026-12-04T12:00:00.000Z" },
+    swapGasHbar: 0.35,
     counters: { swapsToday: 0, lastStakeAt: null },
     errors: [],
     ...over,

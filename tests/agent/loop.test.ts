@@ -6,6 +6,7 @@ import { stateText } from "../../src/agent/prompt.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { listDecisions } from "../../src/db/decisions.js";
 import { createHash } from "node:crypto";
+import { encodeDecision } from "../../src/hcs/encode.js";
 import { state } from "./fixtures.js";
 
 let db: Db;
@@ -68,6 +69,12 @@ describe("runCycle", () => {
     expect(calls).toEqual(["publish:1"]);
     expect(rows()[0]).toMatchObject({ guardResult: "ok", outcome: "dry run: not executed" });
     expect(JSON.parse(rows()[0]!.params!)).toMatchObject({ dry_run: true });
+    expect(rows()[0]!.dry).toBe(true);
+  });
+
+  it("marks live decisions as not dry", async () => {
+    await runCycle(deps([{ type: "stake_hbar", nodeId: 3, reason: "" }]));
+    expect(rows()[0]!.dry).toBe(false);
   });
 
   it("does not execute when publishing fails", async () => {
@@ -80,6 +87,7 @@ describe("runCycle", () => {
     );
     expect(calls).toEqual([]);
     expect(rows()[0]!.outcome).toMatch(/^not executed: publish failed: hcs down/);
+    expect(JSON.parse(encodeDecision(rows()[0]!))).toMatchObject({ out: expect.stringMatching(/^not executed: publish failed/) });
   });
 
   it("records a hold for a hold-only cycle and publishes it", async () => {

@@ -45,6 +45,7 @@ const decision: DecisionRow = {
   escalation: null,
   firstModel: null,
   firstReasoning: null,
+  dry: false,
   params: JSON.stringify({ market: "ETH", px: 3500.5, edge: 0.07 }),
   reasoning: "edge above threshold",
   inputsDigest: null,
@@ -105,6 +106,14 @@ describe("encodeDecision", () => {
     expect(JSON.parse(encodeDecision({ ...decision, model: "deepseek/deepseek-reasoner", escalation: "unsure" }))).toMatchObject({ m: "deepseek/deepseek-reasoner", esc: 1 });
     const plain = JSON.parse(encodeDecision({ ...decision, model: "nvidia/nemotron-3-super-120b" }));
     expect(plain.esc).toBeUndefined();
+  });
+
+  it("flags dry runs and carries the outcome of a late publish", () => {
+    const m = JSON.parse(encodeDecision({ ...decision, dry: true, outcome: "dry run: not executed" }));
+    expect(m).toMatchObject({ dry: 1, out: "dry run: not executed" });
+    const live = JSON.parse(encodeDecision({ ...decision, dry: false, outcome: null }));
+    expect(live.dry).toBeUndefined();
+    expect(live.out).toBeUndefined();
   });
 
   it("includes act, p, px and edge", () => {

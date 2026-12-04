@@ -172,6 +172,8 @@ export type TreasuryState = {
   staking: { stakedNodeId: number | null; pendingRewardHbar: number; declineReward: boolean; stakePeriodStart: string | null } | null;
   nodes: { nodeId: number; description: string; rewardRateStart: number }[];
   bestNodeId: number | null;
+  /** Made in dry run mode: never executed. */
+  dry: boolean;
   bridge: { amountUsdc: number; feeHbar: number; feeUsd: number; feeShare: number; at: string } | null;
   counters: { swapsToday: number; lastStakeAt: string | null };
   errors: string[];

@@ -14,6 +14,8 @@ export type Limits = {
   stakeIntervalMs: number;
   bridgeMaxFeeShare: number;
   baseRunwayDaysForBridge: number;
+  /** Largest estimated swap gas / swap value. */
+  maxSwapGasShare: number;
 };
 
 export const DEFAULT_LIMITS: Limits = {
@@ -25,6 +27,7 @@ export const DEFAULT_LIMITS: Limits = {
   stakeIntervalMs: 24 * 3600_000,
   bridgeMaxFeeShare: 0.03,
   baseRunwayDaysForBridge: 3,
+  maxSwapGasShare: 0.02,
 };
 
 export type GuardResult = { ok: true } | { ok: false; reason: string };
@@ -64,6 +67,12 @@ export function checkAction(a: Action, s: AgentState, l: Limits = DEFAULT_LIMITS
       if (s.counters.swapsToday >= l.maxSwapsPerDay) return no(`${s.counters.swapsToday} swaps today, max ${l.maxSwapsPerDay}`);
       const usd = a.type === "swap_hbar_to_usdc" ? amount * s.prices.chainlinkHbarUsd! : amount;
       if (usd > l.maxSwapUsd) return no(`swap of ${fmt(usd, 2)} USD exceeds max ${l.maxSwapUsd} USD`);
+      const gasUsd = s.swapGasHbar * s.prices.chainlinkHbarUsd!;
+      if (gasUsd > usd * l.maxSwapGasShare) {
+        return no(
+          `swap gas ~${fmt(s.swapGasHbar, 3)} HBAR (~${fmt(gasUsd, 3)} USD) is ${fmt((gasUsd / usd) * 100, 1)}% of the ${fmt(usd, 2)} USD swap, max ${l.maxSwapGasShare * 100}% (minimum swap ~${fmt(gasUsd / l.maxSwapGasShare, 2)} USD)`,
+        );
+      }
       if (a.type === "swap_hbar_to_usdc") {
         if (s.hedera.hbar - amount < l.minHbarReserve) {
           return no(`would leave ${fmt(s.hedera.hbar - amount, 2)} HBAR, reserve is ${l.minHbarReserve} HBAR`);

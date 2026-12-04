@@ -25,6 +25,8 @@ export type AgentState = {
   nodes: NodeInfo[];
   bestNodeId: number | null;
   bridge: BridgeQuote | null;
+  /** Expected Hedera fee of one SaucerSwap swap, in HBAR. */
+  swapGasHbar: number;
   counters: { swapsToday: number; lastStakeAt: string | null };
   /** Observation failures, shown to the model. */
   errors: string[];

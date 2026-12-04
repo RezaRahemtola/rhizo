@@ -36,6 +36,7 @@ export function openDb(path: string): Db {
   ]) {
     addColumnIfMissing(db, "ledger_entries", col, "TEXT");
   }
+  addColumnIfMissing(db, "decisions", "dry", "INTEGER NOT NULL DEFAULT 0");
   db.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_tx ON ledger_entries (tx_id)`);
   return db;
 }

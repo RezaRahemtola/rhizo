@@ -116,6 +116,7 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
       escalation: escalation?.reason,
       firstModel: escalation?.firstModel,
       firstReasoning: escalation?.firstReasoning,
+      dry: deps.dryRun,
     });
 
     let hcsSeq: number | undefined;

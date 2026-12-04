@@ -37,6 +37,13 @@ describe("checkAction", () => {
     expect(reason(check({ type: "swap_hbar_to_usdc", hbar: 500, reason: "" }, s))).toMatch(/25 USD exceeds/);
   });
 
+  it("rejects a swap whose gas exceeds the share of its value", () => {
+    const r = reason(check({ type: "swap_usdc_to_hbar", usdc: 0.5, reason: "" }));
+    expect(r).toMatch(/swap gas ~0\.35 HBAR \(~0\.017 USD\) is 3\.5% of the 0\.5 USD swap, max 2% \(minimum swap ~0\.87 USD\)/);
+    expect(check({ type: "swap_usdc_to_hbar", usdc: 1, reason: "" })).toEqual({ ok: true });
+    expect(check({ type: "swap_usdc_to_hbar", usdc: 0.5, reason: "" }, state(), { ...DEFAULT_LIMITS, maxSwapGasShare: 0.05 })).toEqual({ ok: true });
+  });
+
   it("caps swaps per day", () => {
     const s = state({ counters: { swapsToday: 4, lastStakeAt: null } });
     expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 1, reason: "" }, s))).toMatch(/4 swaps today/);

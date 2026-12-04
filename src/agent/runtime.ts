@@ -11,7 +11,7 @@ import { DEFAULT_LIMITS, type Limits } from "./guards.js";
 import { gatewayInference } from "./inference.js";
 import { decide, decideWithEscalation, type CompleteFn } from "./llm.js";
 import type { LoopDeps } from "./loop.js";
-import { observe } from "./observe.js";
+import { DEFAULT_SWAP_GAS_HBAR, observe } from "./observe.js";
 import type { AgentState } from "./state.js";
 import { createTreasuryExecutor } from "./tools.js";
 
@@ -22,6 +22,14 @@ export function gasUsdSince(gas: GasSource | undefined, sinceMs: number): number
   const d = gas?.details?.();
   if (!d) return null;
   return Math.round(d.items.filter((i) => Date.parse(i.consensusTimestamp) >= sinceMs).reduce((s, i) => s + i.feeUsd, 0) * 1e6) / 1e6;
+}
+
+/** Mean fee of the most recent contract calls (the swaps) the gas tracker has seen; null with none. */
+export function recordedSwapGasHbar(gas: GasSource | undefined, last = 10): number | null {
+  const items = (gas?.details?.()?.items ?? []).filter((i) => i.type === "CONTRACTCALL" && Number(i.feeHbar) > 0);
+  const recent = items.sort((a, b) => Date.parse(b.consensusTimestamp) - Date.parse(a.consensusTimestamp)).slice(0, last);
+  if (recent.length === 0) return null;
+  return recent.reduce((s, i) => s + Number(i.feeHbar), 0) / recent.length;
 }
 
 /** Wires the treasury agent for Hedera mainnet; the agent's Base wallet pays its escalated reasoning. */
@@ -47,6 +55,7 @@ export function createAgentRuntime(
       readBase: opts.baseBalance ? () => opts.baseBalance!.get() : undefined,
       quoteBridgeFee: (amount, receiver) => quoteBridgeFeeTinybar(evm, amount, receiver),
       gasUsd24h: () => gasUsdSince(opts.gas, Date.now() - 24 * 3600_000),
+      swapGasHbar: () => recordedSwapGasHbar(opts.gas),
       bridgeCache,
     });
   // Resolved on first use, so a bad AGENT_MODEL or AGENT_ESCALATION_MODEL fails the cycle rather than the server boot.

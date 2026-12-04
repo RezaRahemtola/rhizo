@@ -113,6 +113,9 @@ export function encodeDecision(row: DecisionRow): string {
     d: row.inputsDigest,
     m: row.model,
     esc: row.escalation ? 1 : undefined,
+    dry: row.dry ? 1 : undefined,
+    // Set when the message is published after its cycle ended, e.g. from a backlog.
+    out: row.outcome,
     why: row.reasoning,
   });
 }

@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { observe, type ObserveDeps } from "../../src/agent/observe.js";
+import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
+import { stateText, systemPrompt } from "../../src/agent/prompt.js";
+import { recordedSwapGasHbar } from "../../src/agent/runtime.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { insertDecision } from "../../src/db/decisions.js";
 import { insertEntry } from "../../src/db/ledger.js";
@@ -50,6 +53,23 @@ describe("observe", () => {
     expect(s.bridge).toMatchObject({ amountUsdc: 12.5, feeHbar: 61.3 });
     expect(s.counters.swapsToday).toBe(1);
     expect(s.errors).toEqual([]);
+  });
+
+  it("uses the recorded swap gas, else 0.35 HBAR, and states it in the prompt", async () => {
+    expect((await observe(deps())).swapGasHbar).toBe(0.35);
+    expect((await observe(deps({ swapGasHbar: () => null }))).swapGasHbar).toBe(0.35);
+    const s = await observe(deps({ swapGasHbar: () => 0.32 }));
+    expect(s.swapGasHbar).toBe(0.32);
+    expect(stateText(s)).toMatch(/A swap costs about 0\.32 HBAR \(~\$0\.015\) in gas/);
+    expect(systemPrompt(DEFAULT_LIMITS)).toMatch(/gas of the swap must be at most 2% of the swap value/);
+  });
+
+  it("averages recent contract-call fees as the swap gas", () => {
+    const item = (type: string, feeHbar: string, h: number) => ({ type, feeHbar, consensusTimestamp: new Date(NOW - h * 3600_000).toISOString() });
+    const gas = { details: () => ({ items: [item("CONTRACTCALL", "0.3", 1), item("CONTRACTCALL", "0.4", 2), item("CONSENSUSSUBMITMESSAGE", "0.0008", 1)] }) } as any;
+    expect(recordedSwapGasHbar(gas)).toBeCloseTo(0.35);
+    expect(recordedSwapGasHbar({ details: () => ({ items: [] }) } as any)).toBeNull();
+    expect(recordedSwapGasHbar(undefined)).toBeNull();
   });
 
   it("records failed reads as errors and keeps going", async () => {

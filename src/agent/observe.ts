@@ -5,6 +5,8 @@ import { bestNode, type AccountInfo, type NodeInfo } from "../treasury/mirror.js
 import { midHbarUsd, type PoolState } from "../treasury/saucerswap.js";
 import type { AgentState } from "./state.js";
 
+export const DEFAULT_SWAP_GAS_HBAR = 0.35;
+
 export type ObserveDeps = {
   db: Db;
   account: string;
@@ -17,6 +19,8 @@ export type ObserveDeps = {
   quoteBridgeFee?: (usdcAtomic: bigint, receiver: `0x${string}`) => Promise<bigint>;
   /** Hedera fees paid by the account over the last 24 h, in USD. */
   gasUsd24h?: () => number | null;
+  /** Expected HBAR fee of one swap; DEFAULT_SWAP_GAS_HBAR applies when absent or null. */
+  swapGasHbar?: () => number | null;
   /** Holds the bridge quote between cycles; it is refreshed at most once a day. */
   bridgeCache?: { value?: BridgeQuote };
   now?: () => number;
@@ -127,6 +131,7 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
     nodes: nodes ?? [],
     bestNodeId: nodes ? (bestNode(nodes)?.nodeId ?? null) : null,
     bridge,
+    swapGasHbar: deps.swapGasHbar?.() ?? DEFAULT_SWAP_GAS_HBAR,
     counters: decisionCounters(deps.db, now),
     errors,
   };

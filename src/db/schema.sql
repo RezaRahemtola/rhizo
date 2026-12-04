@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS decisions (
   model TEXT,
   escalation TEXT,
   first_model TEXT,
-  first_reasoning TEXT
+  first_reasoning TEXT,
+  dry INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS capital_cursor (
