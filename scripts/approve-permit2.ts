@@ -28,7 +28,8 @@ if (upto.extra?.assetTransferMethod !== undefined && upto.extra.assetTransferMet
 }
 
 const tx = createPermit2ApprovalTx(BASE_USDC);
-const { args } = decodeFunctionData({ abi: erc20Abi, data: tx.data });
+const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data: tx.data });
+if (functionName !== "approve") throw new Error(`approval calldata calls ${functionName}, not approve`);
 const [spender, amount] = args as [string, bigint];
 if (getAddress(spender) !== getAddress(CANONICAL_PERMIT2)) throw new Error(`spender ${spender} is not the canonical Permit2`);
 if (getAddress(tx.to) !== getAddress(BASE_USDC)) throw new Error(`approval target ${tx.to} is not Base USDC`);

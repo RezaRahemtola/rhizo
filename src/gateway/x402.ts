@@ -1,4 +1,5 @@
 import { HTTPFacilitatorClient, x402ResourceServer, type FacilitatorClient } from "@x402/core/server";
+import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { paymentMiddleware } from "@x402/express";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import type { RequestHandler } from "express";
@@ -14,8 +15,6 @@ export type SettledPayment = {
   txId: string;
   amountAtomic: bigint;
   requestId: string;
-  /** Set for metered models when the upstream was paid. */
-  upstreamCostAtomic?: bigint;
 };
 
 export const USDC_ID: Record<Env, string> = { testnet: "0.0.429274", mainnet: "0.0.456858" };
@@ -24,6 +23,50 @@ export const FACILITATOR_URL: Record<Env, string> = {
   mainnet: "https://api.blocky402.com",
 };
 export const CAIP2: Record<Env, `hedera:${Env}`> = { testnet: "hedera:testnet", mainnet: "hedera:mainnet" };
+
+export type UpfrontSettlement = { network: Env; payer: string; txId: string; amountAtomic: bigint };
+
+// Upfront payments settle before the handler, which gets no payment info from the middleware.
+// The afterSettle hook stores the result under the signed payload, and the handler reads it back
+// from the PAYMENT-SIGNATURE header it carries. Entries are taken once and expire.
+const UPFRONT_TTL_MS = 10 * 60_000;
+const upfront = new Map<string, UpfrontSettlement & { at: number }>();
+
+function payloadKey(payload: unknown): string {
+  return JSON.stringify(payload ?? null);
+}
+
+export function rememberUpfrontSettlement(payload: unknown, s: UpfrontSettlement): void {
+  const now = Date.now();
+  for (const [k, v] of upfront) if (now - v.at > UPFRONT_TTL_MS) upfront.delete(k);
+  upfront.set(payloadKey(payload), { ...s, at: now });
+}
+
+export function takeUpfrontSettlement(paymentSignatureHeader: string | undefined): UpfrontSettlement | undefined {
+  if (!paymentSignatureHeader) return undefined;
+  let key: string;
+  try {
+    key = payloadKey(decodePaymentSignatureHeader(paymentSignatureHeader).payload);
+  } catch {
+    return undefined;
+  }
+  const hit = upfront.get(key);
+  if (!hit) return undefined;
+  upfront.delete(key);
+  const { at: _, ...s } = hit;
+  return s;
+}
+
+/** Amount the client signed for, from its PAYMENT-SIGNATURE header. */
+export function signedAmount(paymentSignatureHeader: string | undefined): bigint | undefined {
+  if (!paymentSignatureHeader) return undefined;
+  try {
+    const amount = decodePaymentSignatureHeader(paymentSignatureHeader).accepted?.amount;
+    return typeof amount === "string" && /^\d+$/.test(amount) ? BigInt(amount) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 // res.locals keys set by the validation middleware in app.ts.
 export type GatewayLocals = { body: ChatBody; model: ModelSpec; requestId: string };
@@ -74,6 +117,13 @@ function registerHollowAccountHints(server: x402ResourceServer): void {
 
 type Dispatch = { available: Env[]; bySet: Map<string, RequestHandler> };
 
+export type PaymentFlow = "authorization" | "upfront";
+
+// Metered models settle before the handler, so the upstream is only paid once the customer has paid.
+export function flowFor(model: Pick<ModelSpec, "billing">): PaymentFlow {
+  return model.billing === "metered" ? "upfront" : "authorization";
+}
+
 // One x402ResourceServer holds a facilitator client per network and routes verify/settle by the
 // network of the matched requirement. Route options cannot be filtered per request, so one
 // middleware per network subset is built and the model picks which one runs.
@@ -90,6 +140,16 @@ async function buildDispatchUnsafe(
   );
   for (const n of configured) server.register(CAIP2[n], new ExactHederaScheme());
   registerHollowAccountHints(server);
+  server.onAfterSettle(async ({ phase, result, paymentPayload, requirements }) => {
+    const network = envOfNetwork(requirements.network);
+    if (phase !== "before-handler" || !result.success || !network) return;
+    rememberUpfrontSettlement(paymentPayload.payload, {
+      network,
+      payer: result.payer ?? "",
+      txId: result.transaction,
+      amountAtomic: BigInt(requirements.amount),
+    });
+  });
   try {
     await server.initialize();
   } catch (err) {
@@ -99,11 +159,12 @@ async function buildDispatchUnsafe(
   const available = configured.filter((n) => server.getSupportedKind(2, CAIP2[n], "exact") !== undefined);
 
   const bySet = new Map<string, RequestHandler>();
-  for (const set of subsets(available)) {
+  for (const set of subsets(available)) for (const flow of ["authorization", "upfront"] as const) {
     const accepts = set.map((n) => ({
       scheme: "exact",
       network: CAIP2[n],
       payTo: cfg.hedera[n]!.account,
+      ...(flow === "upfront" ? { extra: { paymentFlow: "upfront" } } : {}),
       price: async (ctx: { adapter: { getBody?(): unknown } }) => {
         // The body was already validated and quoted by app.ts; normalizing again is idempotent.
         const { body, model } = normalizeBody(ctx.adapter.getBody?.(), n);
@@ -111,7 +172,7 @@ async function buildDispatchUnsafe(
       },
     }));
     bySet.set(
-      set.join(","),
+      `${flow}:${set.join(",")}`,
       paymentMiddleware(
         { "POST /v1/chat/completions": { accepts, description: "OpenAI-compatible chat completion", mimeType: "application/json" } },
         server,
@@ -177,7 +238,7 @@ export async function buildPaymentMiddleware(
     const { available, bySet } = current;
     const model = (res.locals as Partial<GatewayLocals>).model;
     const set = available.filter((n) => !model || model.networks.includes(n));
-    const mw = bySet.get(set.join(","));
+    const mw = bySet.get(`${model ? flowFor(model) : "authorization"}:${set.join(",")}`);
     if (!mw) {
       res.status(503).json({ error: { message: "no payment network available for this model", type: "service_unavailable" } });
       return;

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BASE_NETWORK, BASE_USDC, PriceCeilingError, paidFetch, paidRequest } from "../../src/base/x402client.js";
+import { BASE_NETWORK, BASE_USDC, PriceCeilingError, paidFetch, paidRequest, signedPaymentOf } from "../../src/base/x402client.js";
 
 const cfg = { agentKey: `0x${"11".repeat(32)}` as `0x${string}`, baseRpcUrl: "http://127.0.0.1:1" };
 const PAYTO = "0x000000000000000000000000000000000000dEaD";
@@ -115,5 +115,40 @@ describe("paidRequest", () => {
     });
     const out = await paidRequest(cfg, "http://x/", {}, { maxAtomic: 6000n, schemes: ["upto"], fetchImpl: fake as unknown as typeof fetch });
     expect(out.payment).toEqual({ scheme: "upto", authorizedAtomic: 5000n, payTo: PAYTO });
+  });
+
+  it("caps a reported settlement at the authorized amount", async () => {
+    const { fake } = server402([upto("4000")]);
+    const settle = { success: true, transaction: "0xabc", network: BASE_NETWORK, payer: "0x0", amount: "9000" };
+    fake.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const r = new Request(input, init);
+      if (r.headers.get("PAYMENT-SIGNATURE")) {
+        return new Response("{}", { status: 200, headers: { "PAYMENT-RESPONSE": Buffer.from(JSON.stringify(settle)).toString("base64") } });
+      }
+      const body = { x402Version: 2, resource: { url: "http://x/" }, accepts: [upto("4000")] };
+      return new Response(JSON.stringify(body), { status: 402, headers: { "PAYMENT-REQUIRED": Buffer.from(JSON.stringify(body)).toString("base64") } });
+    });
+    const out = await paidRequest(cfg, "http://x/", {}, { maxAtomic: 5000n, schemes: ["upto"], fetchImpl: fake as unknown as typeof fetch });
+    expect(out.payment?.settledAtomic).toBe(4000n);
+  });
+
+  it("tags a failure after signing with the signed payment", async () => {
+    const { fake } = server402([upto("4000")]);
+    fake.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const r = new Request(input, init);
+      if (r.headers.get("PAYMENT-SIGNATURE")) throw new TypeError("fetch failed");
+      const body = { x402Version: 2, resource: { url: "http://x/" }, accepts: [upto("4000")] };
+      return new Response(JSON.stringify(body), { status: 402, headers: { "PAYMENT-REQUIRED": Buffer.from(JSON.stringify(body)).toString("base64") } });
+    });
+    const err = await paidRequest(cfg, "http://x/", {}, { maxAtomic: 5000n, schemes: ["upto"], fetchImpl: fake as unknown as typeof fetch }).catch((e) => e);
+    expect(signedPaymentOf(err)).toEqual({ scheme: "upto", authorizedAtomic: 4000n, payTo: PAYTO });
+  });
+
+  it("does not tag a failure before signing", async () => {
+    const fake = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    });
+    const err = await paidRequest(cfg, "http://x/", {}, { maxAtomic: 5000n, schemes: ["upto"], fetchImpl: fake as unknown as typeof fetch }).catch((e) => e);
+    expect(signedPaymentOf(err)).toBeUndefined();
   });
 });

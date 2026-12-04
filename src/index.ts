@@ -29,6 +29,13 @@ const app = createApp({
   upstream: (model, body, opts) => callUpstream(cfg, model, body, opts),
   payment,
   quote,
+  refund: async (r) => {
+    const out = await settleRefund(db, refunds.send, { ...r, owner: isOwner(cfg.ownerAddresses, r.payer) });
+    console.log(
+      `[refund] ${r.env} request=${r.requestId} charge=${out.chargeAtomic} refund=${out.refundAtomic} tx=${out.txId ?? (out.owed ? "owed" : "none")}`,
+    );
+    return out;
+  },
   onUpstreamCost: (c) => {
     recordUpstreamCost(db, c);
     console.log(`[upstream] ${c.provider} request=${c.requestId} cost=${c.costAtomic} tx=${c.transaction ?? "pending"}`);
@@ -58,20 +65,6 @@ const app = createApp({
     console.log(
       `[settled] ${e.network} request=${e.requestId} payer=${e.payer} tx=${e.txId} amount=${e.amountAtomic}`,
     );
-    if (e.upstreamCostAtomic !== undefined) {
-      void settleRefund(db, refunds.send, {
-        env: e.network,
-        payer: e.payer,
-        paidAtomic: e.amountAtomic,
-        upstreamCostAtomic: e.upstreamCostAtomic,
-        requestId: e.requestId,
-        owner: isOwner(cfg.ownerAddresses, e.payer),
-      }).then((r) =>
-        console.log(
-          `[refund] ${e.network} request=${e.requestId} charge=${r.chargeAtomic} refund=${r.refundAtomic} tx=${r.txId ?? (r.owed ? "owed" : "none")}`,
-        ),
-      );
-    }
   },
 });
 

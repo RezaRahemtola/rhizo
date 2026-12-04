@@ -3,13 +3,18 @@ import { HttpError } from "./errors.js";
 import type { ModelSpec } from "./models.js";
 import { markupAtomic, quoteAtomic, type ChatBody } from "./pricing.js";
 
-export type Quote = (body: ChatBody, model: ModelSpec) => Promise<bigint>;
+export type Quote = ((body: ChatBody, model: ModelSpec) => Promise<bigint>) & {
+  /** Drops a cached quote, e.g. after the upstream asked more than it. */
+  invalidate?: (body: ChatBody, model: ModelSpec) => void;
+};
 
 export type QuoterDeps = {
   /** The upstream's maximum for this body, in atomic USDC. */
   probe: (model: ModelSpec, body: ChatBody) => Promise<bigint>;
   ttlMs?: number;
   now?: () => number;
+  /** Probes allowed at once; cache misses beyond it get 429 without probing. */
+  maxInFlight?: number;
 };
 
 const MAX_ENTRIES = 5000;
@@ -19,20 +24,28 @@ const MAX_ENTRIES = 5000;
 export function createQuoter(deps: QuoterDeps): Quote {
   const ttl = deps.ttlMs ?? 5 * 60_000;
   const now = deps.now ?? Date.now;
+  const maxInFlight = deps.maxInFlight ?? 4;
   const cache = new Map<string, { atomic: bigint; expires: number }>();
+  let inFlight = 0;
+  const keyOf = (body: ChatBody, model: ModelSpec) =>
+    createHash("sha256").update(`${model.upstream}\n${model.upstreamId}\n${JSON.stringify(body)}`).digest("hex");
 
-  return async (body, model) => {
+  const quote: Quote = async (body, model) => {
     if (model.billing === "flat") return quoteAtomic(body, model);
-    const key = createHash("sha256").update(`${model.upstream}\n${model.upstreamId}\n${JSON.stringify(body)}`).digest("hex");
+    const key = keyOf(body, model);
     const t = now();
     const hit = cache.get(key);
     if (hit && hit.expires > t) return hit.atomic;
+    if (inFlight >= maxInFlight) throw new HttpError(429, "too many requests being priced, retry shortly", "rate_limit_exceeded");
     let upstream: bigint;
+    inFlight++;
     try {
       upstream = await deps.probe(model, body);
     } catch (err) {
       console.error(`[quote] ${model.id} probe failed: ${err instanceof Error ? err.message : "unknown error"}`);
       throw new HttpError(503, "could not price this request upstream, try again later", "service_unavailable");
+    } finally {
+      inFlight--;
     }
     const atomic = markupAtomic(upstream);
     if (cache.size >= MAX_ENTRIES) {
@@ -42,6 +55,8 @@ export function createQuoter(deps: QuoterDeps): Quote {
     cache.set(key, { atomic, expires: t + ttl });
     return atomic;
   };
+  quote.invalidate = (body, model) => void cache.delete(keyOf(body, model));
+  return quote;
 }
 
 /** Quotes from the catalog prices alone; for tests and setups without an upstream probe. */

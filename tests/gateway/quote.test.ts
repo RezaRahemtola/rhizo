@@ -46,4 +46,32 @@ describe("createQuoter", () => {
     expect(await quote(body(), metered)).toBe(2400n);
     err.mockRestore();
   });
+
+  it("drops a cached quote on invalidate", async () => {
+    const probe = vi.fn(async () => 2000n);
+    const quote = createQuoter({ probe });
+    await quote(body(), metered);
+    quote.invalidate!(body(), metered);
+    await quote(body(), metered);
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers 429 without probing beyond the in-flight cap; cache hits still pass", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const probe = vi.fn(async () => {
+      await gate;
+      return 2000n;
+    });
+    const quote = createQuoter({ probe, maxInFlight: 1 });
+    const first = quote(body("a"), metered);
+    const e = await quote(body("b"), metered).catch((x) => x);
+    expect(e).toBeInstanceOf(HttpError);
+    expect(e.status).toBe(429);
+    expect(probe).toHaveBeenCalledTimes(1);
+    release();
+    expect(await first).toBe(2400n);
+    expect(await quote(body("a"), metered)).toBe(2400n);
+    expect(await quote(body("b"), metered)).toBe(2400n);
+  });
 });

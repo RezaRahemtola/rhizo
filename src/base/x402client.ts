@@ -36,6 +36,13 @@ export class PriceCeilingError extends Error {
   }
 }
 
+/** Set on errors thrown after a payment was signed: the upstream may have taken up to this amount. */
+export type SignedPayment = { scheme: PayScheme; authorizedAtomic: bigint; payTo: string };
+
+export function signedPaymentOf(err: unknown): SignedPayment | undefined {
+  return (err as { signedPayment?: SignedPayment } | null)?.signedPayment;
+}
+
 export const BASE_NETWORK = "eip155:8453";
 export const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 
@@ -94,6 +101,8 @@ export type PaidRequestOpts = {
   fetchImpl?: typeof fetch;
 };
 
+const min = (a: bigint, b: bigint) => (a < b ? a : b);
+
 // One client per call, so concurrent calls never share payment state.
 export async function paidRequest(
   cfg: Cfg,
@@ -102,6 +111,7 @@ export async function paidRequest(
   opts: PaidRequestOpts,
 ): Promise<{ response: Response; payment?: UpstreamPayment }> {
   let payment: UpstreamPayment | undefined;
+  let signed: SignedPayment | undefined;
   let overCeiling: bigint | undefined;
   const client = baseClient(cfg, opts.schemes)
     .registerPolicy((_v, reqs) => {
@@ -111,6 +121,9 @@ export async function paidRequest(
       const upto = within.filter((r) => r.scheme === "upto");
       return upto.length > 0 ? upto : within;
     })
+    .onAfterPaymentCreation(async ({ selectedRequirements: r }) => {
+      signed = { scheme: r.scheme as PayScheme, authorizedAtomic: BigInt(r.amount), payTo: r.payTo };
+    })
     .onPaymentResponse(async ({ requirements, settleResponse }) => {
       if (settleResponse && !settleResponse.success) return;
       payment = {
@@ -119,7 +132,7 @@ export async function paidRequest(
         payTo: requirements.payTo,
         ...(settleResponse
           ? {
-              settledAtomic: BigInt(settleResponse.amount ?? requirements.amount),
+              settledAtomic: min(BigInt(settleResponse.amount ?? requirements.amount), BigInt(requirements.amount)),
               transaction: settleResponse.transaction || undefined,
             }
           : {}),
@@ -130,6 +143,7 @@ export async function paidRequest(
     return { response, payment };
   } catch (err) {
     if (overCeiling !== undefined) throw new PriceCeilingError(overCeiling, opts.maxAtomic);
+    if (signed && err && typeof err === "object") Object.assign(err, { signedPayment: signed });
     throw err;
   }
 }

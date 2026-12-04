@@ -61,6 +61,17 @@ describe("settleRefund", () => {
     err.mockRestore();
   });
 
+  it("keeps the transaction id on an owed refund when the transfer may have been submitted", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const send = vi.fn(async () => {
+      throw Object.assign(new Error("receipt timeout"), { txId: "0.0.5678@7.8" });
+    });
+    await settleRefund(db, send, input());
+    const [row] = listEntries(db, "mainnet", 10, 0);
+    expect(row).toMatchObject({ note: "refund_owed", linkStatus: "pending", txId: "0.0.5678@7.8" });
+    err.mockRestore();
+  });
+
   it("marks refunds to owner payers so they reduce owner revenue, not revenue", async () => {
     await settleRefund(db, async () => "0.0.1@1.1", input({ owner: true }));
     const [row] = listEntries(db, "mainnet", 10, 0);

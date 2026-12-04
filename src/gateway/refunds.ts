@@ -12,6 +12,10 @@ import { USDC_ID } from "./x402.js";
 export const REFUND_FEE_ATOMIC = 1000n;
 export const REFUND_OWED_NOTE = "refund_owed";
 
+/**
+ * Returns the transaction id. Errors thrown after the transaction id was fixed carry it as `txId`:
+ * the transfer may still have gone through, so a retry must check that receipt first.
+ */
 export type RefundSender = (env: Env, to: string, amountAtomic: bigint) => Promise<string>;
 
 export type RefundInput = {
@@ -51,9 +55,11 @@ export async function settleRefund(db: Db, send: RefundSender, r: RefundInput): 
     console.error(
       `[refund] ${r.env} request=${r.requestId} to=${r.payer} amount=${refund} failed: ${err instanceof Error ? err.message : "unknown error"}`,
     );
+    const txId = (err as { txId?: unknown } | null)?.txId;
     try {
       insertEntry(db, {
         ...base,
+        txId: typeof txId === "string" ? txId : undefined,
         linkStatus: "pending",
         note: ownerNote ? `${ownerNote}; ${REFUND_OWED_NOTE}` : REFUND_OWED_NOTE,
       });
@@ -106,12 +112,18 @@ export function createRefundSender(cfg: Pick<Config, "hedera" | "agentKey">): { 
       clients.set(env, client);
     }
     const amount = Number(amountAtomic);
-    const tx = await new TransferTransaction()
+    const tx = new TransferTransaction()
       .addTokenTransfer(USDC_ID[env], AccountId.fromString(from), -amount)
       .addTokenTransfer(USDC_ID[env], AccountId.fromString(to), amount)
-      .execute(client);
-    await tx.getReceipt(client);
-    return tx.transactionId.toString();
+      .freezeWith(client);
+    const txId = tx.transactionId!.toString();
+    try {
+      const sent = await tx.execute(client);
+      await sent.getReceipt(client);
+    } catch (err) {
+      throw Object.assign(err instanceof Error ? err : new Error(String(err)), { txId });
+    }
+    return txId;
   };
   return { send, close: () => clients.forEach((c) => c.close()) };
 }
