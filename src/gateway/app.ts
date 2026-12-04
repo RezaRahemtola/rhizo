@@ -9,7 +9,7 @@ import type { Db } from "../db/index.js";
 import { SaleReplayError, type SaleFinal, type SaleStart } from "../db/sales.js";
 import { HttpError } from "./errors.js";
 import { buildLlmsTxt } from "./llms.js";
-import { PriceCeilingError, signedPaymentOf } from "../base/x402client.js";
+import { PriceCeilingError, signedPaymentOf, type PayScheme } from "../base/x402client.js";
 import { MODELS, servedMatches, toOpenRouterModel, type ModelSpec } from "./models.js";
 import { failureAmounts, maxUpstreamFor, normalizeBody, settleAmounts, usageCostAtomic } from "./pricing.js";
 import { catalogQuote, type Quote } from "./quote.js";
@@ -89,16 +89,18 @@ function paidNetwork(header: string | undefined): Env | undefined {
 
 const ok = (status: number) => status >= 200 && status < 300;
 
-type UpstreamSpend = { costAtomic: bigint; tx?: string };
+type UpstreamSpend = { costAtomic: bigint; tx?: string; scheme?: PayScheme };
 
-// What the upstream took: its settled amount when reported, else computed from usage (LibertAI
-// formula). A success without payment info counts as the full ceiling.
+// What the upstream took: its settled amount when reported, else the full authorization for `exact`
+// or computed from usage (LibertAI formula) for `upto`. A success without payment info counts as the
+// full ceiling.
 function upstreamSpend(model: ModelSpec, out: UpstreamResult, ceiling: bigint): UpstreamSpend | undefined {
   const p = out.payment;
   if (!p) return ok(out.status) ? { costAtomic: ceiling } : undefined;
-  if (p.settledAtomic !== undefined) return { costAtomic: p.settledAtomic, tx: p.transaction };
+  if (p.settledAtomic !== undefined) return { costAtomic: p.settledAtomic, tx: p.transaction, scheme: p.scheme };
   if (!ok(out.status)) return undefined;
-  return { costAtomic: usageCostAtomic(out.json?.usage ?? {}, model, p.authorizedAtomic) };
+  if (p.scheme === "exact") return { costAtomic: p.authorizedAtomic, scheme: p.scheme };
+  return { costAtomic: usageCostAtomic(out.json?.usage ?? {}, model, p.authorizedAtomic), scheme: p.scheme };
 }
 
 type Outcome = { spend?: UpstreamSpend } & (
@@ -223,7 +225,7 @@ export function createApp(deps: AppDeps): Express {
     } catch (err) {
       const signed = signedPaymentOf(err);
       // Signed but no answer: the upstream may have taken up to the authorization.
-      if (metered && signed) spend = { costAtomic: signed.authorizedAtomic };
+      if (metered && signed) spend = { costAtomic: signed.authorizedAtomic, scheme: signed.scheme };
       if (err instanceof PriceCeilingError) {
         quote.invalidate?.(body, model);
         console.error(`[upstream] ${model.id} request=${requestId}: ${err.message}`);
@@ -332,7 +334,14 @@ export function createApp(deps: AppDeps): Express {
       }
     }
     try {
-      deps.sales.finalize(saleId, { upstreamCostAtomic: spend.costAtomic, upstreamTx: spend.tx, refundAtomic, refundTx, owed });
+      deps.sales.finalize(saleId, {
+        upstreamCostAtomic: spend.costAtomic,
+        upstreamTx: spend.tx,
+        refundAtomic,
+        refundTx,
+        owed,
+        ...(spend.scheme ? { upstreamScheme: spend.scheme } : {}),
+      });
     } catch (err) {
       console.error(
         `[sale] request=${requestId} finalizing sale ${saleId} (customer tx ${settled.txId}, payer ${settled.payer}, paid ${paid}) failed: ${err instanceof Error ? err.message : "unknown error"}; outcome: upstream cost ${spend.costAtomic} tx ${spend.tx ?? "none"}, refund ${refundAtomic} tx ${refundTx ?? "none"}${owed ? " OWED" : ""}`,

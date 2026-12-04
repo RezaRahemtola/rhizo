@@ -27,7 +27,8 @@ export function upstreamRequest(cfg: UpstreamCfg, model: ModelSpec, body: ChatBo
   return { url: `${base}/v1/chat/completions`, body: JSON.stringify({ ...body, model: model.upstreamId }) };
 }
 
-const PAID_SCHEMES = ["upto"] as const;
+// paidRequest prefers `upto` when offered; the probe must pick the same offer.
+const PAID_SCHEMES = ["upto", "exact"] as const;
 
 /** The most the upstream would take for this body, read from its unpaid 402. */
 export async function probeUpstreamPrice(
@@ -47,12 +48,10 @@ export async function probeUpstreamPrice(
   if (res.status !== 402) throw new Error(`probe expected 402, got ${res.status}`);
   const header = res.headers.get("PAYMENT-REQUIRED");
   const required: PaymentRequired = header ? decodePaymentRequiredHeader(header) : JSON.parse(text);
-  const offer = required.accepts?.find(
-    (a) =>
-      (PAID_SCHEMES as readonly string[]).includes(a.scheme) &&
-      a.network === BASE_NETWORK &&
-      a.asset.toLowerCase() === BASE_USDC.toLowerCase(),
+  const onBase = (required.accepts ?? []).filter(
+    (a) => a.network === BASE_NETWORK && a.asset.toLowerCase() === BASE_USDC.toLowerCase(),
   );
+  const offer = PAID_SCHEMES.map((s) => onBase.find((a) => a.scheme === s)).find((a) => a !== undefined);
   if (!offer) throw new Error(`probe found no ${PAID_SCHEMES.join("/")} offer on ${BASE_NETWORK} USDC`);
   return BigInt(offer.amount);
 }

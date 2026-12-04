@@ -8,7 +8,8 @@ import { loadConfig } from "../../src/config.js";
 import { SaleReplayError, type SaleFinal } from "../../src/db/sales.js";
 import { createApp, REFUND_AMOUNT_HEADER, REFUND_TX_HEADER, type SaleHooks } from "../../src/gateway/app.js";
 import { HttpError } from "../../src/gateway/errors.js";
-import { createQuoter, type Quote } from "../../src/gateway/quote.js";
+import { maxUpstreamFor, priceAtomic } from "../../src/gateway/pricing.js";
+import { createQuoter, type Quote, type QuoterDeps } from "../../src/gateway/quote.js";
 import type { UpstreamFn } from "../../src/gateway/upstream.js";
 import { rememberUpfrontSettlement } from "../../src/gateway/x402.js";
 
@@ -91,6 +92,7 @@ describe("metered models (upfront, one sale row)", () => {
       refundAtomic: 4008n,
       refundTx: "0.0.5678@9.9",
       owed: false,
+      upstreamScheme: "upto",
     });
     expect(res.headers[REFUND_TX_HEADER.toLowerCase()]).toBe("0.0.5678@9.9");
     expect(res.headers[REFUND_AMOUNT_HEADER.toLowerCase()]).toBe("4008");
@@ -319,6 +321,56 @@ describe("metered models (upfront, one sale row)", () => {
   });
 });
 
+describe("metered models billed on max_tokens (upstream exact)", () => {
+  const gpt = { model: "openai/gpt-6.2-sol", messages: [{ role: "user", content: "hi" }] };
+  const QUOTE = 2010n;
+  const GPT_PRICE = priceAtomic(QUOTE);
+  const exact = (settled?: bigint, tx?: string) => ({
+    scheme: "exact" as const,
+    authorizedAtomic: QUOTE,
+    ...(settled !== undefined ? { settledAtomic: settled, transaction: tx } : {}),
+    payTo: "0xbr",
+  });
+
+  it("charges price(quote), keeps it all and sends no refund transfer", async () => {
+    const probe = vi.fn<QuoterDeps["probe"]>(async () => QUOTE);
+    const upstream = vi.fn<UpstreamFn>(async () => ({ status: 200, json: { model: "gpt-6.2-sol", usage, choices: [] }, payment: exact(QUOTE, "0xexact") }));
+    const { app, sendRefund, sales } = build(upstream, 0n, createQuoter({ probe }));
+    expect(GPT_PRICE).toBe(5010n);
+    const res = await post(app, gpt, GPT_PRICE).expect(200);
+    const sent = upstream.mock.calls[0]!;
+    expect(sent[1].max_tokens).toBe(4096);
+    expect(probe.mock.calls[0]![1]).toEqual(sent[1]);
+    expect(sent[2].maxPaymentAtomic).toBe(maxUpstreamFor(GPT_PRICE));
+    expect(sent[2].maxPaymentAtomic! >= QUOTE).toBe(true);
+    expect(sendRefund).not.toHaveBeenCalled();
+    expect(sales.finalize).toHaveBeenCalledWith(42, {
+      upstreamCostAtomic: QUOTE,
+      upstreamTx: "0xexact",
+      refundAtomic: 0n,
+      refundTx: undefined,
+      owed: false,
+      upstreamScheme: "exact",
+    });
+    expect(res.headers[REFUND_AMOUNT_HEADER.toLowerCase()]).toBeUndefined();
+  });
+
+  it("counts the full authorization when an exact payment reports no settlement", async () => {
+    const { app, sales, sendRefund } = build(async () => ({ status: 200, json: { model: "gpt-6.2-sol", usage, choices: [] }, payment: exact() }), GPT_PRICE);
+    await post(app, gpt, GPT_PRICE).expect(200);
+    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: QUOTE, refundAtomic: 0n });
+    expect(sendRefund).not.toHaveBeenCalled();
+  });
+
+  it("refunds minus the fixed fee when the upstream fails without settling", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { app, sales, sendRefund } = build(async () => ({ status: 500, json: { error: { message: "boom" } }, payment: exact() }), GPT_PRICE);
+    await post(app, gpt, GPT_PRICE).expect(502);
+    expect(sendRefund).toHaveBeenCalledWith("mainnet", "0.0.77", GPT_PRICE - 3000n);
+    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 0n, refundAtomic: GPT_PRICE - 3000n });
+  });
+});
+
 describe("GET /v1/models", () => {
   it("lists paid models only when mainnet is enabled, with Rhizo's marked-up prices", async () => {
     const both = await request(build(vi.fn()).app).get("/v1/models");
@@ -329,5 +381,15 @@ describe("GET /v1/models", () => {
     const ids = (await request(app).get("/v1/models")).body.data.map((m: { id: string }) => m.id);
     expect(ids).toContain("nvidia/nemotron-3-super-120b");
     expect(ids).not.toContain("anthropic/claude-haiku-4.5");
+  });
+
+  it("marks max_tokens-billed models", async () => {
+    const data = (await request(build(vi.fn()).app).get("/v1/models")).body.data as Array<{ id: string; rhizo: Record<string, unknown> }>;
+    const billing = (id: string) => data.find((m) => m.id === id)?.rhizo.upstream_billing;
+    expect(billing("openai/gpt-6.2-sol")).toBe("max_tokens");
+    expect(billing("google/gemini-3.1-pro")).toBe("max_tokens");
+    expect(billing("anthropic/claude-sonnet-5.5")).toBe("usage");
+    expect(billing("anthropic/claude-opus-5.5")).toBe("usage");
+    expect(billing("nvidia/nemotron-3-super-120b")).toBeUndefined();
   });
 });

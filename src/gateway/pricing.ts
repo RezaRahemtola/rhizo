@@ -2,7 +2,7 @@ import { getEncoding } from "js-tiktoken";
 import { z } from "zod";
 import type { Env } from "../config.js";
 import { HttpError } from "./errors.js";
-import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP_DEN, MARKUP_NUM, findModel, type ModelSpec } from "./models.js";
+import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP_DEN, MARKUP_NUM, billedOnMaxTokens, findModel, type ModelSpec } from "./models.js";
 
 export type ChatBody = {
   model: string;
@@ -21,6 +21,8 @@ export type Usage = {
 const DEFAULT_MAX_TOKENS = 2048;
 const MIN_MAX_TOKENS = 1024;
 const CAP_MAX_TOKENS = 4096;
+/** Sent when the customer omits max_tokens on a max_tokens-billed model; the upstream's own default is larger. */
+export const MAX_TOKENS_BILLED_DEFAULT = 4096;
 // Cost is tracked in units of 1e-5 USD; 1 unit = 10 atomic USDC.
 const MIN_UNITS = 500;
 
@@ -55,8 +57,11 @@ export function normalizeBody(raw: unknown, networks: Env | readonly Env[]): { b
   if (!model.inputModalities.includes("image") && hasImageParts(data.messages)) {
     throw new HttpError(400, `model ${model.id} does not accept image input`);
   }
-  const requested = data.max_tokens ?? DEFAULT_MAX_TOKENS;
-  const max_tokens = Math.max(MIN_MAX_TOKENS, Math.min(requested, model.maxOutput, CAP_MAX_TOKENS));
+  // The upstream quote of a max_tokens-billed model depends on max_tokens, so it is always sent and
+  // the customer's value is kept: lowering it is how they pay less.
+  const max_tokens = billedOnMaxTokens(model)
+    ? Math.min(data.max_tokens ?? MAX_TOKENS_BILLED_DEFAULT, model.maxOutput)
+    : Math.max(MIN_MAX_TOKENS, Math.min(data.max_tokens ?? DEFAULT_MAX_TOKENS, model.maxOutput, CAP_MAX_TOKENS));
   return { body: { ...data, max_tokens }, model };
 }
 

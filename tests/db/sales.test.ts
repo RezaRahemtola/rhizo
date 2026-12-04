@@ -74,6 +74,18 @@ describe("sales", () => {
     expect(listEntries(db, "mainnet", 10, 0)[0]).toMatchObject({ saleStatus: "refund_owed", refundTx: "0.0.5678@3.3", usdValue: 0 });
   });
 
+  it("notes the upstream x402 scheme, after any existing note", () => {
+    const id = beginSale(db, start());
+    finalizeSale(db, id, { upstreamCostAtomic: 2010n, upstreamTx: "0xabc", refundAtomic: 0n, upstreamScheme: "exact" });
+    expect(listEntries(db, "mainnet", 10, 0)[0]!.note).toBe("upstream x402 exact");
+    const owner = beginSale(db, start({ customerTx: "0.0.1@9.9", owner: true }));
+    finalizeSale(db, owner, { upstreamCostAtomic: 2000n, refundAtomic: 0n, upstreamScheme: "upto" });
+    expect(listEntries(db, "mainnet", 10, 0).find((r) => r.id === owner)!.note).toMatch(/^owner payment.*; upstream x402 upto$/);
+    const plain = beginSale(db, start({ customerTx: "0.0.1@8.8" }));
+    finalizeSale(db, plain, { upstreamCostAtomic: 0n, refundAtomic: 13517n });
+    expect(listEntries(db, "mainnet", 10, 0).find((r) => r.id === plain)!.note).toBeNull();
+  });
+
   it("refuses a replayed customer tx, including one recorded under a legacy kind", () => {
     beginSale(db, start());
     expect(() => beginSale(db, start({ requestId: "r2" }))).toThrow(SaleReplayError);

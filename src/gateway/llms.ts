@@ -1,6 +1,7 @@
 import type { Config } from "../config.js";
 import type { Env } from "../config.js";
-import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP, MODELS, type ModelSpec } from "./models.js";
+import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP, MODELS, billedOnMaxTokens, type ModelSpec } from "./models.js";
+import { MAX_TOKENS_BILLED_DEFAULT } from "./pricing.js";
 import { FACILITATOR_URL, USDC_ID } from "./x402.js";
 
 function usd(atomic: bigint): string {
@@ -27,7 +28,7 @@ function priceLine(m: ModelSpec, networks: readonly Env[]): string {
           .filter((n) => networks.includes(n))
           .map((n) => `$${usd(FLAT_PRICE_ATOMIC[n])} per request on ${n}`)
           .join(", ")
-      : `metered, $${perToken(m.inPrice)}/token in, $${perToken(m.outPrice)}/token out, mainnet only`;
+      : `metered, $${perToken(m.inPrice)}/token in, $${perToken(m.outPrice)}/token out, mainnet only${billedOnMaxTokens(m) ? ", priced on max_tokens upfront and not refunded (lower max_tokens to pay less)" : ""}`;
   return `- ${m.id}: ${price}, ${m.contextLength} token context (${m.upstream === "blockrun" ? "BlockRun" : "LibertAI"})\n  ${m.description}\n  Capabilities: ${capabilities(m).join(", ")}`;
 }
 
@@ -55,6 +56,7 @@ No API key and no account: a request without payment returns HTTP 402 with the p
 ${networks}
 - The 402 response states the exact price. Free upstream models cost a flat amount per request.
 - Metered models (mainnet only): price(c) = the larger of c plus ${Math.round((MARKUP - 1) * 100)}% and c plus $${usd(FIXED_FEE_ATOMIC)}, where c is the upstream amount. The 402 asks price(upstream maximum for your request, sized by max_tokens). Payment settles before the model runs. After the call you are charged price(actual upstream cost) and the rest is refunded in USDC to the paying account; failed calls are refunded minus the $${usd(FIXED_FEE_ATOMIC)} fixed fee. The refund transaction id is in the X-Rhizo-Refund-Tx response header.
+- Models marked "priced on max_tokens" are billed by the upstream for your input plus the full max_tokens, whatever the reply length: the price is set upfront and nothing is refunded on success. Without max_tokens, ${MAX_TOKENS_BILLED_DEFAULT} is sent (capped at the model's max output). Lower max_tokens to pay less.
 
 ## Models
 

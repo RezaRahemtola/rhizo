@@ -7,6 +7,11 @@ export type ModelSpec = {
   upstream: "blockrun" | "libertai";
   upstreamId: string;
   billing: "flat" | "metered";
+  /**
+   * How the upstream bills a metered call. `usage`: x402 `upto`, charged for the tokens used.
+   * `max_tokens`: x402 `exact`, a quote sized by the input and max_tokens, never refunded.
+   */
+  upstreamBilling?: "usage" | "max_tokens";
   inPrice?: number;
   outPrice?: number;
   cachedPrice?: number;
@@ -57,9 +62,13 @@ function paid(
   id: string,
   upstreamId: string,
   name: string,
-  spec: Pick<ModelSpec, "inPrice" | "outPrice" | "cachedPrice" | "contextLength" | "maxOutput" | "servedPrefixes"> & Caps,
+  spec: Pick<ModelSpec, "inPrice" | "outPrice" | "cachedPrice" | "contextLength" | "maxOutput" | "servedPrefixes" | "upstreamBilling"> & Caps,
 ): ModelSpec {
-  return { id, name, upstream, upstreamId, billing: "metered", networks: ["mainnet"], ...spec };
+  return { id, name, upstream, upstreamId, billing: "metered", upstreamBilling: "usage", networks: ["mainnet"], ...spec };
+}
+
+export function billedOnMaxTokens(m: Pick<ModelSpec, "billing" | "upstreamBilling">): boolean {
+  return m.billing === "metered" && m.upstreamBilling === "max_tokens";
 }
 
 export const MODELS: ModelSpec[] = [
@@ -143,6 +152,51 @@ export const MODELS: ModelSpec[] = [
     supportedParameters: BASE_PARAMS,
     description: "DeepSeek's general chat model with tool calling.",
   }),
+  paid("blockrun", "anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5", {
+    inPrice: 2e-6,
+    outPrice: 1e-5,
+    cachedPrice: 1e-7,
+    contextLength: 1000000,
+    maxOutput: 128000,
+    servedPrefixes: ["claude-sonnet-5-5"],
+    inputModalities: ["text", "image"],
+    supportedParameters: BASE_PARAMS,
+    description: "Anthropic's everyday model for coding and agents, with text and image input and tool calling.",
+  }),
+  paid("blockrun", "anthropic/claude-opus-5.5", "anthropic/claude-opus-5.5", "Claude Opus 5.5", {
+    inPrice: 4e-6,
+    outPrice: 2e-5,
+    cachedPrice: 2e-7,
+    contextLength: 1000000,
+    maxOutput: 128000,
+    servedPrefixes: ["claude-opus-5-5"],
+    inputModalities: ["text", "image"],
+    supportedParameters: BASE_PARAMS,
+    description: "Anthropic's most capable model for deep reasoning and agentic coding, with text and image input and tool calling.",
+  }),
+  paid("blockrun", "openai/gpt-6.2-sol", "openai/gpt-6.2-sol", "GPT-6.2 Sol", {
+    inPrice: 2e-6,
+    outPrice: 1e-5,
+    cachedPrice: 1e-7,
+    contextLength: 1050000,
+    maxOutput: 128000,
+    servedPrefixes: ["gpt-6.2-sol"],
+    upstreamBilling: "max_tokens",
+    inputModalities: ["text", "image"],
+    supportedParameters: BASE_PARAMS,
+    description: "OpenAI's everyday model for coding and agents, with text and image input and tool calling. Prompts over 272K tokens cost more.",
+  }),
+  paid("blockrun", "google/gemini-3.1-pro", "google/gemini-3.1-pro", "Gemini 3.1 Pro", {
+    inPrice: 2e-6,
+    outPrice: 1.2e-5,
+    cachedPrice: 2e-7,
+    contextLength: 1048576,
+    maxOutput: 65536,
+    upstreamBilling: "max_tokens",
+    inputModalities: ["text", "image"],
+    supportedParameters: BASE_PARAMS,
+    description: "Google's reasoning model for coding and agents, with text and image input and tool calling. Prompts over 200K tokens cost more.",
+  }),
 ];
 
 export function servedMatches(m: ModelSpec, served: string): boolean {
@@ -160,7 +214,8 @@ function perToken(usd: number): string {
 }
 
 // `pricing.request` is the price on the most expensive listed network; `rhizo.request_by_network`
-// has each network's price. Metered prices are per token, with a minimum margin of FIXED_FEE_ATOMIC.
+// has each network's price. Metered prices are per token, with a minimum margin of FIXED_FEE_ATOMIC;
+// `rhizo.upstream_billing: "max_tokens"` means the price counts max_tokens in full and is not refunded.
 export function toOpenRouterModel(m: ModelSpec, networks: readonly Env[] = m.networks): Record<string, unknown> {
   const listed = m.networks.filter((n) => networks.includes(n));
   const byNetwork = Object.fromEntries(listed.map((n) => [n, usdString(FLAT_PRICE_ATOMIC[n])]));
@@ -191,7 +246,9 @@ export function toOpenRouterModel(m: ModelSpec, networks: readonly Env[] = m.net
     // Extension field, not part of the OpenRouter schema.
     rhizo: {
       networks: listed,
-      ...(m.billing === "flat" ? { request_by_network: byNetwork } : { min_fee: usdString(FIXED_FEE_ATOMIC) }),
+      ...(m.billing === "flat"
+        ? { request_by_network: byNetwork }
+        : { min_fee: usdString(FIXED_FEE_ATOMIC), upstream_billing: m.upstreamBilling ?? "usage" }),
       ...(m.slow ? { slow: true } : {}),
     },
   };

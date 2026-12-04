@@ -8,12 +8,13 @@ const cfg = loadConfig({
   AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
   PUBLIC_URL: "https://rhizo.example.org",
 });
-const app = createApp({
+const deps = {
   cfg,
   upstream: async () => ({ status: 200, json: {} }),
-  payment: (_req, _res, next) => next(),
+  payment: ((_req, _res, next) => next()) as Parameters<typeof createApp>[0]["payment"],
   onSettled: () => {},
-});
+};
+const app = createApp(deps);
 
 describe("GET /llms.txt", () => {
   it("serves plain text built from config and models", async () => {
@@ -28,5 +29,19 @@ describe("GET /llms.txt", () => {
     for (const m of MODELS.filter((m) => m.networks.includes("testnet"))) expect(res.text).toContain(m.id);
     for (const m of MODELS.filter((m) => !m.networks.includes("testnet"))) expect(res.text).not.toContain(m.id);
     expect(res.text).toContain("Capabilities: text input, image input, tools, reasoning");
+  });
+
+  it("says max_tokens-billed models are priced on max_tokens upfront and not refunded", async () => {
+    const mainnet = loadConfig({ AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`, ENABLED_NETWORKS: "mainnet" });
+    const text = (await request(createApp({ ...deps, cfg: mainnet })).get("/llms.txt")).text;
+    const line = (id: string) => text.split("\n").find((l) => l.startsWith(`- ${id}:`)) ?? "";
+    for (const id of ["openai/gpt-6.2-sol", "google/gemini-3.1-pro"]) {
+      expect(line(id)).toContain("priced on max_tokens upfront and not refunded (lower max_tokens to pay less)");
+    }
+    for (const id of ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5", "anthropic/claude-haiku-4.5"]) {
+      expect(line(id)).toContain("metered");
+      expect(line(id)).not.toContain("max_tokens");
+    }
+    expect(text).toContain("Without max_tokens, 4096 is sent");
   });
 });

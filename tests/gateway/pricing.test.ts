@@ -49,6 +49,21 @@ describe("normalizeBody", () => {
     expect(normalizeBody({ model: id, messages: msgs, max_tokens: 100 }, "testnet").body.max_tokens).toBe(1024);
     expect(normalizeBody({ model: id, messages: msgs, max_tokens: 99999 }, "testnet").body.max_tokens).toBe(4096);
   });
+  it("for max_tokens-billed models, sends 4096 when omitted and keeps the customer's value up to maxOutput", () => {
+    const gpt = "openai/gpt-6.2-sol";
+    const gemini = MODELS.find((m) => m.id === "google/gemini-3.1-pro")!;
+    expect(normalizeBody({ model: gpt, messages: msgs }, "mainnet").body.max_tokens).toBe(4096);
+    expect(normalizeBody({ model: gpt, messages: msgs, max_tokens: 16 }, "mainnet").body.max_tokens).toBe(16);
+    expect(normalizeBody({ model: gpt, messages: msgs, max_tokens: 20000 }, "mainnet").body.max_tokens).toBe(20000);
+    expect(normalizeBody({ model: gemini.id, messages: msgs, max_tokens: 999999 }, "mainnet").body.max_tokens).toBe(gemini.maxOutput);
+    const small = { ...gemini, id: "test/small-out", maxOutput: 1000 };
+    MODELS.push(small);
+    try {
+      expect(normalizeBody({ model: small.id, messages: msgs }, "mainnet").body.max_tokens).toBe(1000);
+    } finally {
+      MODELS.splice(MODELS.indexOf(small), 1);
+    }
+  });
   it("passes other fields through", () => {
     const { body } = normalizeBody({ model: id, messages: msgs, temperature: 0.3 }, "testnet");
     expect(body.temperature).toBe(0.3);
