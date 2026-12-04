@@ -4,9 +4,9 @@ import { ExternalLink } from "@/components/external-link";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { hashscan } from "@/lib/format";
+import { hashscan, shortId } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
-import { useAccountBalance, usePositions } from "@/lib/queries";
+import { useAccountBalance, useBaseBalance, usePositions } from "@/lib/queries";
 
 export function PositionsCard() {
   const q = usePositions();
@@ -34,11 +34,13 @@ export function PositionsCard() {
 }
 
 const fmtHbar = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+const fmtEth = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
 const fmtUsdc = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
 
 export function BalancesCard() {
   const { env, network } = useNetwork();
   const q = useAccountBalance();
+  const base = useBaseBalance(env);
   const usdc = q.data?.tokens.find((t) => t.tokenId === network?.usdcToken);
 
   return (
@@ -71,7 +73,33 @@ export function BalancesCard() {
             </div>
           </dl>
         </div>
-        {["Base", "Hyperliquid"].map((chain) => (
+        {env === "mainnet" && (
+          <div className="rounded-lg border p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-medium">Base</span>
+              {base.data && (
+                <ExternalLink href={base.data.explorerUrl} className="font-mono text-xs text-muted-foreground">
+                  {shortId(base.data.address, 6, 4)}
+                </ExternalLink>
+              )}
+            </div>
+            <dl className="mt-2 grid grid-cols-2 gap-2">
+              <div>
+                <dt className="text-xs text-muted-foreground">USDC</dt>
+                <dd className="font-mono text-lg tabular">
+                  {base.isPending ? <Skeleton className="h-7 w-16" /> : base.data?.usdc != null ? fmtUsdc.format(Number(base.data.usdc)) : "n/a"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">ETH</dt>
+                <dd className="font-mono text-lg tabular">
+                  {base.isPending ? <Skeleton className="h-7 w-16" /> : base.data?.eth != null ? fmtEth.format(Number(base.data.eth)) : "n/a"}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        )}
+        {(env === "mainnet" ? ["Hyperliquid"] : ["Base", "Hyperliquid"]).map((chain) => (
           <div key={chain} className="flex items-center justify-between rounded-lg border border-dashed p-3">
             <span className="text-sm text-muted-foreground">{chain}</span>
             <Badge variant="outline" className="gap-1 text-muted-foreground">

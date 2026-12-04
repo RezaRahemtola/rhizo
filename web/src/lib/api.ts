@@ -37,6 +37,8 @@ export type GasDetails = {
   truncated: boolean;
 };
 
+export type BaseBalance = { address: string; usdc: string | null; eth: string | null; explorerUrl: string };
+
 export type Info = {
   networks: NetworkInfo[];
   pricePerRequestUsd: number;
@@ -153,6 +155,7 @@ export const api = {
   summary: (env: Env) => getJson<Summary>(`${API_URL}/api/summary?env=${env}`),
   entries: (env: Env, limit: number, offset: number) =>
     getJson<LedgerEntry[]>(`${API_URL}/api/entries?env=${env}&limit=${limit}&offset=${offset}`),
+  balances: (env: Env) => getJson<{ base: BaseBalance | null }>(`${API_URL}/api/balances?env=${env}`),
   gas: (env: Env) => getJson<GasDetails>(`${API_URL}/api/gas?env=${env}`),
   decisions: (env: Env, limit: number) => getJson<Decision[]>(`${API_URL}/api/decisions?env=${env}&limit=${limit}`),
   positions: () => getJson<unknown[]>(`${API_URL}/api/positions`),

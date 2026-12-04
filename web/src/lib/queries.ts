@@ -42,3 +42,7 @@ export function useAccountBalance() {
 export function useGasDetails(env: Env, enabled: boolean) {
   return useQuery({ queryKey: ["gas", env], queryFn: () => api.gas(env), enabled, staleTime: 60_000 });
 }
+
+export function useBaseBalance(env: Env) {
+  return useQuery({ queryKey: ["balances", env], queryFn: async () => (await api.balances(env)).base, enabled: env === "mainnet", refetchInterval: 60_000 });
+}

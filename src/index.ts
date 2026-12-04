@@ -7,6 +7,8 @@ import { startCapitalDetector } from "./dashboard/capital-detect.js";
 import { formatUsdc } from "./db/ledger.js";
 import { beginSale, finalizeSale, markPendingSalesOwed, recordFlatSale } from "./db/sales.js";
 import { insertRequest, updateRequest } from "./db/requests.js";
+import { baseAccount } from "./base/wallet.js";
+import { createBaseBalanceReader } from "./base/balance.js";
 import { createGasTracker } from "./dashboard/gas.js";
 import { createHederaSubmit } from "./hcs/client.js";
 import { startPublisher } from "./hcs/publisher.js";
@@ -37,11 +39,14 @@ const refunds = createRefundSender(cfg);
 const mainnetAccount = cfg.enabledNetworks.includes("mainnet") ? cfg.hedera.mainnet?.account : undefined;
 const gas = mainnetAccount ? createGasTracker({ account: mainnetAccount }) : undefined;
 void gas?.refresh();
+const baseWallet = cfg.enabledNetworks.includes("mainnet") ? baseAccount(cfg) : undefined;
+const baseBalance = baseWallet && createBaseBalanceReader({ address: baseWallet.address, publicClient: baseWallet.publicClient });
 const payment = await buildPaymentMiddleware(cfg, {}, quote);
 const app = createApp({
   cfg,
   db,
   gas,
+  baseBalance,
   upstream: (model, body, opts) => callUpstream(cfg, model, body, opts),
   payment,
   quote,
