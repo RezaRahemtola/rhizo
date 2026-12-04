@@ -15,11 +15,13 @@ const MIN_AGE_MS = 60_000;
 const MATCH_WINDOW_MS = 30 * 60_000;
 const UNMATCHED_AFTER_MS = 24 * 3600_000;
 const KEEP_TRANSFERS_MS = 3 * 24 * 3600_000;
-const BLOCK_MS = 2000;
-const START_MARGIN_BLOCKS = 300;
-// Public RPCs sometimes answer getLogs with an empty list for blocks they have; every pass rescans this many
-// blocks behind the head (about 2 h) so a transfer missed once is still found. Stored transfers are deduplicated.
-const RESCAN_BLOCKS = 3600;
+// Block time is measured on-chain (Base produced 2 s blocks, then 200 ms ones); this is only the fallback.
+const FALLBACK_BLOCK_MS = 2000;
+const BLOCK_SAMPLE = 10_000;
+const START_MARGIN_MS = 10 * 60_000;
+// Public RPCs sometimes answer getLogs with an empty list for blocks they have; every pass rescans this long
+// behind the head so a transfer missed once is still found. Stored transfers are deduplicated.
+const RESCAN_MS = 60 * 60_000;
 const MAX_BACKOFF_MS = 30 * 60_000;
 
 type TransferLog = {
@@ -63,7 +65,7 @@ export function createUpstreamLinker(deps: LinkerDeps) {
   const now = deps.now ?? Date.now;
   const address = deps.address.toLowerCase();
   const maxRequests = deps.maxRequests ?? 20;
-  let range = deps.maxRange ?? 2000;
+  let range = deps.maxRange ?? 5000;
   const minRange = 50;
   let failures = 0;
   let blockedUntil = 0;
@@ -89,17 +91,31 @@ export function createUpstreamLinker(deps: LinkerDeps) {
     `INSERT OR IGNORE INTO base_transfers (tx_hash, log_index, block, ts, to_addr, amount) VALUES (?, ?, ?, ?, ?, ?)`,
   );
 
+  async function measureBlockMs(head: number): Promise<number> {
+    try {
+      const [a, b] = await Promise.all([
+        publicClient.getBlock({ blockNumber: BigInt(head - BLOCK_SAMPLE) }),
+        publicClient.getBlock({ blockNumber: BigInt(head) }),
+      ]);
+      const ms = (Number(b.timestamp - a.timestamp) * 1000) / BLOCK_SAMPLE;
+      return ms > 0 ? ms : FALLBACK_BLOCK_MS;
+    } catch {
+      return FALLBACK_BLOCK_MS;
+    }
+  }
+
   /** Reads transfers up to the head; true when the head was reached. */
   async function sync(pending: Sale[]): Promise<boolean> {
     const head = Number(await publicClient.getBlockNumber());
+    const blockMs = await measureBlockMs(head);
     const cursor = getCursor();
-    let from = cursor === undefined ? undefined : Math.max(0, Math.min(cursor, head - RESCAN_BLOCKS));
+    let from = cursor === undefined ? undefined : Math.max(0, Math.min(cursor, head - Math.ceil(RESCAN_MS / blockMs)));
     if (from === undefined) {
       if (pending.length === 0) {
         setCursor.run(head + 1);
         return true;
       }
-      const behind = Math.ceil((now() - pending[0]!.ts) / BLOCK_MS) + START_MARGIN_BLOCKS;
+      const behind = Math.ceil((now() - pending[0]!.ts + START_MARGIN_MS) / blockMs);
       from = Math.max(0, head - behind);
     }
     for (let i = 0; i < maxRequests && from <= head; i++) {

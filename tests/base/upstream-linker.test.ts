@@ -115,6 +115,25 @@ describe("upstream linker", () => {
     expect(next.calls[0]!.from).toBe(0n);
   });
 
+  it("measures the block time so a 200 ms chain is scanned back far enough", async () => {
+    const id = sale({ id: "1796000012", costAtomic: 700n, atMs: T0 });
+    nowMs = T0 + 20 * 60_000;
+    const head = 100_000;
+    // 200 ms blocks: the sale is 6000 blocks behind the head.
+    const tsOf = (b: bigint) => BigInt(Math.floor((nowMs - (head - Number(b)) * 200) / 1000));
+    const transferBlock = head - 5990;
+    const client = {
+      getBlockNumber: async () => BigInt(head),
+      getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({ timestamp: tsOf(blockNumber) }),
+      getLogs: async (a: { fromBlock: bigint; toBlock: bigint }) =>
+        BigInt(transferBlock) >= a.fromBlock && BigInt(transferBlock) <= a.toBlock
+          ? [{ blockNumber: BigInt(transferBlock), transactionHash: hash(12), logIndex: 0, args: { from: AGENT, to: PAY_TO, value: 700n } }]
+          : [],
+    } as unknown as LinkerClient;
+    await linker(client).run();
+    expect(row(id).link).toBe("linked");
+  });
+
   it("links a transfer that an earlier pass missed because the RPC returned no logs", async () => {
     const id = sale({ id: "1796000011", costAtomic: 700n, atMs: T0 });
     await linker(stub([], 1000).client).run();
