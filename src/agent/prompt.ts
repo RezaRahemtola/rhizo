@@ -1,5 +1,5 @@
 import type { NodeFacts, StakingFacts } from "../treasury/staking.js";
-import type { Limits } from "./guards.js";
+import { DEFAULT_LIMITS, type Limits } from "./guards.js";
 import type { AgentState } from "./state.js";
 
 export function systemPrompt(l: Limits): string {
@@ -17,7 +17,7 @@ export function systemPrompt(l: Limits): string {
 
 const n = (v: number | null | undefined, d = 4) => (v === null || v === undefined ? "unknown" : Number(v.toFixed(d)).toString());
 
-export function stateText(s: AgentState): string {
+export function stateText(s: AgentState, l: Limits = DEFAULT_LIMITS): string {
   const lines: string[] = [];
   lines.push(`Time: ${s.at}`);
   lines.push(`Hedera account ${s.account} (mainnet)`);
@@ -29,9 +29,11 @@ export function stateText(s: AgentState): string {
   );
   lines.push(`Base spend (3-day daily average): ${n(s.avgDailyBaseSpendUsd, 6)} USD/day; Base runway: ${s.baseRunwayDays === null ? "unknown (no spend or no balance)" : `${n(s.baseRunwayDays, 1)} days`}`);
   const pr = s.prices;
-  lines.push(
-    `HBAR/USD: Chainlink ${n(pr.chainlinkHbarUsd, 6)} (updated ${pr.chainlinkUpdatedAt ?? "unknown"}), SaucerSwap V2 pool ${n(pr.saucerHbarUsd, 6)}, deviation ${pr.deviation === null ? "unknown" : `${n(pr.deviation * 100, 2)}%`}`,
-  );
+  lines.push(`HBAR/USD: ${n(pr.chainlinkHbarUsd, 6)} (Chainlink)`);
+  if (pr.deviation === null) lines.push("WARNING: SaucerSwap pool price unknown: swaps are blocked");
+  else if (pr.deviation > l.maxPriceDeviation) {
+    lines.push(`WARNING: SaucerSwap pool deviates ${n(pr.deviation * 100, 2)}% from Chainlink: swaps are blocked`);
+  }
   lines.push(...stakingLines(s.stakingFacts));
   if (s.bridge) {
     lines.push(

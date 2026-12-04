@@ -122,3 +122,13 @@ describe("mirror staking readers", () => {
     expect(fee).toBeCloseTo(0.0046288, 8);
   });
 });
+
+describe("price line", () => {
+  it("shows one HBAR/USD price and warns only when the pool deviates past the limit", () => {
+    const ok = stateText(state({ prices: { ...state().prices, deviation: 0.001 } }));
+    expect(ok).toMatch(/^HBAR\/USD: [\d.]+ \(Chainlink\)$/m);
+    expect(ok).not.toMatch(/SaucerSwap/);
+    const off = stateText(state({ prices: { ...state().prices, deviation: 0.031 } }));
+    expect(off).toMatch(/WARNING: SaucerSwap pool deviates 3\.1% from Chainlink: swaps are blocked/);
+  });
+});

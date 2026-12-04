@@ -75,7 +75,7 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
   let text: string;
   try {
     state = await deps.observe();
-    text = stateText(state);
+    text = stateText(state, limits);
   } catch (e) {
     text = `observation failed: ${errMsg(e)}`;
   }
