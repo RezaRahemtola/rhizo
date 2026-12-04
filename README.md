@@ -87,6 +87,19 @@ const audio = await openai.audio.speech.create({ model: "elevenlabs/flash-v2.5",
 fs.writeFileSync("hello.mp3", Buffer.from(await audio.arrayBuffer()));
 ```
 
+## Discovery
+
+- `/.well-known/agent.json`: agent card with the OpenAI base URL, models and `llms.txt` links, x402 networks, assets (USDC, HBAR) and facilitators, Hedera accounts, HCS ledger and decisions topics, and the UAID once `AGENT_UAID` is set. Linked from `/llms.txt`.
+- x402 Bazaar: the 402 of `/v1/chat/completions`, `/v1/images/generations` and `/v1/audio/speech` carries `extensions.bazaar` (input and output examples), so Bazaar-aware facilitators can catalog them after a settled payment.
+- HOL registry and HCS-14 UAID: `scripts/register-identity.ts` inscribes the HCS-11 profile, points the account memo at it, derives the UAID (`nativeId` `hedera:<network>:<account>`) and registers the agent on the HOL registry broker (hol.org). The UAID is not published yet: set `AGENT_UAID` once registered (UAID: pending).
+
+```sh
+HEDERA_OPERATOR_ID=0.0.x HEDERA_OPERATOR_KEY=<ECDSA hex> pnpm tsx scripts/register-identity.ts --dry-run   # prints profile, payload, quote; sends nothing
+HEDERA_OPERATOR_ID=0.0.x HEDERA_OPERATOR_KEY=<ECDSA hex> pnpm tsx scripts/register-identity.ts --auto-topup # mainnet by default; --network testnet
+```
+
+The script is a dev tool: `@hashgraphonline/standards-sdk` is a devDependency with its own `@hashgraph/sdk`, kept out of the API bundle.
+
 ## Configuration
 
 Copy `.env.example` to `.env`.
@@ -103,6 +116,7 @@ Copy `.env.example` to `.env`.
 | `CAPITAL_ENTRIES` | Optional JSON array of capital movements to record at boot, for funding the poller cannot see (e.g. Base funding from an exchange): `[{"env":"mainnet","chain":"base","asset":"USDC","amount":"10","tx":"0x...","direction":"in","note":"Bybit funding"}]`. `chain` is `hedera`, `base` or `hyperliquid`; `direction` is `in` or `out`. Non-USD assets take an optional `"usd"` value (default 0; ignored for USDC, USDT and USD, which are valued 1:1). Rows are inserted once per tx, asset and direction; invalid entries are logged and skipped. |
 | `PORT` | Default `3000`. |
 | `DB_PATH` | SQLite file. Default `data/rhizo.db`. |
+| `AGENT_UAID` | Optional. HCS-14 UAID published in `/.well-known/agent.json`. |
 | `SAUCERSWAP_API_KEY` | Optional. SaucerSwap API key. |
 | `BLOCKRUN_API_BASE`, `LIBERTAI_API_BASE` | Upstream inference APIs. |
 | `HCS_*_TOPIC` | Hedera Consensus Service topic IDs for the ledger and decisions. |
