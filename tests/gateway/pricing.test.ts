@@ -118,7 +118,7 @@ describe("normalizeBody", () => {
 describe("pricing", () => {
   it("flat price is per network and ignores the body", () => {
     const { body, model } = normalizeBody({ model: id, messages: msgs }, "testnet");
-    expect(quoteAtomic(body, model, "testnet")).toBe(2000n);
+    expect(quoteAtomic(body, model, "testnet")).toBe(3000n);
     expect(quoteAtomic(body, model, "mainnet")).toBe(3000n);
     expect(chargeAtomic({ prompt_tokens: 1e6, completion_tokens: 1e6 }, model, "mainnet")).toBe(3000n);
   });
@@ -193,8 +193,8 @@ describe("toOpenRouterModel", () => {
     expect(o.object).toBe("model");
     expect(o.context_length).toBe(MODELS[0]!.contextLength);
     expect(o.pricing.request).toBe("0.003");
-    expect(o.rhizo.request_by_network).toEqual({ testnet: "0.002", mainnet: "0.003" });
-    expect((toOpenRouterModel(MODELS[0]!, ["testnet"]) as any).pricing.request).toBe("0.002");
+    expect(o.rhizo.request_by_network).toEqual({ testnet: "0.003", mainnet: "0.003" });
+    expect((toOpenRouterModel(MODELS[0]!, ["testnet"]) as any).pricing.request).toBe("0.003");
     expect(typeof o.description).toBe("string");
     expect(o.architecture).toEqual({
       modality: "text+image->text",

@@ -80,7 +80,7 @@ describe("multi-network payment offers", () => {
     const accepts = await offers(await build(), "nvidia/nemotron-3-super-120b");
     const byNet = Object.fromEntries(accepts.map((a) => [a.network, a]));
     expect(Object.keys(byNet).sort()).toEqual(["hedera:mainnet", "hedera:testnet"]);
-    expect(byNet["hedera:testnet"]).toMatchObject({ asset: USDC_ID.testnet, payTo: "0.0.1234", amount: "2000" });
+    expect(byNet["hedera:testnet"]).toMatchObject({ asset: USDC_ID.testnet, payTo: "0.0.1234", amount: "3000" });
     expect(byNet["hedera:mainnet"]).toMatchObject({ asset: USDC_ID.mainnet, payTo: "0.0.5678", amount: "3000" });
   });
 

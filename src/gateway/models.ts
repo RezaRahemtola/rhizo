@@ -77,7 +77,7 @@ export const MARKUP = Number(MARKUP_NUM) / Number(MARKUP_DEN);
 /** Minimum margin per metered request; covers the refund transfer and the HCS message. */
 export const FIXED_FEE_ATOMIC = 3000n;
 /** Price of one request to a flat (free upstream) model, per network. */
-export const FLAT_PRICE_ATOMIC: Record<Env, bigint> = { testnet: 2000n, mainnet: 3000n };
+export const FLAT_PRICE_ATOMIC: Record<Env, bigint> = { testnet: 3000n, mainnet: 3000n };
 
 /** ceil(upstream * markup). */
 export function markupAtomic(upstreamAtomic: bigint): bigint {

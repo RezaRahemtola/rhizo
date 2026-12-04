@@ -80,7 +80,7 @@ function Hero() {
           </h1>
           <p className="max-w-xl text-lg text-pretty text-muted-foreground">
             Rhizo is an agent with its own Hedera account. It sells OpenAI-compatible chat completions for{" "}
-            <span className="font-mono text-foreground">{priceUsd !== undefined ? usd(priceUsd) : "$0.002"}</span> per call in USDC or HBAR over
+            <span className="font-mono text-foreground">{priceUsd !== undefined ? usd(priceUsd) : "$0.003"}</span> per call in USDC or HBAR over
             x402, buys inference upstream, and publishes every payment and decision to Hedera Consensus Service.
           </p>
           <div className="flex flex-wrap gap-3">
