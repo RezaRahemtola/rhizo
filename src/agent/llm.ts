@@ -148,6 +148,24 @@ export async function decide(input: DecideInput, deps: DecideDeps): Promise<Deci
   return { actions, reasoning: text, usage, costUsd, model: deps.model, escalate, issue };
 }
 
+/** Tries each model in order and returns the first that answers; a saturated free model (429, 5xx, error) falls through. */
+export async function decideWithFallback(
+  input: DecideInput,
+  models: readonly string[],
+  run: (model: string, input: DecideInput) => Promise<DecideResult>,
+): Promise<DecideResult> {
+  let last: unknown = new Error("no model configured");
+  for (const model of models) {
+    try {
+      return await run(model, input);
+    } catch (e) {
+      last = e;
+      console.warn(`[agent] ${model} failed, trying the next free model: ${errMsg(e)}`);
+    }
+  }
+  throw last;
+}
+
 export type EscalatingDeps = {
   /** Free model, offered the escalate tool. */
   first: (input: DecideInput) => Promise<DecideResult>;
@@ -180,12 +198,12 @@ export async function decideWithEscalation(input: DecideInput, deps: EscalatingD
   }
   if (first && reason === undefined) return first;
 
-  const escalation: Escalation = { reason: reason!, firstModel: deps.firstModel, firstReasoning: first?.reasoning.trim() ?? "" };
+  const escalation: Escalation = { reason: reason!, firstModel: first?.model ?? deps.firstModel, firstReasoning: first?.reasoning.trim() ?? "" };
   const proposed = first?.actions.filter((a) => a.type !== "hold") ?? [];
   const state = [
     input.state,
     "",
-    `A first-pass model (${deps.firstModel}) escalated this cycle to you; its actions were discarded and you decide.`,
+    `A first-pass model (${escalation.firstModel}) escalated this cycle to you; its actions were discarded and you decide.`,
     `Its reasoning: ${escalation.firstReasoning || "(none)"}`,
     ...(proposed.length > 0 ? [`It proposed: ${proposed.map((a) => JSON.stringify(a)).join("; ")}`] : []),
     `Escalation reason: ${escalation.reason}`,

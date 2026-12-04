@@ -23,7 +23,7 @@ import { toolsFor } from "./actions.js";
 import { estimateActionFees, type FeeAction, type FeeDeps } from "./fees.js";
 import { DEFAULT_LIMITS, type Limits } from "./guards.js";
 import { gatewayInference } from "./inference.js";
-import { decide, decideWithEscalation, type CompleteFn } from "./llm.js";
+import { decide, decideWithEscalation, decideWithFallback, type CompleteFn } from "./llm.js";
 import type { LoopDeps } from "./loop.js";
 import { observe } from "./observe.js";
 import type { AgentState } from "./state.js";
@@ -105,7 +105,12 @@ function testnetRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
       chainlink,
       gasUsd24h: () => gasUsdSince(opts.gas, Date.now() - 24 * 3600_000),
     });
-  let complete: CompleteFn | undefined;
+  const completions = new Map<string, CompleteFn>();
+  const freeComplete = (model: string, opts?: Parameters<typeof gatewayInference>[2]): CompleteFn => (body) => {
+    let c = completions.get(model);
+    if (!c) completions.set(model, (c = gatewayInference(cfg, model, opts)));
+    return c(body);
+  };
   const client = hederaClient(env, account, cfg.agentKey);
   const ops = sdkOps(client, account);
   const execute: Executor = async (a) => {
@@ -120,12 +125,9 @@ function testnetRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
     env,
     observe: observeFn,
     decide: (input) =>
-      decide(input, {
-        complete: (body) => (complete ??= gatewayInference(cfg, cfg.agentModel, { freeOnly: true }))(body),
-        model: cfg.agentModel,
-        db,
-        env,
-      }),
+      decideWithFallback(input, cfg.agentModels, (model, i) =>
+        decide(i, { complete: freeComplete(model, { freeOnly: true }), model, db, env }),
+      ),
     publish: opts.publish,
     execute,
     dryRun: opts.dryRun ?? cfg.agent.dryRun,
@@ -164,7 +166,12 @@ function mainnetRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
       bridgeCache,
     });
   // Resolved on first use, so a bad AGENT_MODEL or AGENT_ESCALATION_MODEL fails the cycle rather than the server boot.
-  let first: CompleteFn | undefined;
+  const completions = new Map<string, CompleteFn>();
+  const freeComplete = (model: string, opts?: Parameters<typeof gatewayInference>[2]): CompleteFn => (body) => {
+    let c = completions.get(model);
+    if (!c) completions.set(model, (c = gatewayInference(cfg, model, opts)));
+    return c(body);
+  };
   let second: CompleteFn | undefined;
   const client = hederaClient(env, account, cfg.agentKey);
   const base = baseAccount(cfg);
@@ -187,7 +194,7 @@ function mainnetRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
       decideWithEscalation(input, {
         firstModel: cfg.agentModel,
         secondModel: cfg.agentEscalationModel,
-        first: (i) => decide(i, { complete: (body) => (first ??= gatewayInference(cfg, cfg.agentModel))(body), model: cfg.agentModel, db, env }),
+        first: (i) => decideWithFallback(i, cfg.agentModels, (model, j) => decide(j, { complete: freeComplete(model), model, db, env })),
         // Reasoning models spend part of max_tokens thinking before the tool calls.
         second: (i) =>
           decide(i, {

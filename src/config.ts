@@ -16,7 +16,10 @@ export type Config = {
   blockrunApiBase: string;
   baseRpcUrl: string;
   /** Free first-pass model of the agent loop. */
+  /** First entry of agentModels, for labels. */
   agentModel: string;
+  /** Free models tried in order until one answers. */
+  agentModels: string[];
   /** Paid model the agent escalates to; only it may propose swaps that run. */
   agentEscalationModel: string;
   /** `networks`: where an agent runs when `enabled`; `dryRun` applies to all of them. */
@@ -57,7 +60,7 @@ const schema = z.object({
   LIBERTAI_API_BASE: withDefault("https://api.libertai.io"),
   BLOCKRUN_API_BASE: withDefault("https://blockrun.ai/api"),
   BASE_RPC_URL: withDefault("https://mainnet.base.org"),
-  AGENT_MODEL: withDefault("nvidia/nemotron-3-super-120b"),
+  AGENT_MODEL: withDefault("nvidia/nemotron-3-super-120b,nvidia/nemotron-3.5-bolt,poolside/laguna-xs-2.1"),
   AGENT_ESCALATION_MODEL: withDefault("deepseek/deepseek-reasoner"),
   AGENT_ENABLED: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["true", "false"]).default("false")),
   AGENT_NETWORKS: z.preprocess((v) => (v === "" ? undefined : v), networkList.default(["mainnet"])),
@@ -109,7 +112,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     libertaiApiBase: e.LIBERTAI_API_BASE,
     blockrunApiBase: e.BLOCKRUN_API_BASE,
     baseRpcUrl: e.BASE_RPC_URL,
-    agentModel: e.AGENT_MODEL,
+    agentModel: e.AGENT_MODEL.split(",")[0]!.trim(),
+    agentModels: e.AGENT_MODEL.split(",").map((m) => m.trim()).filter(Boolean),
     agentEscalationModel: e.AGENT_ESCALATION_MODEL,
     agent: { enabled: e.AGENT_ENABLED === "true", networks: [...new Set(e.AGENT_NETWORKS)], dryRun: e.AGENT_DRY_RUN !== "false", intervalMs: e.AGENT_INTERVAL_MS, maxSteps: e.AGENT_MAX_STEPS },
     saucerswapApiKey: e.SAUCERSWAP_API_KEY,

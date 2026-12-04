@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { decide, decideWithEscalation, type Completion, type DecideDeps, type DecideInput } from "../../src/agent/llm.js";
+import { decide, decideWithEscalation, decideWithFallback, type Completion, type DecideDeps, type DecideInput } from "../../src/agent/llm.js";
 import type { ToolDef } from "../../src/agent/actions.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { listEntries } from "../../src/db/ledger.js";
@@ -221,5 +221,25 @@ describe("decideWithEscalation", () => {
     const r = await p.run();
     expect(r.actions).toEqual([{ type: "hold", reason: `escalation to ${STRONG} failed: down` }]);
     expect(r.escalation?.reason).toBe("no reason given");
+  });
+});
+
+describe("decideWithFallback", () => {
+  const input = { system: "s", state: "x", tools: [] } as DecideInput;
+  const ok = (model: string) => ({ actions: [{ type: "hold" as const, reason: model }], reasoning: "", usage: { prompt_tokens: 0, completion_tokens: 0 }, costUsd: 0, model });
+
+  it("falls through saturated free models to the first that answers", async () => {
+    const tried: string[] = [];
+    const r = await decideWithFallback(input, ["a", "b", "c"], async (m) => {
+      tried.push(m);
+      if (m !== "b") throw new Error("inference failed with 429: Free model capacity exhausted");
+      return ok(m);
+    });
+    expect(tried).toEqual(["a", "b"]);
+    expect(r.model).toBe("b");
+  });
+
+  it("throws the last error when every model fails", async () => {
+    await expect(decideWithFallback(input, ["a", "b"], async (m) => { throw new Error(`down ${m}`); })).rejects.toThrow("down b");
   });
 });
