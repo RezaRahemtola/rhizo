@@ -52,3 +52,8 @@ CREATE TABLE IF NOT EXISTS decisions (
   hcs_seq INTEGER,
   hcs_error TEXT
 );
+
+CREATE TABLE IF NOT EXISTS capital_cursor (
+  env TEXT PRIMARY KEY CHECK (env IN ('testnet', 'mainnet')),
+  ts TEXT NOT NULL
+);

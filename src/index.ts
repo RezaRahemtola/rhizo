@@ -1,6 +1,8 @@
 import { loadConfig } from "./config.js";
 import { openDb } from "./db/index.js";
 import { isOwner, reclassifyOwnerPayments } from "./db/capital.js";
+import { recordCapitalEntries } from "./db/capital-entries.js";
+import { startCapitalDetector } from "./dashboard/capital-detect.js";
 import { formatUsdc } from "./db/ledger.js";
 import { beginSale, finalizeSale, markPendingSalesOwed, recordFlatSale } from "./db/sales.js";
 import { insertRequest, updateRequest } from "./db/requests.js";
@@ -20,6 +22,7 @@ if (cfg.ownerAddresses.length > 0) {
   const n = reclassifyOwnerPayments(db, cfg.ownerAddresses);
   if (n > 0) console.log(`[owner] reclassified ${n} owner payment(s) to owner_revenue`);
 }
+recordCapitalEntries(db, cfg.capitalEntries);
 // Nothing is in flight at boot: any pending sale was cut off by a crash or restart.
 for (const s of markPendingSalesOwed(db)) {
   console.error(
@@ -76,7 +79,9 @@ const hedera = cfg.hcs.testnet || cfg.hcs.mainnet ? createHederaSubmit(cfg) : un
 const stopPublisher = hedera
   ? startPublisher({ db, submit: hedera.submit, topics: cfg.hcs, intervalMs: 5000 })
   : undefined;
+const stopCapitalDetector = startCapitalDetector({ db, cfg });
 const shutdown = () => {
+  stopCapitalDetector();
   payment.stop();
   stopCatalogSync?.();
   refunds.close();

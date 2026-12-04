@@ -62,11 +62,14 @@ Copy `.env.example` to `.env`.
 | `PUBLIC_URL` | Public base URL, used in `/llms.txt`. |
 | `CORS_ORIGINS` | Comma list of origins allowed to read `/api/*`, `/v1/models`, `/llms.txt` cross-origin. Default empty. |
 | `OWNER_ADDRESSES` | Comma list of Hedera account IDs (x402 payers are Hedera IDs) and EVM addresses the owner controls. Owner revenue rows are reclassified at boot. Payments from them are recorded as owner revenue, not revenue. Default empty. |
+| `CAPITAL_ENTRIES` | Optional JSON array of capital movements to record at boot, for funding the poller cannot see (e.g. Base funding from an exchange): `[{"env":"mainnet","chain":"base","asset":"USDC","amount":"10","tx":"0x...","direction":"in","note":"Bybit funding"}]`. `chain` is `hedera`, `base` or `hyperliquid`; `direction` is `in` or `out`. Non-USD assets take an optional `"usd"` value (default 0; ignored for USDC, USDT and USD, which are valued 1:1). Rows are inserted once per tx, asset and direction; invalid entries are logged and skipped. |
 | `PORT` | Default `3000`. |
 | `DB_PATH` | SQLite file. Default `data/rhizo.db`. |
 | `SAUCERSWAP_API_KEY` | Optional. SaucerSwap API key. |
 | `BLOCKRUN_API_BASE`, `LIBERTAI_API_BASE` | Upstream inference APIs. |
 | `HCS_*_TOPIC` | Hedera Consensus Service topic IDs for the ledger and decisions. |
+
+Hedera owner capital is detected automatically: every 5 minutes the API reads the mirror node transactions of each configured agent account. HBAR or USDC sent to the agent by an `OWNER_ADDRESSES` payer is recorded as `capital_in`, and transfers the agent pays to an owner address as `capital_out`. HBAR rows are valued in USD at the mirror's exchange rate when detected.
 
 ## Local development
 

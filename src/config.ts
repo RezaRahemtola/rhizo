@@ -19,6 +19,8 @@ export type Config = {
   saucerswapApiKey?: string;
   /** Hedera account IDs and EVM addresses controlled by the owner; payments from them are owner revenue. */
   ownerAddresses: string[];
+  /** Raw CAPITAL_ENTRIES JSON; validated at boot by recordCapitalEntries, never here. */
+  capitalEntries?: string;
   hcs: {
     testnet?: { ledgerTopic: string; decisionsTopic: string };
     mainnet?: { ledgerTopic: string; decisionsTopic: string };
@@ -52,6 +54,7 @@ const schema = z.object({
   CORS_ORIGINS: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
   SAUCERSWAP_API_KEY: optional,
   OWNER_ADDRESSES: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
+  CAPITAL_ENTRIES: optional,
   HEDERA_TESTNET_ACCOUNT: optional,
   HEDERA_MAINNET_ACCOUNT: optional,
   HCS_TESTNET_LEDGER_TOPIC: optional,
@@ -95,6 +98,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     agentModel: e.AGENT_MODEL,
     saucerswapApiKey: e.SAUCERSWAP_API_KEY,
     ownerAddresses: e.OWNER_ADDRESSES.split(",").map((a) => a.trim()).filter(Boolean),
+    capitalEntries: e.CAPITAL_ENTRIES,
     hcs,
   };
 }
