@@ -113,3 +113,23 @@ export function listDecisions(db: Db, env: Env, limit: number, offset = 0): Deci
     .all(env, limit, offset)
     .map(toDecisionRow);
 }
+
+/** Epoch ms of the first decision of the env's newest cycle; undefined when there is none. */
+export function lastCycleStart(db: Db, env: Env): number | undefined {
+  const cycle = db.prepare(`SELECT cycle_id FROM decisions WHERE env = ? ORDER BY ts DESC, id DESC LIMIT 1`).get(env) as { cycle_id: string } | undefined;
+  if (!cycle) return undefined;
+  const r = db.prepare(`SELECT MIN(ts) AS ts FROM decisions WHERE env = ? AND cycle_id = ?`).get(env, cycle.cycle_id) as { ts: string };
+  const ms = Date.parse(r.ts);
+  return Number.isNaN(ms) ? undefined : ms;
+}
+
+/** Transaction ids (SDK form 0.0.x@s.n) of executed stake_hbar decisions, mapped to the node staked to. */
+export function executedStakeTxs(db: Db, env: Env): Map<string, number> {
+  const out = new Map<string, number>();
+  const rows = db.prepare(`SELECT outcome FROM decisions WHERE env = ? AND action = 'stake_hbar' AND dry = 0 AND outcome LIKE 'executed: staked to node %'`).all(env) as { outcome: string }[];
+  for (const { outcome } of rows) {
+    const m = /staked to node (\d+), tx (\S+)$/.exec(outcome);
+    if (m) out.set(m[2]!, Number(m[1]));
+  }
+  return out;
+}

@@ -1,5 +1,6 @@
 import { loadConfig } from "./config.js";
 import { openDb } from "./db/index.js";
+import { executedStakeTxs } from "./db/decisions.js";
 import { isOwner, reclassifyOwnerPayments } from "./db/capital.js";
 import { backfillCapitalRows } from "./db/capital-backfill.js";
 import { recordCapitalEntries } from "./db/capital-entries.js";
@@ -45,7 +46,7 @@ const gas: GasByEnv = {};
 for (const env of cfg.enabledNetworks) {
   const account = cfg.hedera[env]?.account;
   if (!account) continue;
-  const tracker = createGasTracker({ account, network: env, ledgerTopic: cfg.hcs[env]?.ledgerTopic, decisionsTopic: cfg.hcs[env]?.decisionsTopic });
+  const tracker = createGasTracker({ account, network: env, ledgerTopic: cfg.hcs[env]?.ledgerTopic, decisionsTopic: cfg.hcs[env]?.decisionsTopic, stakeTxs: () => executedStakeTxs(db, env) });
   gas[env] = tracker;
   void tracker.refresh();
 }

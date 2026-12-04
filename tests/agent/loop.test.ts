@@ -1,12 +1,12 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Action } from "../../src/agent/actions.js";
 import { decide, type DecideInput } from "../../src/agent/llm.js";
-import { runCycle, type LoopDeps } from "../../src/agent/loop.js";
+import { runCycle, startLoop, type LoopDeps } from "../../src/agent/loop.js";
 import { stateText } from "../../src/agent/prompt.js";
 import { bridgedSince, decisionCounters } from "../../src/agent/observe.js";
 import { insertEntry } from "../../src/db/ledger.js";
 import { openDb, type Db } from "../../src/db/index.js";
-import { listDecisions } from "../../src/db/decisions.js";
+import { insertDecision, listDecisions } from "../../src/db/decisions.js";
 import { createHash } from "node:crypto";
 import { encodeDecision } from "../../src/hcs/encode.js";
 import { state } from "./fixtures.js";
@@ -286,5 +286,75 @@ describe("runCycle", () => {
       expect(t.inputs[0]!.state).not.toMatch(/Step 1/);
       expect(t.inputs[0]!.system).not.toMatch(/steps/);
     });
+  });
+});
+
+describe("startLoop scheduling", () => {
+  const INTERVAL = 4 * 3600_000;
+  const T0 = Date.parse("2026-12-04T00:00:00.000Z");
+  const seed = (env: "testnet" | "mainnet", ts: number) =>
+    insertDecision(db, { cycleId: `c-${env}-${ts}`, env, action: "hold", ts: new Date(ts).toISOString() });
+  const loopDeps = (env: "testnet" | "mainnet", cycles: string[]): LoopDeps => ({
+    ...deps([{ type: "hold", reason: "r" }], { env }),
+    maxSteps: 1,
+    now: () => Date.now(),
+    log: () => {},
+    observe: async () => {
+      cycles.push(env);
+      return state();
+    },
+  });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0 + 3600_000);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("waits for the remainder of the interval after a restart", async () => {
+    seed("testnet", T0);
+    const cycles: string[] = [];
+    const logs: string[] = [];
+    const stop = startLoop({ ...loopDeps("testnet", cycles), log: (l) => logs.push(l) }, INTERVAL);
+    expect(logs[0]).toBe(`testnet next cycle at ${new Date(T0 + INTERVAL).toISOString()} (last ${new Date(T0).toISOString()})`);
+    await vi.advanceTimersByTimeAsync(3 * 3600_000 - 1);
+    expect(cycles).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cycles).toEqual(["testnet"]);
+    stop();
+  });
+
+  it("runs now when the last cycle is older than the interval", async () => {
+    vi.setSystemTime(T0 + 5 * 3600_000);
+    seed("testnet", T0);
+    const cycles: string[] = [];
+    const stop = startLoop(loopDeps("testnet", cycles), INTERVAL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cycles).toEqual(["testnet"]);
+    stop();
+  });
+
+  it("runs now without a previous cycle, then keeps the cadence from the recorded cycle", async () => {
+    const cycles: string[] = [];
+    const stop = startLoop(loopDeps("testnet", cycles), INTERVAL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cycles).toEqual(["testnet"]);
+    await vi.advanceTimersByTimeAsync(INTERVAL - 1000);
+    expect(cycles).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(cycles).toHaveLength(2);
+    stop();
+  });
+
+  it("schedules each env from its own last cycle", async () => {
+    seed("testnet", T0);
+    seed("mainnet", T0 - 5 * 3600_000);
+    const cycles: string[] = [];
+    const stops = [startLoop(loopDeps("testnet", cycles), INTERVAL), startLoop(loopDeps("mainnet", cycles), INTERVAL)];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cycles).toEqual(["mainnet"]);
+    await vi.advanceTimersByTimeAsync(3 * 3600_000);
+    expect(cycles).toEqual(["mainnet", "testnet"]);
+    stops.forEach((s) => s());
   });
 });

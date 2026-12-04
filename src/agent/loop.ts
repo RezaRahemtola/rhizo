@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
-import { insertDecision, updateDecisionOutcome } from "../db/decisions.js";
+import { insertDecision, lastCycleStart, updateDecisionOutcome } from "../db/decisions.js";
 import { BRIDGE_PCT_FEE } from "../treasury/bridge.js";
 import { toolsFor, type Action, type ToolDef } from "./actions.js";
 import { checkAction, DEFAULT_LIMITS, type GuardResult, type Limits } from "./guards.js";
@@ -238,20 +238,39 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
   };
 }
 
-/** Runs a cycle now and every `intervalMs`; a cycle still running skips the next tick. */
+/**
+ * Schedules each cycle `intervalMs` after the start of the env's last recorded cycle (read from the decisions table
+ * after every cycle, so restarts never shorten the cadence); runs right away when that time has passed or there is no
+ * cycle yet. A cycle that records nothing still waits a full interval from its own start.
+ */
 export function startLoop(deps: LoopDeps, intervalMs: number): () => void {
-  let running = false;
-  const tick = () => {
-    if (running) return;
-    running = true;
-    runCycle(deps)
-      .catch((e) => console.error(`[agent] cycle crashed: ${errMsg(e)}`))
-      .finally(() => {
-        running = false;
-      });
+  const now = deps.now ?? Date.now;
+  const log = deps.log ?? ((l: string) => console.log(`[agent] ${l}`));
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const arm = (dueAt: number) => {
+    timer = setTimeout(run, Math.max(0, dueAt - now()));
+    timer.unref();
   };
-  tick();
-  const timer = setInterval(tick, intervalMs);
-  timer.unref();
-  return () => clearInterval(timer);
+  const run = async () => {
+    if (stopped) return;
+    const startedAt = now();
+    try {
+      await runCycle(deps);
+    } catch (e) {
+      console.error(`[agent] cycle crashed: ${errMsg(e)}`);
+    }
+    if (stopped) return;
+    arm(Math.max(lastCycleStart(deps.db, deps.env) ?? 0, startedAt) + intervalMs);
+  };
+
+  const last = lastCycleStart(deps.db, deps.env);
+  const dueAt = last === undefined ? now() : last + intervalMs;
+  log(`${deps.env} next cycle at ${new Date(Math.max(dueAt, now())).toISOString()} (last ${last === undefined ? "none" : new Date(last).toISOString()})`);
+  arm(dueAt);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
 }

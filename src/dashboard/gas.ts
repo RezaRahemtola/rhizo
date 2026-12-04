@@ -23,6 +23,8 @@ export type GasTrackerDeps = {
   /** HCS topic ids, used to name the topic-creation transactions. */
   ledgerTopic?: string;
   decisionsTopic?: string;
+  /** Executed stake_hbar transactions (SDK-form id to node id); their account updates are operating gas, not setup. */
+  stakeTxs?: () => Map<string, number>;
 };
 
 /** What the dashboard routes read from a tracker. */
@@ -55,7 +57,7 @@ export type GasItem = {
 };
 
 export type GasCategory = {
-  key: "hcs_messages" | "hcs_topics" | "transfers" | "treasury" | "account_setup" | "other";
+  key: "hcs_messages" | "hcs_topics" | "transfers" | "treasury" | "staking" | "account_setup" | "other";
   label: string;
   count: number;
   /** Decimal HBAR, 8 decimals. */
@@ -89,11 +91,13 @@ const CATEGORIES: { key: GasCategory["key"]; label: string }[] = [
   { key: "hcs_topics", label: "HCS topic creation" },
   { key: "transfers", label: "Refunds & transfers" },
   { key: "treasury", label: "Treasury (swaps)" },
+  { key: "staking", label: "Staking" },
   { key: "account_setup", label: "Account setup" },
   { key: "other", label: "Other" },
 ];
 
-function categoryOf(name: string, setup: string | undefined): GasCategory["key"] {
+function categoryOf(name: string, setup: string | undefined, staking: boolean): GasCategory["key"] {
+  if (staking) return "staking";
   if (name === "CONSENSUSSUBMITMESSAGE") return "hcs_messages";
   if (name === "CONSENSUSCREATETOPIC") return "hcs_topics";
   if (name === "CRYPTOTRANSFER" && !setup) return "transfers";
@@ -132,7 +136,7 @@ type MirrorTx = {
   transfers?: Transfer[];
   token_transfers?: unknown[];
 };
-type RawItem = { id: string; ts: string; name: string; fee: bigint; /** Setup label; undefined for operating gas. */ setup?: string };
+type RawItem = { id: string; ts: string; name: string; fee: bigint; /** Setup label; undefined for operating gas. */ setup?: string; /** Label of an agent staking action. */ staking?: string };
 
 // The one-tinybar transfer to 0.0.98 that activates a fresh account: no token movement, no other non-fee credit.
 function isActivation(tx: MirrorTx): boolean {
@@ -149,6 +153,11 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
   const ttl = deps.ttlMs ?? 5 * 60_000;
   const now = deps.now ?? Date.now;
   const maxPages = deps.maxPages ?? 50;
+  const stakingLabel = (tx: MirrorTx, stakes: Map<string, number>): string | undefined => {
+    if (tx.name !== "CRYPTOUPDATEACCOUNT" || !tx.transaction_id) return undefined;
+    const node = stakes.get(sdkTxId(tx.transaction_id));
+    return node === undefined ? undefined : `Staking (node ${node})`;
+  };
   const payerPrefix = `${deps.account}-`;
 
   const setupLabel = (tx: MirrorTx): string | undefined => {
@@ -194,6 +203,7 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
     const cents = Number(rate?.cent_equivalent);
     const hbars = Number(rate?.hbar_equivalent);
     if (!(cents > 0) || !(hbars > 0)) throw new Error("mirror node exchange rate is missing");
+    const stakes = deps.stakeTxs?.() ?? new Map<string, number>();
     const since = lastTs ? `&timestamp=gt:${lastTs}` : "";
     let url: string | undefined = resume ?? `${base}/api/v1/transactions?account.id=${deps.account}&limit=100&order=asc${since}`;
     for (let page = 0; url && page < maxPages; page++) {
@@ -206,10 +216,11 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
         if (tx.consensus_timestamp) pageTs = tx.consensus_timestamp;
         if (tx.transaction_id?.startsWith(payerPrefix) && Number.isSafeInteger(tx.charged_tx_fee)) {
           const fee = BigInt(tx.charged_tx_fee!);
-          const setup = setupLabel(tx);
+          const staking = stakingLabel(tx, stakes);
+          const setup = staking ? undefined : setupLabel(tx);
           pageBars += fee;
           if (setup) pageSetup += fee;
-          pageItems.push({ id: tx.transaction_id, ts: tx.consensus_timestamp ?? "", name: tx.name ?? "", fee, setup });
+          pageItems.push({ id: tx.transaction_id, ts: tx.consensus_timestamp ?? "", name: tx.name ?? "", fee, setup, staking });
         }
       }
       // A page counts only once fully read, so a failure mid-way never double counts.
@@ -218,8 +229,9 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
       count += pageItems.length;
       for (const it of pageItems) {
         if (it.fee > 0n) {
-          const t = catTotals.get(categoryOf(it.name, it.setup)) ?? { count: 0, bars: 0n };
-          catTotals.set(categoryOf(it.name, it.setup), { count: t.count + 1, bars: t.bars + it.fee });
+          const key = categoryOf(it.name, it.setup, !!it.staking);
+          const t = catTotals.get(key) ?? { count: 0, bars: 0n };
+          catTotals.set(key, { count: t.count + 1, bars: t.bars + it.fee });
         }
       }
       raw.push(...pageItems);
@@ -251,7 +263,7 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
           txId: sdkTxId(r.id),
           consensusTimestamp: new Date(Number(r.ts.split(".")[0]) * 1000 + Math.floor(Number(r.ts.split(".")[1] ?? 0) / 1e6)).toISOString(),
           type: r.name,
-          label: r.setup ?? LABELS[r.name] ?? r.name,
+          label: r.setup ?? r.staking ?? LABELS[r.name] ?? r.name,
           feeHbar: formatHbar(r.fee),
           feeUsd: toUsd(r.fee),
           explorerUrl: `https://hashscan.io/${network}/transaction/${r.ts}`,

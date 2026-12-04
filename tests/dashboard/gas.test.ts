@@ -264,6 +264,24 @@ describe("setup cost classification", () => {
   });
 });
 
+describe("staking account updates", () => {
+  const named = (name: string, fee: number, ts: string) => ({ ...tx(ACCOUNT, fee, ts), name });
+
+  it("labels a stake decision's account update as operating Staking gas and leaves other updates as setup", async () => {
+    const { fetchImpl } = mirror([() => ({ transactions: [named("CRYPTOUPDATEACCOUNT", 100, "1.000000001"), named("CRYPTOUPDATEACCOUNT", 469_796, "2.000000001")], links: { next: null } })]);
+    const gas = createGasTracker({ account: ACCOUNT, mirrorBase: BASE, fetchImpl, stakeTxs: () => new Map([[`${ACCOUNT}@2.000000001`, 3]]) });
+    await gas.refresh();
+    const d = gas.details()!;
+    expect(d.items.map((i) => [i.label, i.setup])).toEqual([["Staking (node 3)", false], ["Account update", true]]);
+    expect(d.setupHbar).toBe("0.00000100");
+    expect(d.operatingHbar).toBe("0.00469796");
+    expect(d.categories.map((c) => [c.key, c.label, c.count, c.feeHbar])).toEqual([
+      ["staking", "Staking", 1, "0.00469796"],
+      ["account_setup", "Account setup", 1, "0.00000100"],
+    ]);
+  });
+});
+
 describe("setup gas in /api/summary and /api/entries", () => {
   const cfg = loadConfig({
     AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
