@@ -27,7 +27,7 @@ import { compact, hashscan, int, tokens, usd } from "@/lib/format";
 import { featuredModels, onNetwork } from "@/lib/model-filter";
 import { useNetwork } from "@/lib/network";
 import { useModels, useSummary } from "@/lib/queries";
-import { curlSnippet, hbarSnippet, installSnippet, openaiInstallSnippet, openaiSnippet, tsSnippet } from "@/lib/snippets";
+import { curlSnippet, installSnippet, openaiInstallSnippet, openaiSnippet, tsSnippet } from "@/lib/snippets";
 
 const FEATURED = [
   "anthropic/claude-opus-5.5",
@@ -252,7 +252,7 @@ function Quickstart() {
           <ul className="flex flex-col gap-2 text-sm text-muted-foreground">
             <li className="flex gap-2">
               <CircleDollarSignIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-spore" />
-              You need a Hedera {env} account with USDC associated and funded, or HBAR.
+              You need a Hedera {env} account funded with USDC (token associated) or HBAR. To pay in HBAR, uncomment the lines in the example; HBAR prices are the USD price +2% at the live rate.
             </li>
             <li className="flex gap-2">
               <KeyRoundIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-spore" />
@@ -264,7 +264,6 @@ function Quickstart() {
           <TabsList>
             <TabsTrigger value="openai">OpenAI SDK</TabsTrigger>
             <TabsTrigger value="ts">TypeScript (fetch)</TabsTrigger>
-            <TabsTrigger value="hbar">Pay in HBAR</TabsTrigger>
             <TabsTrigger value="curl">curl</TabsTrigger>
           </TabsList>
           <TabsContent value="openai" className="flex flex-col gap-3">
@@ -274,12 +273,6 @@ function Quickstart() {
           <TabsContent value="ts" className="flex flex-col gap-3">
             <CodeBlock code={installSnippet} lang="sh" title="Install" />
             <CodeBlock code={tsSnippet(publicUrl, env, model)} title="pay.ts" />
-          </TabsContent>
-          <TabsContent value="hbar" className="flex flex-col gap-3">
-            <p className="text-sm text-muted-foreground">
-              Prices stay in USD; HBAR: USD price +2% at the live rate. Clients pay USDC by default, so HBAR is an opt-in. Add this to the TypeScript setup.
-            </p>
-            <CodeBlock code={hbarSnippet(env)} title="hbar.ts" />
           </TabsContent>
           <TabsContent value="curl">
             <CodeBlock code={curlSnippet(publicUrl, model)} lang="sh" title="Shell" />
