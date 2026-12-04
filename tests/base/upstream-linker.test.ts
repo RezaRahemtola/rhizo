@@ -111,7 +111,16 @@ describe("upstream linker", () => {
     expect(cursor.block).toBe(1001);
     const next = stub([], 1010);
     await linker(next.client, { maxRange: 400 }).run();
-    expect(next.calls[0]!.from).toBe(1001n);
+    // Rescans the recent blocks behind the head, not only from the cursor.
+    expect(next.calls[0]!.from).toBe(0n);
+  });
+
+  it("links a transfer that an earlier pass missed because the RPC returned no logs", async () => {
+    const id = sale({ id: "1796000011", costAtomic: 700n, atMs: T0 });
+    await linker(stub([], 1000).client).run();
+    expect(row(id).link).toBe("pending");
+    await linker(stub([{ block: 900, tsMs: T0 + 3000, hash: hash(11), value: 700n }], 1010).client).run();
+    expect(row(id).link).toBe("linked");
   });
 
   it("marks sales unmatched after 24 h once the scan reached the head", async () => {

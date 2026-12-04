@@ -17,6 +17,9 @@ const UNMATCHED_AFTER_MS = 24 * 3600_000;
 const KEEP_TRANSFERS_MS = 3 * 24 * 3600_000;
 const BLOCK_MS = 2000;
 const START_MARGIN_BLOCKS = 300;
+// Public RPCs sometimes answer getLogs with an empty list for blocks they have; every pass rescans this many
+// blocks behind the head (about 2 h) so a transfer missed once is still found. Stored transfers are deduplicated.
+const RESCAN_BLOCKS = 3600;
 const MAX_BACKOFF_MS = 30 * 60_000;
 
 type TransferLog = {
@@ -89,7 +92,8 @@ export function createUpstreamLinker(deps: LinkerDeps) {
   /** Reads transfers up to the head; true when the head was reached. */
   async function sync(pending: Sale[]): Promise<boolean> {
     const head = Number(await publicClient.getBlockNumber());
-    let from = getCursor();
+    const cursor = getCursor();
+    let from = cursor === undefined ? undefined : Math.max(0, Math.min(cursor, head - RESCAN_BLOCKS));
     if (from === undefined) {
       if (pending.length === 0) {
         setCursor.run(head + 1);
