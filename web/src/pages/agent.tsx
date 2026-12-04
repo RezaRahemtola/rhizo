@@ -65,7 +65,7 @@ function Overview({ includeSetup }: { includeSetup: boolean }) {
             ) : undefined
           }
           title={net !== undefined ? usdExact(net, true) : undefined}
-          hint={gas === null ? "revenue − costs" : excl ? "excl. one-time setup" : "revenue − costs − gas"}
+          hint={excl ? "net profit after all expenses, excl. one-time setup" : "net profit after all expenses"}
         />
       </Card>
       <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">

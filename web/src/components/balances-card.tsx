@@ -1,3 +1,4 @@
+import { ChainIcon } from "@/components/chain-icon";
 import { ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -26,7 +27,10 @@ export function BalancesCard() {
         <ErrorNote error={q.error} />
         <div className="rounded-lg border p-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium">Hedera {env}</span>
+            <span className="inline-flex items-center gap-2 text-sm font-medium">
+              <ChainIcon chain="hedera" className="size-5" />
+              Hedera {env}
+            </span>
             {network && (
               <ExternalLink href={hashscan.account(env, network.account)} className="font-mono text-xs text-muted-foreground">
                 {network.account}
@@ -49,7 +53,10 @@ export function BalancesCard() {
         {env === "mainnet" && (
           <div className="rounded-lg border p-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-medium">Base</span>
+              <span className="inline-flex items-center gap-2 text-sm font-medium">
+                <ChainIcon chain="base" className="size-5" />
+                Base
+              </span>
               {base.data && (
                 <ExternalLink href={base.data.explorerUrl} className="font-mono text-xs text-muted-foreground">
                   {shortId(base.data.address, 6, 4)}

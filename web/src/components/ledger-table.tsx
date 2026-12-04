@@ -1,11 +1,12 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { CheckCircle2Icon, ChevronDownIcon, ChevronRightIcon, CircleDashedIcon, ReceiptTextIcon } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { ChainName } from "@/components/chain-icon";
 import { EmptyState, ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Pagination, PaginationContent, PaginationEllipsis, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious } from "@/components/ui/pagination";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,8 +19,8 @@ import { useTopicMessages } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 const PAGE = 50;
+const PAGE_SIZE = 10;
 const ALL = "all";
-
 
 const PROVIDER_NAME: Record<string, string> = { blockrun: "BlockRun", libertai: "LibertAI" };
 function HcsCell({ row, onChain }: { row: LedgerEntry; onChain: boolean | undefined }) {
@@ -254,6 +255,55 @@ function LedgerRow({ row: r, onChain, open, onToggle }: { row: LedgerEntry; onCh
 
 const SETUP_KIND = "setup_cost";
 
+// Page numbers with the first, last and current +-1 always shown; gaps collapse to an ellipsis.
+function pageItems(page: number, total: number): (number | "gap")[] {
+  const keep = [...new Set([1, total, page - 1, page, page + 1])].filter((p) => p >= 1 && p <= total).sort((a, b) => a - b);
+  const out: (number | "gap")[] = [];
+  keep.forEach((p, i) => {
+    const prev = keep[i - 1];
+    if (prev !== undefined && p - prev === 2) out.push(prev + 1);
+    else if (prev !== undefined && p - prev > 2) out.push("gap");
+    out.push(p);
+  });
+  return out;
+}
+
+function LedgerPager({ page, count, onPage }: { page: number; count: number; onPage: (p: number) => void }) {
+  const pages = Math.ceil(count / PAGE_SIZE);
+  const from = (page - 1) * PAGE_SIZE + 1;
+  const to = Math.min(page * PAGE_SIZE, count);
+  return (
+    <div className="flex flex-col items-center justify-between gap-3 px-5 sm:flex-row">
+      <p className="text-sm text-muted-foreground tabular" aria-live="polite">
+        Showing {from}–{to} of {count}
+      </p>
+      {pages > 1 && (
+        <Pagination className="mx-0 w-auto">
+          <PaginationContent>
+            <PaginationItem>
+              <PaginationPrevious disabled={page === 1} onClick={() => onPage(page - 1)} />
+            </PaginationItem>
+            {pageItems(page, pages).map((p, i) => (
+              <PaginationItem key={p === "gap" ? `gap-${i}` : p}>
+                {p === "gap" ? (
+                  <PaginationEllipsis />
+                ) : (
+                  <PaginationLink isActive={p === page} aria-label={`Go to page ${p}`} onClick={() => onPage(p)}>
+                    {p}
+                  </PaginationLink>
+                )}
+              </PaginationItem>
+            ))}
+            <PaginationItem>
+              <PaginationNext disabled={page === pages} onClick={() => onPage(page + 1)} />
+            </PaginationItem>
+          </PaginationContent>
+        </Pagination>
+      )}
+    </div>
+  );
+}
+
 function KindFilter({ kinds, hidden, onToggle }: { kinds: string[]; hidden: ReadonlySet<string>; onToggle: (kind: string) => void }) {
   const shown = kinds.length - kinds.filter((k) => hidden.has(k)).length;
   return (
@@ -284,6 +334,7 @@ export function LedgerTable({ includeSetup, onIncludeSetupChange }: { includeSet
   const { env, network, info } = useNetwork();
   const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<string>>(new Set());
   const [chain, setChain] = useState(ALL);
+  const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const toggle = (id: number) =>
     setExpanded((prev) => {
@@ -299,6 +350,18 @@ export function LedgerTable({ includeSetup, onIncludeSetupChange }: { includeSet
     getNextPageParam: (last, pages) => (last.length < PAGE ? undefined : pages.length * PAGE),
     enabled: !!info,
   });
+  // Filters and paging run client-side, so every API page is loaded.
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = q;
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  // Resetting during render keeps the first paint of a new filter on page 1.
+  const [pageKey, setPageKey] = useState("");
+  const key = `${env}|${chain}|${includeSetup}|${[...hiddenKinds].sort().join(",")}`;
+  if (key !== pageKey) {
+    setPageKey(key);
+    setPage(1);
+  }
   const mirror = useTopicMessages(network?.ledgerTopic, 100);
 
   const rows = useMemo(() => q.data?.pages.flat() ?? [], [q.data]);
@@ -315,6 +378,9 @@ export function LedgerTable({ includeSetup, onIncludeSetupChange }: { includeSet
   };
   const chains = useMemo(() => [...new Set(rows.map((r) => r.chain))].sort(), [rows]);
   const visible = rows.filter((r) => !hidden.has(r.kind) && (chain === ALL || r.chain === chain));
+  const pages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const current = Math.min(page, pages);
+  const pageRows = visible.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
   const onChain = useMemo(() => {
     const ids = new Map<number, unknown>();
     for (const m of mirror.data ?? []) ids.set(m.seq, m.body?.id);
@@ -378,19 +444,13 @@ export function LedgerTable({ includeSetup, onIncludeSetupChange }: { includeSet
               </TableRow>
             </TableHeader>
             <TableBody>
-              {visible.map((r) => (
+              {pageRows.map((r) => (
                 <LedgerRow key={r.id} row={r} onChain={onChain(r)} open={expanded.has(r.id)} onToggle={() => toggle(r.id)} />
               ))}
             </TableBody>
           </Table>
         )}
-        {q.hasNextPage && (
-          <div className="px-5">
-            <Button variant="outline" size="sm" onClick={() => void q.fetchNextPage()} disabled={q.isFetchingNextPage}>
-              {q.isFetchingNextPage ? "Loading…" : "Load older entries"}
-            </Button>
-          </div>
-        )}
+        {visible.length > 0 && <LedgerPager page={current} count={visible.length} onPage={setPage} />}
       </CardContent>
     </Card>
   );
