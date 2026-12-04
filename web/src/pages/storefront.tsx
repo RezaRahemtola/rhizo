@@ -5,7 +5,8 @@ import {
   KeyRoundIcon,
   SendIcon,
 } from "lucide-react";
-import { Link } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation } from "react-router";
 import { CodeBlock } from "@/components/code-block";
 import { CopyButton } from "@/components/copy-button";
 import { ErrorNote } from "@/components/empty-state";
@@ -357,8 +358,30 @@ function Verify() {
   );
 }
 
+// The browser resolves the URL hash before React renders the section, and the models table above
+// changes the layout once loaded, so the scroll waits for the models, at most HASH_SCROLL_MAX_WAIT_MS.
+const HASH_SCROLL_MAX_WAIT_MS = 1500;
+
+function useScrollToHash(ready: boolean) {
+  const { hash } = useLocation();
+  const done = useRef<string | null>(null);
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setWaited(true), HASH_SCROLL_MAX_WAIT_MS);
+    return () => clearTimeout(t);
+  }, []);
+  useEffect(() => {
+    if (!(ready || waited) || !hash || done.current === hash) return;
+    const el = document.getElementById(decodeURIComponent(hash.slice(1)));
+    if (!el) return;
+    done.current = hash;
+    requestAnimationFrame(() => el.scrollIntoView());
+  }, [ready, waited, hash]);
+}
+
 export function StorefrontPage() {
   const { infoError } = useNetwork();
+  useScrollToHash(!useModels().isPending);
   return (
     <>
       {infoError && (
