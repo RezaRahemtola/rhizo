@@ -9,6 +9,7 @@ import { corsFor, dashboardRoutes } from "../dashboard/routes.js";
 import type { Db } from "../db/index.js";
 import { SaleReplayError, type SaleFinal, type SaleStart } from "../db/sales.js";
 import { HttpError } from "./errors.js";
+import { buildAgentCard } from "./agent-card.js";
 import { buildLlmsTxt } from "./llms.js";
 import { PriceCeilingError, signedPaymentOf, type PayScheme } from "../base/x402client.js";
 import { imagesOf, normalizeImageBody, toOpenAiImages, type ImageBody } from "./images.js";
@@ -142,7 +143,7 @@ export function createApp(deps: AppDeps): Express {
   const validationNetworks: Env[] = networksWithAccount(cfg).length > 0 ? networksWithAccount(cfg) : cfg.enabledNetworks;
 
   const cors = corsFor(cfg.corsOrigins);
-  app.use(["/api", "/v1/models", "/llms.txt"], cors);
+  app.use(["/api", "/v1/models", "/llms.txt", "/.well-known/agent.json"], cors);
   app.use(express.json({ limit: "1mb" }));
   if (deps.db) app.use("/api", dashboardRoutes(cfg, deps.db, deps.gas, deps.baseBalance));
 
@@ -152,6 +153,10 @@ export function createApp(deps: AppDeps): Express {
 
   app.get("/llms.txt", (_req, res) => {
     res.type("text/plain; charset=utf-8").send(buildLlmsTxt(cfg));
+  });
+
+  app.get("/.well-known/agent.json", (_req, res) => {
+    res.json(buildAgentCard(cfg));
   });
 
   app.get("/v1/models", (_req, res) => {

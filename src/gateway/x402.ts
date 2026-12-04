@@ -1,6 +1,7 @@
 import { HTTPFacilitatorClient, x402ResourceServer, type FacilitatorClient } from "@x402/core/server";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { paymentMiddleware } from "@x402/express";
+import { bazaarResourceServerExtension, declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import type { RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
@@ -34,6 +35,43 @@ export const FACILITATOR_URL: Record<Env, string> = {
   mainnet: "https://api.blocky402.com",
 };
 export const CAIP2: Record<Env, `hedera:${Env}`> = { testnet: "hedera:testnet", mainnet: "hedera:mainnet" };
+
+const bazaar = {
+  chat: declareDiscoveryExtension({
+    bodyType: "json",
+    input: { model: "nvidia/nemotron-3-super-120b", messages: [{ role: "user", content: "Say hi in 5 words." }] },
+    inputSchema: {
+      properties: { model: { type: "string" }, messages: { type: "array" }, max_tokens: { type: "integer" } },
+      required: ["model", "messages"],
+    },
+    output: {
+      example: {
+        id: "chatcmpl-1",
+        object: "chat.completion",
+        model: "nvidia/nemotron-3-super-120b",
+        choices: [{ index: 0, message: { role: "assistant", content: "Hi there, nice to meet you." }, finish_reason: "stop" }],
+      },
+    },
+  }),
+  images: declareDiscoveryExtension({
+    bodyType: "json",
+    input: { model: "zai/cogview-4", prompt: "a red apple on a wooden table", response_format: "b64_json" },
+    inputSchema: {
+      properties: { model: { type: "string" }, prompt: { type: "string" }, n: { type: "integer" }, size: { type: "string" }, response_format: { type: "string" } },
+      required: ["model", "prompt"],
+    },
+    output: { example: { created: 1767225600, data: [{ b64_json: "<base64 image>" }] } },
+  }),
+  speech: declareDiscoveryExtension({
+    bodyType: "json",
+    input: { model: "elevenlabs/flash-v2.5", input: "Hello from Rhizo.", voice: "sarah", response_format: "mp3" },
+    inputSchema: {
+      properties: { model: { type: "string" }, input: { type: "string" }, voice: { type: "string" }, response_format: { type: "string" }, speed: { type: "number" } },
+      required: ["model", "input"],
+    },
+    output: { example: "<audio/mpeg bytes>" },
+  }),
+};
 
 export type UpfrontSettlement = { network: Env; payer: string; txId: string; amountAtomic: bigint };
 
@@ -174,6 +212,7 @@ async function buildDispatchUnsafe(
     configured.map((n) => facilitators[n] ?? new HTTPFacilitatorClient({ url: FACILITATOR_URL[n] })),
   );
   for (const n of configured) server.register(CAIP2[n], new ExactHederaScheme());
+  server.registerExtension(bazaarResourceServerExtension);
   registerHollowAccountHints(server);
   server.onAfterSettle(async ({ phase, result, paymentPayload, requirements }) => {
     const network = envOfNetwork(requirements.network);
@@ -196,7 +235,7 @@ async function buildDispatchUnsafe(
   const bySet = new Map<string, RequestHandler>();
   const variants: PaidAsset[][] = hbarRate ? [["USDC"], ["USDC", "HBAR"]] : [["USDC"]];
   for (const set of subsets(available)) for (const flow of ["authorization", "upfront"] as const) for (const assets of variants) {
-    // USDC offers come first: a default x402 client takes the first offer it supports, so HBAR is opt-in.
+    // USDC offers come first: a client takes the first acceptable offer, so default clients pay USDC.
     const accepts = assets.flatMap((asset) =>
       set.map((n) => ({
         scheme: "exact",
@@ -220,9 +259,9 @@ async function buildDispatchUnsafe(
       `${flow}:${assets.join("+")}:${set.join(",")}`,
       paymentMiddleware(
         {
-          "POST /v1/chat/completions": { accepts, description: "OpenAI-compatible chat completion", mimeType: "application/json" },
-          "POST /v1/images/generations": { accepts, description: "OpenAI-compatible image generation", mimeType: "application/json" },
-          "POST /v1/audio/speech": { accepts, description: "OpenAI-compatible text-to-speech", mimeType: "audio/mpeg" },
+          "POST /v1/chat/completions": { accepts, description: "OpenAI-compatible chat completion", extensions: bazaar.chat, mimeType: "application/json" },
+          "POST /v1/images/generations": { accepts, description: "OpenAI-compatible image generation", extensions: bazaar.images, mimeType: "application/json" },
+          "POST /v1/audio/speech": { accepts, description: "OpenAI-compatible text-to-speech", extensions: bazaar.speech, mimeType: "audio/mpeg" },
         },
         server,
         undefined,

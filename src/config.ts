@@ -17,6 +17,8 @@ export type Config = {
   baseRpcUrl: string;
   agentModel: string;
   saucerswapApiKey?: string;
+  /** HCS-14 UAID of the agent, published in /.well-known/agent.json. */
+  agentUaid?: string;
   /** Hedera account IDs and EVM addresses controlled by the owner; payments from them are owner revenue. */
   ownerAddresses: string[];
   /** Raw CAPITAL_ENTRIES JSON; validated at boot by recordCapitalEntries, never here. */
@@ -53,6 +55,7 @@ const schema = z.object({
   AGENT_MODEL: withDefault("deepseek/deepseek-chat"),
   CORS_ORIGINS: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
   SAUCERSWAP_API_KEY: optional,
+  AGENT_UAID: optional,
   OWNER_ADDRESSES: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
   CAPITAL_ENTRIES: optional,
   HEDERA_TESTNET_ACCOUNT: optional,
@@ -97,6 +100,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     baseRpcUrl: e.BASE_RPC_URL,
     agentModel: e.AGENT_MODEL,
     saucerswapApiKey: e.SAUCERSWAP_API_KEY,
+    agentUaid: e.AGENT_UAID,
     ownerAddresses: e.OWNER_ADDRESSES.split(",").map((a) => a.trim()).filter(Boolean),
     capitalEntries: e.CAPITAL_ENTRIES,
     hcs,

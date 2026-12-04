@@ -68,3 +68,38 @@ describe("GET /llms.txt", () => {
     expect((await request(app).get("/llms.txt")).text).not.toContain("audio/speech");
   });
 });
+
+describe("GET /.well-known/agent.json", () => {
+  const full = loadConfig({
+    AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
+    PUBLIC_URL: "https://rhizo.example.org",
+    ENABLED_NETWORKS: "testnet,mainnet",
+    HEDERA_TESTNET_ACCOUNT: "0.0.1234",
+    HEDERA_MAINNET_ACCOUNT: "0.0.5678",
+    HCS_MAINNET_LEDGER_TOPIC: "0.0.111",
+    HCS_MAINNET_DECISIONS_TOPIC: "0.0.222",
+    AGENT_UAID: "uaid:aid:abc;uid=0;nativeId=hedera:mainnet:0.0.5678",
+  });
+
+  it("describes endpoints, payment, accounts, topics and the UAID", async () => {
+    const res = await request(createApp({ ...deps, cfg: full })).get("/.well-known/agent.json");
+    expect(res.status).toBe(200);
+    expect(res.body.uaid).toBe(full.agentUaid);
+    expect(res.body.endpoints.openai.baseUrl).toBe("https://rhizo.example.org/v1");
+    expect(res.body.endpoints.llms).toBe("https://rhizo.example.org/llms.txt");
+    expect(res.body.hedera).toEqual({ testnet: { account: "0.0.1234" }, mainnet: { account: "0.0.5678" } });
+    expect(res.body.hcs).toEqual({ mainnet: { ledgerTopic: "0.0.111", decisionsTopic: "0.0.222" } });
+    expect(res.body.payment.networks).toHaveLength(2);
+    expect(res.body.payment.networks[1]).toMatchObject({
+      network: "hedera:mainnet",
+      payTo: "0.0.5678",
+      facilitator: "https://api.blocky402.com",
+      assets: [{ symbol: "USDC", id: "0.0.456858" }, { symbol: "HBAR", id: "0.0.0" }],
+    });
+  });
+
+  it("omits the UAID until configured and is linked from llms.txt", async () => {
+    expect((await request(app).get("/.well-known/agent.json")).body).not.toHaveProperty("uaid");
+    expect((await request(app).get("/llms.txt")).text).toContain("https://rhizo.example.org/.well-known/agent.json");
+  });
+});

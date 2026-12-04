@@ -74,6 +74,7 @@ export function buildLlmsTxt(cfg: Config): string {
 
 Base URL: ${api}
 Models: ${api}/models
+Agent card: ${base}/.well-known/agent.json
 Chat: POST ${api}/chat/completions (OpenAI chat completions format, no streaming yet)
 ${images.length > 0 ? `Images: POST ${api}/images/generations (OpenAI images format, mainnet only)\n` : ""}${speech.length > 0 ? `Speech: POST ${api}/audio/speech (OpenAI text-to-speech format, mainnet only)\n` : ""}No API key and no account: a request without payment returns HTTP 402 with the payment requirements, and the client retries with a signed payment.
 
@@ -82,7 +83,7 @@ ${images.length > 0 ? `Images: POST ${api}/images/generations (OpenAI images for
 - Protocol: x402 v2, scheme "exact"
 ${networks}
 - The 402 response states the exact price. Free upstream models cost a flat amount per request.
-- Prices are set in USD. Each network is offered in USDC first, then in HBAR: the USD price converted at the Hedera mirror node HBAR/USD rate plus ${Number(HBAR_MARGIN_BPS) / 100}%, rounded up to the tinybar (the HBAR offer's extra.usdAtomic holds the USD price). A default x402 client pays USDC; paying HBAR is opt-in (see below). HBAR needs no token association. When the rate is unavailable only USDC is offered.
+- Prices are set in USD. Each network is offered in USDC first, then in HBAR: the USD price converted at the Hedera mirror node HBAR/USD rate plus ${Number(HBAR_MARGIN_BPS) / 100}%, rounded up to the tinybar (the HBAR offer's extra.usdAtomic holds the USD price). An x402 client takes the first offer it accepts, so a default client pays USDC; to pay HBAR, keep only the HBAR offers (see below). HBAR needs no token association. When the rate is unavailable only USDC is offered.
 - Metered models (mainnet only): price(c) = the larger of c plus ${Math.round((MARKUP - 1) * 100)}% and c plus $${usd(FIXED_FEE_ATOMIC)}, where c is the upstream amount. The 402 asks price(upstream maximum for your request, sized by max_tokens). Payment settles before the model runs. After the call you are charged price(actual upstream cost) and the rest is refunded to the paying account in the asset paid; failed calls (including empty completions) are refunded minus the $${usd(FIXED_FEE_ATOMIC)} fixed fee, unless the upstream still billed the call: then you are charged price(upstream cost) as for a success. HBAR refunds are converted at the rate of the payment, so the USD outcome is the same as with USDC. The refund transaction id is in the X-Rhizo-Refund-Tx response header, its amount (atomic USDC or tinybars) in X-Rhizo-Refund-Amount and its asset in X-Rhizo-Refund-Asset.
 - Models marked "priced on max_tokens" are billed by the upstream for your input plus the full max_tokens, whatever the reply length: the price is set upfront and nothing is refunded on success. Without max_tokens, ${MAX_TOKENS_BILLED_DEFAULT} is sent (capped at the model's max output). Lower max_tokens to pay less.
 
@@ -121,7 +122,7 @@ console.log(res.status, await res.text());
 console.log(decodePaymentResponseHeader(res.headers.get("PAYMENT-RESPONSE")!));
 \`\`\`
 
-To pay in HBAR instead (any funded account, no association), allow HBAR (x402 clients only allow USDC by default; the cap is in tinybars, here 20 HBAR) and keep only the HBAR offers:
+To pay in HBAR instead (any funded account, no association), allow HBAR (the cap is in tinybars, here 20 HBAR) and keep only the HBAR offers, otherwise the client takes the first acceptable offer, USDC:
 
 \`\`\`ts
 client

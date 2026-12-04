@@ -45,7 +45,7 @@ console.log(res.status, await res.text());
 console.log(decodePaymentResponseHeader(res.headers.get("PAYMENT-RESPONSE")!));
 ```
 
-A default client pays USDC. To pay in HBAR (no token association needed), allow HBAR, which x402 clients reject by default (cap in tinybars, here 20 HBAR), and keep only the HBAR offers:
+An x402 client takes the first offer it accepts, and Rhizo lists USDC first, so a default client pays USDC (a client allowed to pay HBAR pays it when a service lists HBAR first). To pay in HBAR (no token association needed), allow HBAR (cap in tinybars, here 20 HBAR) and keep only the HBAR offers:
 
 ```ts
 client

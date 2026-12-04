@@ -388,3 +388,23 @@ describe("upfront flow for metered models", () => {
     expect(listEntries(db, "mainnet", 10, 0)).toHaveLength(1);
   });
 });
+
+describe("bazaar discovery", () => {
+  it("declares extensions.bazaar in the 402 of each paid route", async () => {
+    const app = await build();
+    const bodies: Record<string, object> = {
+      "/v1/chat/completions": { model: "nvidia/nemotron-3-super-120b", messages: [{ role: "user", content: "hi" }] },
+      "/v1/images/generations": { model: "openai/gpt-image-1", prompt: "an apple" },
+      "/v1/audio/speech": { model: "elevenlabs/flash-v2.5", input: "hello", voice: "sarah" },
+    };
+    for (const [path, body] of Object.entries(bodies)) {
+      const res = await request(app).post(path).send(body);
+      expect(res.status, path).toBe(402);
+      const required = decodePaymentRequiredHeader(res.headers["payment-required"]!);
+      const bazaar = required.extensions?.bazaar as { info: { input: { method?: string; body: unknown } } } | undefined;
+      expect(bazaar, path).toBeDefined();
+      expect(bazaar!.info.input.method, path).toBe("POST");
+      expect(bazaar!.info.input.body, path).toBeTruthy();
+    }
+  });
+});
