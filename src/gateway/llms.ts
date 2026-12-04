@@ -1,5 +1,5 @@
 import type { Config } from "../config.js";
-import { MODELS, type ModelSpec } from "./models.js";
+import { MARKUP, MODELS, type ModelSpec } from "./models.js";
 import { FACILITATOR_URL, USDC_ID } from "./x402.js";
 
 function usd(atomic: bigint): string {
@@ -15,11 +15,15 @@ function capabilities(m: ModelSpec): string[] {
   return caps;
 }
 
+function perToken(usd = 0): string {
+  return (usd * MARKUP).toFixed(12).replace(/0+$/, "").replace(/\.$/, "");
+}
+
 function priceLine(m: ModelSpec): string {
   const price =
     m.billing === "flat"
       ? `$${usd(m.flatPriceAtomic ?? 0n)} per request`
-      : `metered, $${m.inPrice ?? 0}/token in, $${m.outPrice ?? 0}/token out plus markup`;
+      : `metered, $${perToken(m.inPrice)}/token in, $${perToken(m.outPrice)}/token out, mainnet only`;
   return `- ${m.id}: ${price}, ${m.contextLength} token context (${m.upstream === "blockrun" ? "BlockRun" : "LibertAI"})\n  ${m.description}\n  Capabilities: ${capabilities(m).join(", ")}`;
 }
 
@@ -46,10 +50,11 @@ No API key and no account: a request without payment returns HTTP 402 with the p
 - Protocol: x402 v2, scheme "exact"
 ${networks}
 - The 402 response states the exact price. Free upstream models cost a flat amount per request.
+- Metered models (mainnet only): the 402 asks the upstream's maximum for your request (sized by max_tokens, with the upstream's minimum charge) plus ${Math.round((MARKUP - 1) * 100)}%. After the call you pay the upstream's actual cost plus ${Math.round((MARKUP - 1) * 100)}%; the rest, minus a $0.001 transfer fee, is refunded in USDC to the paying account.
 
 ## Models
 
-Free upstream models are served through BlockRun and resold at a flat price.
+Free upstream models are served through BlockRun and resold at a flat price. Metered models are served by BlockRun or LibertAI, paid per token.
 
 ${models.map(priceLine).join("\n")}
 

@@ -60,9 +60,18 @@ export function normalizeBody(raw: unknown, networks: Env | readonly Env[]): { b
   return { body: { ...data, max_tokens }, model };
 }
 
+/** ceil(upstream * markup). */
+export function markupAtomic(upstreamAtomic: bigint): bigint {
+  return (upstreamAtomic * MARKUP_NUM + MARKUP_DEN - 1n) / MARKUP_DEN;
+}
+
+/** Most the upstream may take so that it stays covered by what the customer paid. */
+export function maxUpstreamFor(paidAtomic: bigint): bigint {
+  return (paidAtomic * MARKUP_DEN) / MARKUP_NUM;
+}
+
 function unitsToRhizoAtomic(units: number): bigint {
-  const upstream = BigInt(Math.max(units, MIN_UNITS)) * 10n;
-  return (upstream * MARKUP_NUM + MARKUP_DEN - 1n) / MARKUP_DEN;
+  return markupAtomic(BigInt(Math.max(units, MIN_UNITS)) * 10n);
 }
 
 let encoder: ReturnType<typeof getEncoding> | undefined;
@@ -78,15 +87,32 @@ export function quoteAtomic(body: ChatBody, model: ModelSpec): bigint {
   return unitsToRhizoAtomic(Math.round(cost * 1e5));
 }
 
+// Non-finite or negative token counts count as 0.
+function tokens(n: unknown): number {
+  return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function usageUnits(usage: Usage, model: ModelSpec): number {
+  const prompt = tokens(usage?.prompt_tokens);
+  const cached = Math.min(tokens(usage?.prompt_tokens_details?.cached_tokens), prompt);
+  const inPrice = model.inPrice ?? 0;
+  const cost =
+    (prompt - cached) * inPrice + cached * (model.cachedPrice ?? inPrice) + tokens(usage?.completion_tokens) * (model.outPrice ?? 0);
+  return Math.round(cost * 1e5);
+}
+
+/**
+ * LibertAI's charge for a call: cost rounded to 5 decimals, $0.005 floor, capped at the authorized amount.
+ * Prices must be LibertAI's own, by the resolved model id.
+ */
+export function usageCostAtomic(usage: Usage, model: ModelSpec, authorizedAtomic: bigint): bigint {
+  const atomic = BigInt(Math.max(usageUnits(usage, model), MIN_UNITS)) * 10n;
+  return atomic < authorizedAtomic ? atomic : authorizedAtomic;
+}
+
 export function chargeAtomic(usage: Usage, model: ModelSpec): bigint {
   if (model.billing === "flat") return model.flatPriceAtomic ?? 0n;
-  const inPrice = model.inPrice ?? 0;
-  const cached = Math.min(usage.prompt_tokens_details?.cached_tokens ?? 0, usage.prompt_tokens);
-  const cost =
-    (usage.prompt_tokens - cached) * inPrice +
-    cached * (model.cachedPrice ?? inPrice) +
-    usage.completion_tokens * (model.outPrice ?? 0);
-  return unitsToRhizoAtomic(Math.round(cost * 1e5));
+  return unitsToRhizoAtomic(usageUnits(usage, model));
 }
 
 export function refundAtomic(paid: bigint, charge: bigint, refundFee: bigint): bigint {

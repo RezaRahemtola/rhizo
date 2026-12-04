@@ -168,7 +168,9 @@ export function summary(db: Db, env: Env): Summary {
     (db.prepare(`SELECT COALESCE(SUM(ABS(usd_value)), 0) AS v FROM ledger_entries WHERE env = ? AND ${where}`).get(env) as { v: number }).v;
   const count = (sql: string) => (db.prepare(sql).get(env) as { n: number }).n;
 
-  const revenueUsd = round6(sum("kind = 'revenue'") - sumAbs("kind = 'refund'"));
+  // Refunds to owner payers carry the owner payment note and reduce owner revenue instead.
+  const ownerNote = "note LIKE 'owner payment%'";
+  const revenueUsd = round6(sum("kind = 'revenue'") - sumAbs(`kind = 'refund' AND (note IS NULL OR NOT ${ownerNote})`));
   const costsUsd = round6(
     sumAbs("kind IN ('upstream_cost','agent_inference_cost','hedera_fee','trading_fee','bridge','swap')"),
   );
@@ -177,7 +179,7 @@ export function summary(db: Db, env: Env): Summary {
     revenueUsd,
     costsUsd,
     tradingPnlUsd,
-    ownerRevenueUsd: round6(sum("kind = 'owner_revenue'")),
+    ownerRevenueUsd: round6(sum("kind = 'owner_revenue'") - sumAbs(`kind = 'refund' AND ${ownerNote}`)),
     ownerRequests: count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND kind = 'owner_revenue'`),
     capitalInUsd: round6(sumAbs("kind = 'capital_in'")),
     capitalOutUsd: round6(sumAbs("kind = 'capital_out'")),

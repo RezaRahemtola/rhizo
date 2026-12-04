@@ -3,7 +3,10 @@ import { HttpError } from "../../src/gateway/errors.js";
 import { MODELS, type ModelSpec } from "../../src/gateway/models.js";
 import {
   chargeAtomic,
+  markupAtomic,
+  maxUpstreamFor,
   normalizeBody,
+  usageCostAtomic,
   quoteAtomic,
   refundAtomic,
 } from "../../src/gateway/pricing.js";
@@ -88,8 +91,27 @@ describe("pricing", () => {
     expect(chargeAtomic({ prompt_tokens: 1e6, completion_tokens: 1e6 }, model)).toBe(2000n);
   });
   it("metered charge applies floor and markup", () => {
-    expect(chargeAtomic({ prompt_tokens: 1000, completion_tokens: 1000 }, metered)).toBe(5750n);
-    expect(chargeAtomic({ prompt_tokens: 100000, completion_tokens: 100000 }, metered)).toBe(74750n);
+    expect(chargeAtomic({ prompt_tokens: 1000, completion_tokens: 1000 }, metered)).toBe(6000n);
+    expect(chargeAtomic({ prompt_tokens: 100000, completion_tokens: 100000 }, metered)).toBe(78000n);
+  });
+  it("treats NaN and negative usage as 0, floor still applies", () => {
+    expect(chargeAtomic({ prompt_tokens: Number.NaN, completion_tokens: -5 }, metered)).toBe(6000n);
+    expect(chargeAtomic({ prompt_tokens: 100000, completion_tokens: Number.NaN }, metered)).toBe(18000n);
+    expect(chargeAtomic({} as never, metered)).toBe(6000n);
+    expect(
+      chargeAtomic({ prompt_tokens: 100000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: -1 } }, metered),
+    ).toBe(18000n);
+  });
+  it("markup is ceil(x * 1.2) and the upstream ceiling stays covered", () => {
+    expect(markupAtomic(5000n)).toBe(6000n);
+    expect(markupAtomic(6272n)).toBe(7527n);
+    expect(maxUpstreamFor(7527n)).toBe(6272n);
+    for (const up of [1n, 999n, 2000n, 2264n, 6272n, 11257n]) expect(maxUpstreamFor(markupAtomic(up))).toBeGreaterThanOrEqual(up);
+  });
+  it("usage cost follows the LibertAI formula, floor $0.005, capped at the authorization", () => {
+    expect(usageCostAtomic({ prompt_tokens: 100, completion_tokens: 10 }, metered, 20000n)).toBe(5000n);
+    expect(usageCostAtomic({ prompt_tokens: 100000, completion_tokens: 100000 }, metered, 100000n)).toBe(65000n);
+    expect(usageCostAtomic({ prompt_tokens: 100000, completion_tokens: 100000 }, metered, 30000n)).toBe(30000n);
   });
   it("cached tokens use cachedPrice", () => {
     const m = { ...metered, cachedPrice: 0 };
@@ -98,12 +120,12 @@ describe("pricing", () => {
       { prompt_tokens: 100000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 100000 } },
       m,
     );
-    expect(full).toBe(17250n);
-    expect(cached).toBe(5750n);
+    expect(full).toBe(18000n);
+    expect(cached).toBe(6000n);
   });
   it("metered quote is at least the floor with markup", () => {
     const body = { model: metered.id, messages: msgs, max_tokens: 1024 };
-    expect(quoteAtomic(body, metered)).toBe(5750n);
+    expect(quoteAtomic(body, metered)).toBe(6000n);
   });
   it("refund", () => {
     expect(refundAtomic(20000n, 5750n, 1000n)).toBe(13250n);
@@ -134,7 +156,8 @@ describe("toOpenRouterModel", () => {
   });
   it("metered", () => {
     const o = toOpenRouterModel(metered) as any;
-    expect(o.pricing.prompt).toBe("0.0000001725");
+    expect(o.pricing.prompt).toBe("0.00000018");
+    expect(o.pricing.completion).toBe("0.0000006");
     expect(typeof o.pricing.completion).toBe("string");
   });
 });

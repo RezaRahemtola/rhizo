@@ -4,7 +4,8 @@ import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import type { RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
 import { createHollowChecker, hollowAccountMessage } from "./hollow.js";
-import { normalizeBody, quoteAtomic, type ChatBody } from "./pricing.js";
+import { normalizeBody, type ChatBody } from "./pricing.js";
+import { catalogQuote, type Quote } from "./quote.js";
 import type { ModelSpec } from "./models.js";
 
 export type SettledPayment = {
@@ -13,6 +14,8 @@ export type SettledPayment = {
   txId: string;
   amountAtomic: bigint;
   requestId: string;
+  /** Set for metered models when the upstream was paid. */
+  upstreamCostAtomic?: bigint;
 };
 
 export const USDC_ID: Record<Env, string> = { testnet: "0.0.429274", mainnet: "0.0.456858" };
@@ -80,6 +83,7 @@ async function buildDispatchUnsafe(
   cfg: Config,
   configured: Env[],
   facilitators: Partial<Record<Env, FacilitatorClient>>,
+  quote: Quote,
 ): Promise<Dispatch> {
   const server = new x402ResourceServer(
     configured.map((n) => facilitators[n] ?? new HTTPFacilitatorClient({ url: FACILITATOR_URL[n] })),
@@ -100,10 +104,10 @@ async function buildDispatchUnsafe(
       scheme: "exact",
       network: CAIP2[n],
       payTo: cfg.hedera[n]!.account,
-      price: (ctx: { adapter: { getBody?(): unknown } }) => {
-        // The body was already validated by app.ts; normalizing again is idempotent.
+      price: async (ctx: { adapter: { getBody?(): unknown } }) => {
+        // The body was already validated and quoted by app.ts; normalizing again is idempotent.
         const { body, model } = normalizeBody(ctx.adapter.getBody?.(), n);
-        return { amount: quoteAtomic(body, model).toString(), asset: USDC_ID[n] };
+        return { amount: (await quote(body, model)).toString(), asset: USDC_ID[n] };
       },
     }));
     bySet.set(
@@ -125,9 +129,10 @@ async function buildDispatch(
   cfg: Config,
   configured: Env[],
   facilitators: Partial<Record<Env, FacilitatorClient>>,
+  quote: Quote,
 ): Promise<Dispatch> {
   try {
-    return await buildDispatchUnsafe(cfg, configured, facilitators);
+    return await buildDispatchUnsafe(cfg, configured, facilitators, quote);
   } catch (err) {
     console.error(`[x402] building payment middleware failed: ${err instanceof Error ? err.message : "unknown error"}`);
     return { available: [], bySet: new Map() };
@@ -139,11 +144,12 @@ async function buildDispatch(
 export async function buildPaymentMiddleware(
   cfg: Config,
   facilitators: Partial<Record<Env, FacilitatorClient>> = {},
+  quote: Quote = catalogQuote,
 ): Promise<RequestHandler & { stop: () => void }> {
   const configured = networksWithAccount(cfg).sort((a, b) => NETWORK_ORDER.indexOf(a) - NETWORK_ORDER.indexOf(b));
   if (configured.length === 0) throw new Error("no enabled network has a Hedera account configured");
 
-  let current = await buildDispatch(cfg, configured, facilitators);
+  let current = await buildDispatch(cfg, configured, facilitators, quote);
   for (const n of configured.filter((c) => !current.available.includes(c))) {
     console.error(`[x402] ${CAIP2[n]} unavailable via ${FACILITATOR_URL[n]}; retrying every ${FACILITATOR_RETRY_MS / 1000}s`);
   }
@@ -153,7 +159,7 @@ export async function buildPaymentMiddleware(
   const schedule = () => {
     if (stopped || current.available.length === configured.length) return;
     timer = setTimeout(async () => {
-      const fresh = await buildDispatch(cfg, configured, facilitators);
+      const fresh = await buildDispatch(cfg, configured, facilitators, quote);
       if (
         fresh.available.length > current.available.length &&
         current.available.every((n) => fresh.available.includes(n))

@@ -19,10 +19,14 @@ export type ModelSpec = {
   description: string;
   /** Typical latency is far above the other models. */
   slow?: boolean;
+  /** Prefixes of other `model` values the upstream returns for this model. */
+  servedPrefixes?: string[];
 };
 
-export const MARKUP_NUM = 115n;
+// The single markup applied to upstream costs, in pricing and in the published per-token prices.
+export const MARKUP_NUM = 120n;
 export const MARKUP_DEN = 100n;
+export const MARKUP = Number(MARKUP_NUM) / Number(MARKUP_DEN);
 const FLAT_PRICE_ATOMIC = 2000n;
 
 const BASE_PARAMS = ["max_tokens", "temperature", "top_p", "stop", "tools", "tool_choice"];
@@ -42,6 +46,17 @@ function free(id: string, name: string, contextLength: number, caps: Caps, maxOu
     networks: ["testnet", "mainnet"],
     ...caps,
   };
+}
+
+// Prices are USD per token; catalog-sync refreshes them from the upstream lists.
+function paid(
+  upstream: ModelSpec["upstream"],
+  id: string,
+  upstreamId: string,
+  name: string,
+  spec: Pick<ModelSpec, "inPrice" | "outPrice" | "cachedPrice" | "contextLength" | "maxOutput" | "servedPrefixes"> & Caps,
+): ModelSpec {
+  return { id, name, upstream, upstreamId, billing: "metered", networks: ["mainnet"], ...spec };
 }
 
 export const MODELS: ModelSpec[] = [
@@ -66,7 +81,70 @@ export const MODELS: ModelSpec[] = [
     supportedParameters: BASE_PARAMS,
     description: "Text-only coding model with tool calling.",
   }),
+  paid("libertai", "zai/glm-5.3-flash", "glm-5.3-flash", "GLM-5.3 Flash", {
+    inPrice: 1.5e-7,
+    outPrice: 5e-7,
+    cachedPrice: 3e-8,
+    contextLength: 524288,
+    maxOutput: 32768,
+    inputModalities: ["text", "image"],
+    supportedParameters: BASE_PARAMS,
+    description: "Fast open model with text and image input and tool calling, served by LibertAI.",
+  }),
+  paid("libertai", "qwen/qwen3.8-27b", "qwen3.8-27b", "Qwen3.8 27B", {
+    inPrice: 1.5e-7,
+    outPrice: 5e-7,
+    contextLength: 262144,
+    maxOutput: 32768,
+    inputModalities: ["text", "image"],
+    supportedParameters: BASE_PARAMS,
+    description: "Dense open model with text and image input and tool calling, served by LibertAI.",
+  }),
+  paid("libertai", "qwen/qwen3.6-35b-a3b", "qwen3.6-35b-a3b", "Qwen3.6 35B A3B", {
+    inPrice: 1.5e-7,
+    outPrice: 5e-7,
+    contextLength: 262144,
+    maxOutput: 32768,
+    inputModalities: ["text"],
+    supportedParameters: BASE_PARAMS,
+    description: "Mixture-of-experts open model with tool calling, served by LibertAI.",
+  }),
+  paid("blockrun", "anthropic/claude-haiku-4.5", "anthropic/claude-haiku-4.5", "Claude Haiku 4.5", {
+    inPrice: 1e-6,
+    outPrice: 5e-6,
+    cachedPrice: 1e-7,
+    contextLength: 200000,
+    maxOutput: 64000,
+    servedPrefixes: ["claude-haiku-4-5"],
+    inputModalities: ["text", "image"],
+    supportedParameters: BASE_PARAMS,
+    description: "Anthropic's fast model with text and image input and tool calling, served by BlockRun.",
+  }),
+  paid("blockrun", "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", {
+    inPrice: 1.4e-7,
+    outPrice: 2.8e-7,
+    cachedPrice: 6e-9,
+    contextLength: 1048576,
+    maxOutput: 65536,
+    inputModalities: ["text", "image"],
+    supportedParameters: BASE_PARAMS,
+    description: "DeepSeek's fast model with text and image input and tool calling, served by BlockRun.",
+  }),
+  paid("blockrun", "deepseek/deepseek-chat", "deepseek/deepseek-chat", "DeepSeek Chat", {
+    inPrice: 1.4e-7,
+    outPrice: 2.8e-7,
+    cachedPrice: 6e-9,
+    contextLength: 1048576,
+    maxOutput: 65536,
+    inputModalities: ["text"],
+    supportedParameters: BASE_PARAMS,
+    description: "DeepSeek's general chat model with tool calling, served by BlockRun.",
+  }),
 ];
+
+export function servedMatches(m: ModelSpec, served: string): boolean {
+  return served === m.upstreamId || (m.servedPrefixes ?? []).some((p) => served.startsWith(p));
+}
 
 // A model matches when any of the given networks supports it.
 export function findModel(id: string, networks: Env | readonly Env[]): ModelSpec | undefined {
@@ -83,10 +161,10 @@ export function toOpenRouterModel(m: ModelSpec): Record<string, unknown> {
     m.billing === "flat"
       ? { request: (Number(m.flatPriceAtomic ?? 0n) / 1e6).toString() }
       : {
-          prompt: perToken((m.inPrice ?? 0) * 1.15),
-          completion: perToken((m.outPrice ?? 0) * 1.15),
+          prompt: perToken((m.inPrice ?? 0) * MARKUP),
+          completion: perToken((m.outPrice ?? 0) * MARKUP),
           ...(m.cachedPrice !== undefined
-            ? { input_cache_read: perToken(m.cachedPrice * 1.15) }
+            ? { input_cache_read: perToken(m.cachedPrice * MARKUP) }
             : {}),
         };
   return {

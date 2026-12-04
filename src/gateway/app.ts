@@ -6,9 +6,12 @@ import { corsFor, dashboardRoutes } from "../dashboard/routes.js";
 import type { Db } from "../db/index.js";
 import { HttpError } from "./errors.js";
 import { buildLlmsTxt } from "./llms.js";
-import { MODELS, toOpenRouterModel } from "./models.js";
-import { normalizeBody, quoteAtomic } from "./pricing.js";
-import { UPSTREAM_TIMEOUT_MS, type UpstreamFn } from "./upstream.js";
+import { PriceCeilingError } from "../base/x402client.js";
+import { MODELS, servedMatches, toOpenRouterModel, type ModelSpec } from "./models.js";
+import { maxUpstreamFor, normalizeBody, usageCostAtomic } from "./pricing.js";
+import { catalogQuote, type Quote } from "./quote.js";
+import type { UpstreamCost } from "./refunds.js";
+import { UPSTREAM_TIMEOUT_MS, type UpstreamFn, type UpstreamResult } from "./upstream.js";
 import { modelNetworks, networksWithAccount, type GatewayLocals, type SettledPayment } from "./x402.js";
 
 // Persistence hooks for request rows; omitted in tests that do not need them.
@@ -26,6 +29,10 @@ export type AppDeps = {
   payment: RequestHandler;
   onSettled: (e: SettledPayment) => void;
   requests?: RequestRecorder;
+  /** Prices a validated request; must match the payment middleware's price. Defaults to catalog prices. */
+  quote?: Quote;
+  /** Called synchronously whenever a metered upstream was paid, whether or not the response is then served. */
+  onUpstreamCost?: (c: UpstreamCost) => void;
   /** Enables the read-only `/api/*` dashboard routes. */
   db?: Db;
 };
@@ -45,6 +52,15 @@ function paidNetwork(header: string | undefined): Env | undefined {
     // fall through to the caller's default
   }
   return undefined;
+}
+
+// What the upstream took: its settled amount when reported, else computed from usage (LibertAI formula).
+function upstreamCost(model: ModelSpec, out: UpstreamResult): bigint | undefined {
+  const p = out.payment;
+  if (!p) return undefined;
+  if (p.settledAtomic !== undefined) return p.settledAtomic;
+  if (out.status < 200 || out.status >= 300) return undefined;
+  return usageCostAtomic(out.json?.usage ?? {}, model, p.authorizedAtomic);
 }
 
 function isTimeout(err: unknown): boolean {
@@ -81,16 +97,20 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.get("/v1/models", (_req, res) => {
-    res.json({ object: "list", data: MODELS.map(toOpenRouterModel) });
+    const listed = MODELS.filter((m) => m.networks.some((n) => validationNetworks.includes(n)));
+    res.json({ object: "list", data: listed.map(toOpenRouterModel) });
   });
 
-  const validate: RequestHandler = (req, res, next) => {
+  const quote = deps.quote ?? catalogQuote;
+  type Locals = GatewayLocals & { amountAtomic: bigint; upstreamCostAtomic?: bigint };
+
+  const validate: RequestHandler = async (req, res, next) => {
     const { body, model } = normalizeBody(req.body, validationNetworks);
-    const locals = res.locals as GatewayLocals & { amountAtomic: bigint };
+    const locals = res.locals as Locals;
     locals.body = body;
     locals.model = model;
     locals.requestId = randomUUID();
-    locals.amountAtomic = quoteAtomic(body, model);
+    locals.amountAtomic = await quote(body, model);
     res.on("finish", () => {
       if (res.statusCode >= 400) return;
       try {
@@ -104,6 +124,7 @@ export function createApp(deps: AppDeps): Express {
           txId: settled.transaction,
           amountAtomic: locals.amountAtomic,
           requestId: locals.requestId,
+          upstreamCostAtomic: locals.upstreamCostAtomic,
         });
       } catch (err) {
         console.error(`[settled] handler failed request=${locals.requestId}: ${err instanceof Error ? err.message : "unknown error"}`);
@@ -113,19 +134,44 @@ export function createApp(deps: AppDeps): Express {
   };
 
   app.post("/v1/chat/completions", validate, deps.payment, async (req, res) => {
-    const { body, model, requestId, amountAtomic } = res.locals as GatewayLocals & { amountAtomic: bigint };
+    const locals = res.locals as Locals;
+    const { body, model, requestId, amountAtomic } = locals;
+    const metered = model.billing === "metered";
     const network = paidNetwork(req.header("payment-signature")) ?? modelNetworks(cfg, model)[0] ?? "testnet";
     record(() =>
       deps.requests?.start({ id: requestId, env: network, model: model.id, provider: model.upstream, priceAtomic: amountAtomic }),
     );
     const finish = (r: Parameters<RequestRecorder["finish"]>[1]) => record(() => deps.requests?.finish(requestId, r));
     try {
-      const out = await deps.upstream(model, body, { timeoutMs: UPSTREAM_TIMEOUT_MS });
+      const out = await deps.upstream(model, body, {
+        timeoutMs: UPSTREAM_TIMEOUT_MS,
+        ...(metered ? { maxPaymentAtomic: maxUpstreamFor(amountAtomic) } : {}),
+      });
+      const cost = metered ? upstreamCost(model, out) : undefined;
+      if (cost !== undefined) {
+        locals.upstreamCostAtomic = cost;
+        record(() =>
+          deps.onUpstreamCost?.({
+            env: network,
+            requestId,
+            provider: model.upstream,
+            model: model.id,
+            costAtomic: cost,
+            payTo: out.payment!.payTo,
+            transaction: out.payment!.transaction,
+          }),
+        );
+      }
       if (out.status < 200 || out.status >= 300) {
         finish({ status: "upstream_error" });
         const detail = out.json?.error?.message ?? out.json?.error;
-        const suffix = typeof detail === "string" && detail ? `: ${detail.slice(0, 200)}` : "";
-        openAiError(res, 502, `upstream returned ${out.status}${suffix}`, "upstream_error");
+        const text = typeof detail === "string" && detail ? detail.slice(0, 200) : "";
+        if (metered) {
+          console.error(`[upstream] ${model.id} request=${requestId} status=${out.status}: ${text}`);
+          openAiError(res, 502, `upstream returned ${out.status}`, "upstream_error");
+        } else {
+          openAiError(res, 502, `upstream returned ${out.status}${text ? `: ${text}` : ""}`, "upstream_error");
+        }
         return;
       }
       if (out.json === undefined || out.json === null) {
@@ -134,7 +180,8 @@ export function createApp(deps: AppDeps): Express {
         return;
       }
       const served = out.json?.model;
-      if (typeof served === "string" && served !== model.upstreamId) {
+      if (typeof served === "string" && !servedMatches(model, served)) {
+        console.error(`[upstream] ${model.id} request=${requestId} served ${served}`);
         finish({ status: "upstream_error" });
         openAiError(res, 502, "upstream served a different model", "upstream_error");
         return;
@@ -147,11 +194,16 @@ export function createApp(deps: AppDeps): Express {
       });
       res.status(200).json(out.json);
     } catch (err) {
-      if (isTimeout(err)) {
+      if (err instanceof PriceCeilingError) {
+        finish({ status: "upstream_error" });
+        console.error(`[upstream] ${model.id} request=${requestId}: ${err.message}`);
+        openAiError(res, 502, "upstream price changed, retry the request", "upstream_error");
+      } else if (isTimeout(err)) {
         finish({ status: "timeout" });
         openAiError(res, 504, "upstream timed out", "upstream_timeout");
       } else {
         finish({ status: "upstream_error" });
+        console.error(`[upstream] ${model.id} request=${requestId}: ${err instanceof Error ? err.message : "unknown error"}`);
         openAiError(res, 502, "upstream request failed", "upstream_error");
       }
     }

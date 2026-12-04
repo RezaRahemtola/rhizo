@@ -25,7 +25,8 @@ describe("GET /llms.txt", () => {
     expect(res.text).toContain("https://rhizo.example.org/v1");
     expect(res.text).toContain("BlockRun");
     expect(res.text).toContain("0.0.429274");
-    for (const m of MODELS) expect(res.text).toContain(m.id);
+    for (const m of MODELS.filter((m) => m.networks.includes("testnet"))) expect(res.text).toContain(m.id);
+    for (const m of MODELS.filter((m) => !m.networks.includes("testnet"))) expect(res.text).not.toContain(m.id);
     expect(res.text).toContain("Capabilities: text input, image input, tools, reasoning");
   });
 });

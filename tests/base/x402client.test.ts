@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BASE_NETWORK, BASE_USDC, paidFetch } from "../../src/base/x402client.js";
+import { BASE_NETWORK, BASE_USDC, PriceCeilingError, paidFetch, paidRequest } from "../../src/base/x402client.js";
 
 const cfg = { agentKey: `0x${"11".repeat(32)}` as `0x${string}`, baseRpcUrl: "http://127.0.0.1:1" };
 const PAYTO = "0x000000000000000000000000000000000000dEaD";
@@ -78,5 +78,42 @@ describe("paidFetch spending guard", () => {
     fake.mockImplementation(async () => new Response("{}", { status: 200 }));
     await pay("http://x/");
     expect(pay.takePayment()).toBeUndefined();
+  });
+});
+
+describe("paidRequest", () => {
+  const upto = (amount: string) =>
+    req({ scheme: "upto", amount, extra: { name: "USD Coin", version: "2", facilitatorAddress: PAYTO } });
+
+  it("refuses an upstream asking more than the ceiling, before signing", async () => {
+    const { fake } = server402([upto("5000")]);
+    const err = await paidRequest(cfg, "http://x/", {}, { maxAtomic: 4999n, schemes: ["upto"], fetchImpl: fake as unknown as typeof fetch }).catch((e) => e);
+    expect(err).toBeInstanceOf(PriceCeilingError);
+    expect(err.askedAtomic).toBe(5000n);
+    expect(fake).toHaveBeenCalledOnce();
+  });
+
+  it("pays upto within the ceiling and reports the settled amount", async () => {
+    const { fake, calls } = server402([req({ amount: "4000" }), upto("4000")]);
+    const out = await paidRequest(cfg, "http://x/", {}, { maxAtomic: 4000n, schemes: ["exact", "upto"], fetchImpl: fake as unknown as typeof fetch });
+    expect(out.response.status).toBe(200);
+    expect(out.payment).toMatchObject({ scheme: "upto", authorizedAtomic: 4000n, settledAtomic: 4000n, transaction: "0xabc" });
+    const sig = JSON.parse(Buffer.from(calls[1]!.headers.get("PAYMENT-SIGNATURE")!, "base64").toString());
+    expect(sig.accepted.scheme).toBe("upto");
+  });
+
+  it("reports only the authorization when the upstream returns no PAYMENT-RESPONSE", async () => {
+    const { fake } = server402([upto("5000")]);
+    fake.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const r = new Request(input, init);
+      if (r.headers.get("PAYMENT-SIGNATURE")) return new Response("{}", { status: 200 });
+      const body = { x402Version: 2, resource: { url: "http://x/" }, accepts: [upto("5000")] };
+      return new Response(JSON.stringify(body), {
+        status: 402,
+        headers: { "PAYMENT-REQUIRED": Buffer.from(JSON.stringify(body)).toString("base64") },
+      });
+    });
+    const out = await paidRequest(cfg, "http://x/", {}, { maxAtomic: 6000n, schemes: ["upto"], fetchImpl: fake as unknown as typeof fetch });
+    expect(out.payment).toEqual({ scheme: "upto", authorizedAtomic: 5000n, payTo: PAYTO });
   });
 });

@@ -1,0 +1,48 @@
+import { createHash } from "node:crypto";
+import { HttpError } from "./errors.js";
+import type { ModelSpec } from "./models.js";
+import { markupAtomic, quoteAtomic, type ChatBody } from "./pricing.js";
+
+export type Quote = (body: ChatBody, model: ModelSpec) => Promise<bigint>;
+
+export type QuoterDeps = {
+  /** The upstream's maximum for this body, in atomic USDC. */
+  probe: (model: ModelSpec, body: ChatBody) => Promise<bigint>;
+  ttlMs?: number;
+  now?: () => number;
+};
+
+const MAX_ENTRIES = 5000;
+
+// The x402 price function runs again on the paid retry: the cache keeps that second quote equal to
+// the first one, as long as the retry comes within the TTL.
+export function createQuoter(deps: QuoterDeps): Quote {
+  const ttl = deps.ttlMs ?? 5 * 60_000;
+  const now = deps.now ?? Date.now;
+  const cache = new Map<string, { atomic: bigint; expires: number }>();
+
+  return async (body, model) => {
+    if (model.billing === "flat") return quoteAtomic(body, model);
+    const key = createHash("sha256").update(`${model.upstream}\n${model.upstreamId}\n${JSON.stringify(body)}`).digest("hex");
+    const t = now();
+    const hit = cache.get(key);
+    if (hit && hit.expires > t) return hit.atomic;
+    let upstream: bigint;
+    try {
+      upstream = await deps.probe(model, body);
+    } catch (err) {
+      console.error(`[quote] ${model.id} probe failed: ${err instanceof Error ? err.message : "unknown error"}`);
+      throw new HttpError(503, "could not price this request upstream, try again later", "service_unavailable");
+    }
+    const atomic = markupAtomic(upstream);
+    if (cache.size >= MAX_ENTRIES) {
+      for (const [k, v] of cache) if (v.expires <= t) cache.delete(k);
+      if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value!);
+    }
+    cache.set(key, { atomic, expires: t + ttl });
+    return atomic;
+  };
+}
+
+/** Quotes from the catalog prices alone; for tests and setups without an upstream probe. */
+export const catalogQuote: Quote = async (body, model) => quoteAtomic(body, model);
