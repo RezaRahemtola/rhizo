@@ -29,7 +29,7 @@ export const MARKUP = Number(MARKUP_NUM) / Number(MARKUP_DEN);
 /** Minimum margin per metered request; covers the refund transfer and the HCS message. */
 export const FIXED_FEE_ATOMIC = 3000n;
 /** Price of one request to a flat (free upstream) model, per network. */
-export const FLAT_PRICE_ATOMIC: Record<Env, bigint> = { testnet: 5000n, mainnet: 3000n };
+export const FLAT_PRICE_ATOMIC: Record<Env, bigint> = { testnet: 2000n, mainnet: 3000n };
 
 const usdString = (atomic: bigint) => (Number(atomic) / 1e6).toString();
 
@@ -159,14 +159,14 @@ function perToken(usd: number): string {
   return usd.toFixed(12).replace(/0+$/, "").replace(/\.$/, "");
 }
 
-// `pricing.request` is the mainnet price when mainnet is listed, else the testnet price;
-// `rhizo.request_by_network` has each network's price. Metered prices are per token, with a minimum margin of FIXED_FEE_ATOMIC.
+// `pricing.request` is the price on the most expensive listed network; `rhizo.request_by_network`
+// has each network's price. Metered prices are per token, with a minimum margin of FIXED_FEE_ATOMIC.
 export function toOpenRouterModel(m: ModelSpec, networks: readonly Env[] = m.networks): Record<string, unknown> {
   const listed = m.networks.filter((n) => networks.includes(n));
   const byNetwork = Object.fromEntries(listed.map((n) => [n, usdString(FLAT_PRICE_ATOMIC[n])]));
   const pricing =
     m.billing === "flat"
-      ? { request: usdString(FLAT_PRICE_ATOMIC[listed.includes("mainnet") ? "mainnet" : "testnet"]) }
+      ? { request: usdString(listed.map((n) => FLAT_PRICE_ATOMIC[n]).reduce((a, b) => (a > b ? a : b), 0n)) }
       : {
           prompt: perToken((m.inPrice ?? 0) * MARKUP),
           completion: perToken((m.outPrice ?? 0) * MARKUP),

@@ -112,10 +112,10 @@ describe("dashboard api", () => {
         decisionsTopic: "0.0.701",
         usdcToken: "0.0.429274",
         facilitator: "https://x402.org/facilitator",
-        pricePerRequestUsd: 0.005,
+        pricePerRequestUsd: 0.002,
       },
     ]);
-    expect(res.body.pricePerRequestUsd).toBe(0.005);
+    expect(res.body.pricePerRequestUsd).toBe(0.002);
     expect(res.body.publicUrl).toBe(cfg.publicUrl);
     expect(res.body.mirrorNode.mainnet).toBe("https://mainnet.mirrornode.hedera.com");
     expect(JSON.stringify(res.body)).not.toContain("11".repeat(32));
