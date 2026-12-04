@@ -62,6 +62,7 @@ describe("observe", () => {
     expect(s.swapGasHbar).toBe(0.32);
     expect(stateText(s)).toMatch(/A swap costs about 0\.32 HBAR \(~\$0\.015\) in gas/);
     expect(systemPrompt(DEFAULT_LIMITS)).toMatch(/gas of the swap must be at most 2% of the swap value/);
+    expect(systemPrompt(DEFAULT_LIMITS)).toMatch(/at least 5 HBAR always stays/);
   });
 
   it("averages recent contract-call fees as the swap gas", () => {

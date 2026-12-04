@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Action } from "../../src/agent/actions.js";
-import { decide } from "../../src/agent/llm.js";
+import { decide, type DecideInput } from "../../src/agent/llm.js";
 import { runCycle, type LoopDeps } from "../../src/agent/loop.js";
 import { stateText } from "../../src/agent/prompt.js";
 import { openDb, type Db } from "../../src/db/index.js";
@@ -36,6 +36,8 @@ function deps(actions: Action[] | Error, over: Partial<LoopDeps> = {}): LoopDeps
       return "ok tx";
     },
     dryRun: false,
+    maxSteps: 1,
+    sleep: async () => {},
     now: () => NOW,
     log: () => {},
     ...over,
@@ -157,5 +159,100 @@ describe("runCycle", () => {
     );
     expect(rows()[0]).toMatchObject({ action: "hold" });
     expect(rows()[0]!.reasoning).toMatch(/observation failed: mirror down/);
+  });
+
+  describe("multi-step", () => {
+    const answer = (actions: Action[], reasoning = "r") => ({ actions, reasoning, usage: { prompt_tokens: 0, completion_tokens: 0 }, costUsd: 0, model: "m" });
+    // Step i gets script[i]; the inputs are kept for assertions.
+    function scripted(script: Action[][], over: Partial<LoopDeps> = {}) {
+      const inputs: DecideInput[] = [];
+      let observed = 0;
+      const sleeps: number[] = [];
+      const d = deps([], {
+        maxSteps: 3,
+        observe: async () => {
+          observed++;
+          return state({ hedera: { hbar: 200, usdc: 30 + (observed - 1) * 400 }, baseRunwayDays: 1 });
+        },
+        decide: async (input) => {
+          inputs.push(input);
+          return answer(script[inputs.length - 1] ?? [{ type: "hold", reason: "done" }], `reasoning ${inputs.length}`);
+        },
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+        settleMs: 1234,
+        ...over,
+      });
+      return { d, inputs, observed: () => observed, sleeps };
+    }
+
+    it("step 2 sees step 1's results and a fresh observation, and publishes before executing", async () => {
+      const t = scripted([[{ type: "swap_hbar_to_usdc", hbar: 50, reason: "need USDC" }], [{ type: "bridge_to_base", usdc: 400, reason: "runway short" }]]);
+      const r = await runCycle(t.d);
+      expect(calls).toEqual(["publish:1", "execute:1:swap_hbar_to_usdc", "publish:2", "execute:2:bridge_to_base", "publish:3"]);
+      expect(t.inputs).toHaveLength(3);
+      expect(t.observed()).toBe(3);
+      expect(t.sleeps).toEqual([1234, 1234]);
+      const second = t.inputs[1]!;
+      expect(second.state).toMatch(/^Results of step 1:\n- swap_hbar_to_usdc \{"hbar":50,"reason":"need USDC"\}: guard ok; executed: ok tx/);
+      expect(second.state).toMatch(/Updated state:\n.*430 USDC/s);
+      expect(second.state).toMatch(/Step 2 of 3\./);
+      expect(second.history).toEqual([
+        { role: "user", content: t.inputs[0]!.state },
+        { role: "assistant", content: 'reasoning 1\nCalled: swap_hbar_to_usdc {"hbar":50,"reason":"need USDC"}' },
+      ]);
+      expect(t.inputs[0]!.state).toMatch(/Step 1 of 3\./);
+      expect(t.inputs[0]!.system).toMatch(/up to 3 steps/);
+      const rs = rows();
+      expect(rs.map((x) => [x.step, x.action])).toEqual([
+        [1, "swap_hbar_to_usdc"],
+        [2, "bridge_to_base"],
+        [3, "hold"],
+      ]);
+      expect(new Set(rs.map((x) => x.cycleId)).size).toBe(1);
+      expect(rs[1]!.reasoning).toContain("reasoning 2");
+      expect(r.steps.map((x) => x.step)).toEqual([1, 2, 3]);
+    });
+
+    it("stops after maxSteps even when the model keeps acting", async () => {
+      const swap = (i: number): Action[] => [{ type: "swap_usdc_to_hbar", usdc: 1 + i, reason: "" }];
+      const t = scripted([swap(0), swap(1), swap(2), swap(3)]);
+      await runCycle(t.d);
+      expect(t.inputs).toHaveLength(3);
+      expect(t.inputs[2]!.state).toMatch(/Step 3 of 3 \(last/);
+      expect(rows().map((x) => x.step)).toEqual([1, 2, 3]);
+    });
+
+    it("ends the cycle on a hold, even next to other actions", async () => {
+      const t = scripted([[{ type: "stake_hbar", nodeId: 3, reason: "" }, { type: "hold", reason: "done" }]]);
+      await runCycle(t.d);
+      expect(t.inputs).toHaveLength(1);
+      expect(t.observed()).toBe(1);
+      expect(calls).toEqual(["publish:1", "execute:1:stake_hbar", "publish:2"]);
+    });
+
+    it("shows a guard rejection of step 1 to step 2", async () => {
+      const t = scripted([[{ type: "swap_usdc_to_hbar", usdc: 25, reason: "" }]]);
+      await runCycle(t.d);
+      expect(calls).toEqual(["publish:1", "publish:2"]);
+      expect(t.inputs[1]!.state).toMatch(/swap_usdc_to_hbar \{"usdc":25,"reason":""\}: guard rejected: swap of 25 USD exceeds max 20 USD; rejected by guard/);
+      expect(t.sleeps).toEqual([]);
+    });
+
+    it("in dry run, continues on the estimated state without re-observing", async () => {
+      const t = scripted([[{ type: "swap_hbar_to_usdc", hbar: 100, reason: "" }]], { dryRun: true });
+      await runCycle(t.d);
+      expect(t.observed()).toBe(1);
+      expect(t.inputs[1]!.state).toMatch(/Dry run: nothing was executed/);
+      expect(t.inputs[1]!.state).toMatch(/Hedera balances: 100 HBAR, 35 USDC/);
+    });
+
+    it("a single-step cycle has no step lines", async () => {
+      const t = scripted([[{ type: "hold", reason: "x" }]], { maxSteps: 1 });
+      await runCycle(t.d);
+      expect(t.inputs[0]!.state).not.toMatch(/Step 1/);
+      expect(t.inputs[0]!.system).not.toMatch(/steps/);
+    });
   });
 });

@@ -20,13 +20,15 @@ export type DecisionInput = {
   firstReasoning?: string;
   /** Made under AGENT_DRY_RUN: never executed. */
   dry?: boolean;
+  /** 1-based model turn within the cycle. */
+  step?: number;
 };
 
 export function insertDecision(db: Db, d: DecisionInput): number {
   const r = db
     .prepare(
-      `INSERT INTO decisions (cycle_id, ts, env, action, params, reasoning, inputs_digest, guard_result, outcome, model, escalation, first_model, first_reasoning, dry)
-       VALUES (@cycleId, @ts, @env, @action, @params, @reasoning, @inputsDigest, @guardResult, @outcome, @model, @escalation, @firstModel, @firstReasoning, @dry)`,
+      `INSERT INTO decisions (cycle_id, ts, env, action, params, reasoning, inputs_digest, guard_result, outcome, model, escalation, first_model, first_reasoning, dry, step)
+       VALUES (@cycleId, @ts, @env, @action, @params, @reasoning, @inputsDigest, @guardResult, @outcome, @model, @escalation, @firstModel, @firstReasoning, @dry, @step)`,
     )
     .run({
       cycleId: d.cycleId,
@@ -43,6 +45,7 @@ export function insertDecision(db: Db, d: DecisionInput): number {
       firstModel: d.firstModel ?? null,
       firstReasoning: d.firstReasoning ?? null,
       dry: d.dry ? 1 : 0,
+      step: d.step ?? 1,
     });
   return Number(r.lastInsertRowid);
 }
@@ -71,6 +74,8 @@ export type DecisionRow = {
   firstModel: string | null;
   firstReasoning: string | null;
   dry: boolean;
+  /** 1-based model turn within the cycle. */
+  step: number;
 };
 
 export function toDecisionRow(r: any): DecisionRow {
@@ -93,6 +98,7 @@ export function toDecisionRow(r: any): DecisionRow {
     firstModel: r.first_model ?? null,
     firstReasoning: r.first_reasoning ?? null,
     dry: !!r.dry,
+    step: r.step ?? 1,
   };
 }
 

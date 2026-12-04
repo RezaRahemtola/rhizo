@@ -17,8 +17,8 @@ describe("checkAction", () => {
   });
 
   it("keeps the HBAR reserve", () => {
-    const r = check({ type: "swap_hbar_to_usdc", hbar: 90, reason: "" });
-    expect(reason(r)).toMatch(/reserve is 15 HBAR/);
+    const r = check({ type: "swap_hbar_to_usdc", hbar: 96, reason: "" });
+    expect(reason(r)).toMatch(/would leave 4 HBAR, reserve is 5 HBAR/);
   });
 
   it("rejects when SaucerSwap and Chainlink differ by more than 2%", () => {
@@ -70,9 +70,37 @@ describe("checkAction", () => {
     expect(check({ type: "stake_hbar", nodeId: 5, reason: "" }, older)).toEqual({ ok: true });
   });
 
-  it("never executes a bridge and explains the fee share", () => {
-    expect(reason(check({ type: "bridge_to_base", usdc: 10, reason: "" }))).toMatch(/evaluation only.*fee share 31\.2% > 3%/);
-    expect(reason(check({ type: "bridge_to_base", usdc: 10000, reason: "" }))).toMatch(/runway 8\.3 days >= 3 days/);
-    expect(check({ type: "bridge_to_base", usdc: 10000, reason: "" }, state({ baseRunwayDays: 1 })).ok).toBe(false);
+  describe("bridge_to_base", () => {
+    // Fixture: 100 HBAR, 30 USDC, quote 61.3 HBAR = 3.07 USD, runway 8.3 days.
+    const rich = (over = {}) => state({ hedera: { hbar: 200, usdc: 500 }, baseRunwayDays: 1, ...over });
+    const bridge = (usdc: number) => ({ type: "bridge_to_base" as const, usdc, reason: "" });
+
+    it("accepts a large bridge with short runway, enough USDC and HBAR for the fee", () => {
+      expect(check(bridge(400), rich())).toEqual({ ok: true });
+    });
+
+    it("rejects a fee share above 3% and says the minimum amount", () => {
+      expect(reason(check(bridge(10), rich()))).toMatch(/fee 61\.3 HBAR \(~3\.07 USD\) \+ 0\.5% is 31\.2% of 10 USDC, max 3% \(minimum ~123 USDC\)/);
+    });
+
+    it("rejects when Base runway is long enough or unknown", () => {
+      expect(reason(check(bridge(400), rich({ baseRunwayDays: 8.3 })))).toMatch(/Base runway 8\.3 days >= 3 days/);
+      expect(reason(check(bridge(400), rich({ baseRunwayDays: null })))).toMatch(/Base runway unknown/);
+    });
+
+    it("rejects more USDC than held on Hedera", () => {
+      expect(reason(check(bridge(400), rich({ hedera: { hbar: 200, usdc: 300 } })))).toMatch(/only 300 USDC on Hedera/);
+    });
+
+    it("keeps the HBAR reserve after the native fee and gas", () => {
+      expect(reason(check(bridge(400), rich({ hedera: { hbar: 66, usdc: 500 } })))).toMatch(/fee 61\.3 HBAR \+ ~1 HBAR gas would leave 3\.7 HBAR, reserve is 5 HBAR/);
+      expect(check(bridge(400), rich({ hedera: { hbar: 68, usdc: 500 } }))).toEqual({ ok: true });
+    });
+
+    it("rejects without a quote or with a bad amount", () => {
+      expect(reason(check(bridge(400), rich({ bridge: null })))).toMatch(/no bridge quote/);
+      expect(check(bridge(0), rich()).ok).toBe(false);
+      expect(check(bridge(Number.NaN), rich()).ok).toBe(false);
+    });
   });
 });

@@ -93,9 +93,9 @@ export function TreasuryCard() {
               {s.errors.length > 0 && ` · ${s.errors.length} source(s) unavailable`}
             </p>
             <div className="flex flex-col gap-2">
-              <h3 className="text-sm font-medium">Swaps</h3>
+              <h3 className="text-sm font-medium">Swaps and bridges</h3>
               {t.swaps.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No swaps yet.</p>
+                <p className="text-sm text-muted-foreground">No swaps or bridges yet.</p>
               ) : (
                 <ul className="flex flex-col gap-2">
                   {t.swaps.map((w) => {
@@ -103,9 +103,9 @@ export function TreasuryCard() {
                     return (
                       <li key={w.id} className="flex flex-col gap-1 rounded-lg border p-3 text-sm">
                         <div className="flex items-center gap-2">
-                          <Badge variant="spore">swap</Badge>
+                          <Badge variant="spore">{w.kind === "bridge" ? "bridge" : "swap"}</Badge>
                           <span className="font-mono">
-                            +{w.amount} {w.asset}
+                            {w.kind === "bridge" ? `${w.amount.replace(/^-/, "")} ${w.asset} → Base` : `+${w.amount} ${w.asset}`}
                           </span>
                           <time dateTime={w.ts} title={dateTime(w.ts)} className="ml-auto text-xs text-muted-foreground">
                             {relTime(w.ts)}

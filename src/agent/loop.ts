@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "../db/index.js";
 import { insertDecision, updateDecisionOutcome } from "../db/decisions.js";
+import { BRIDGE_GAS_HBAR, BRIDGE_PCT_FEE } from "../treasury/bridge.js";
 import { TOOL_DEFS, type Action, type ToolDef } from "./actions.js";
 import { checkAction, DEFAULT_LIMITS, type GuardResult, type Limits } from "./guards.js";
-import type { AgentDecision, Escalation } from "./llm.js";
+import type { AgentDecision, ChatTurn, DecideInput, Escalation } from "./llm.js";
 import { stateText, systemPrompt } from "./prompt.js";
 import type { AgentState } from "./state.js";
 import type { Executor } from "./tools.js";
@@ -11,7 +12,7 @@ import type { Executor } from "./tools.js";
 export type LoopDeps = {
   db: Db;
   observe: () => Promise<AgentState>;
-  decide: (input: { system: string; state: string; tools: ToolDef[] }) => Promise<AgentDecision>;
+  decide: (input: DecideInput) => Promise<AgentDecision>;
   /** Publishes the decision row to the HCS decisions topic; resolves to its sequence number. */
   publish: (decisionId: number) => Promise<number>;
   execute: Executor;
@@ -19,24 +20,46 @@ export type LoopDeps = {
   dryRun: boolean;
   limits?: Limits;
   tools?: ToolDef[];
+  /** Model turns per cycle; DEFAULT_MAX_STEPS when absent. */
+  maxSteps?: number;
+  /** Wait before re-observing after an executed action, so the mirror node has the new balances. */
+  settleMs?: number;
+  sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   log?: (line: string) => void;
 };
 
-export type CycleDecision = { id: number; action: Action; guard: GuardResult; outcome: string; hcsSeq?: number };
-export type CycleReport = {
-  cycleId: string;
-  state: AgentState | null;
+export const DEFAULT_MAX_STEPS = 3;
+const DEFAULT_SETTLE_MS = 8000;
+
+export type CycleDecision = { id: number; step: number; action: Action; guard: GuardResult; outcome: string; hcsSeq?: number };
+export type CycleStep = {
+  step: number;
+  /** State text this step decided on. */
   stateText: string;
   digest: string;
   reasoning: string;
-  /** Model whose actions were used; absent when no model answered. */
   model?: string;
   escalation?: Escalation;
   decisions: CycleDecision[];
 };
+export type CycleReport = {
+  cycleId: string;
+  /** Latest observed (or, in dry run, estimated) state. */
+  state: AgentState | null;
+  /** First step's state text and digest. */
+  stateText: string;
+  digest: string;
+  reasoning: string;
+  /** Model whose actions the first step used; absent when no model answered. */
+  model?: string;
+  escalation?: Escalation;
+  decisions: CycleDecision[];
+  steps: CycleStep[];
+};
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0]! : String(e)).slice(0, 300);
+const sha256 = (t: string) => createHash("sha256").update(t).digest("hex");
 
 function paramsOf(a: Action, dryRun: boolean): string {
   const { type: _t, ...rest } = a;
@@ -58,17 +81,41 @@ function applyToState(s: AgentState, a: Action, now: number): void {
       s.hedera.usdc -= a.usdc;
       if (px > 0) s.hedera.hbar += a.usdc / px;
     }
+  } else if (a.type === "bridge_to_base") {
+    if (s.hedera) {
+      s.hedera.usdc -= a.usdc;
+      s.hedera.hbar -= (s.bridge?.feeHbar ?? 0) + BRIDGE_GAS_HBAR;
+    }
+    if (s.base) {
+      s.base.usdc = (s.base.usdc ?? 0) + a.usdc * (1 - BRIDGE_PCT_FEE);
+      if (s.avgDailyBaseSpendUsd > 0) s.baseRunwayDays = Math.round((s.base.usdc / s.avgDailyBaseSpendUsd) * 10) / 10;
+    }
   }
 }
 
+function turnSummary(reasoning: string, actions: Action[]): string {
+  return [reasoning.trim(), `Called: ${actions.map((a) => `${a.type} ${paramsOf(a, false)}`).join("; ")}`].filter(Boolean).join("\n");
+}
+
+function resultsText(step: number, decisions: CycleDecision[]): string {
+  return [`Results of step ${step}:`, ...decisions.map((d) => `- ${d.action.type} ${paramsOf(d.action, false)}: ${d.guard.ok ? "guard ok" : `guard rejected: ${d.guard.reason}`}; ${d.outcome}`)].join("\n");
+}
+
+const stepLine = (step: number, max: number) =>
+  `Step ${step} of ${max}${step === max ? " (last: actions you call now run, then the cycle ends)" : ""}. Call more tools, or hold to end the cycle.`;
+
 /**
- * observe -> state text -> decide -> per action: guard, record, publish to HCS, then execute.
- * An action whose decision could not be published is never executed. Never throws.
+ * Up to `maxSteps` model turns. Each turn: decide -> per action: guard, record, publish to HCS, then execute. The next
+ * turn sees the results and a fresh observation (in dry run, the previous state with the actions applied). A turn with
+ * a hold, a failed observation or a failed decide ends the cycle. An action whose decision could not be published is
+ * never executed. Never throws.
  */
 export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((l: string) => console.log(`[agent] ${l}`));
   const limits = deps.limits ?? DEFAULT_LIMITS;
+  const maxSteps = Math.max(1, Math.floor(deps.maxSteps ?? DEFAULT_MAX_STEPS));
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const cycleId = randomUUID();
 
   let state: AgentState | null = null;
@@ -79,75 +126,111 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
   } catch (e) {
     text = `observation failed: ${errMsg(e)}`;
   }
-  const digest = createHash("sha256").update(text).digest("hex");
 
-  let actions: Action[];
-  let reasoning = "";
-  let model: string | undefined;
-  let escalation: Escalation | undefined;
-  if (!state) {
-    actions = [{ type: "hold", reason: text }];
-  } else {
-    try {
-      const r = await deps.decide({ system: systemPrompt(limits), state: text, tools: deps.tools ?? TOOL_DEFS });
-      actions = r.actions.length > 0 ? r.actions : [{ type: "hold", reason: "no action returned" }];
-      reasoning = r.reasoning;
-      model = r.model;
-      escalation = r.escalation;
-    } catch (e) {
-      actions = [{ type: "hold", reason: `decide failed: ${errMsg(e)}` }];
-    }
-  }
-
-  const decisions: CycleDecision[] = [];
-  for (const action of actions) {
-    const guard: GuardResult = state ? checkAction(action, state, limits, now()) : { ok: true };
-    const guardResult = guard.ok ? "ok" : `rejected: ${guard.reason}`;
-    const why = [reasoning.trim(), action.type === "hold" || !action.reason ? undefined : `Action: ${action.reason}`].filter(Boolean).join("\n") || action.reason;
-    const id = insertDecision(deps.db, {
-      cycleId,
-      env: "mainnet",
-      action: action.type,
-      params: paramsOf(action, deps.dryRun),
-      reasoning: why,
-      inputsDigest: digest,
-      guardResult,
-      model,
-      escalation: escalation?.reason,
-      firstModel: escalation?.firstModel,
-      firstReasoning: escalation?.firstReasoning,
-      dry: deps.dryRun,
-    });
-
-    let hcsSeq: number | undefined;
-    let outcome: string | undefined;
-    try {
-      hcsSeq = await deps.publish(id);
-    } catch (e) {
-      outcome = `not executed: publish failed: ${errMsg(e)}`;
-    }
-    if (hcsSeq === undefined) {
-      outcome = action.type === "hold" ? "held (publish failed)" : (outcome ?? "not executed: not published");
-    } else if (!guard.ok) {
-      outcome = "rejected by guard";
-    } else if (action.type === "hold") {
-      outcome = "held";
-    } else if (deps.dryRun) {
-      outcome = "dry run: not executed";
-      if (state) applyToState(state, action, now());
+  const steps: CycleStep[] = [];
+  const history: ChatTurn[] = [];
+  let prompt = maxSteps > 1 ? `${text}\n\n${stepLine(1, maxSteps)}` : text;
+  for (let step = 1; step <= maxSteps; step++) {
+    const digest = sha256(text);
+    let actions: Action[];
+    let reasoning = "";
+    let model: string | undefined;
+    let escalation: Escalation | undefined;
+    if (!state) {
+      actions = [{ type: "hold", reason: text }];
     } else {
       try {
-        outcome = `executed: ${await deps.execute(action, { decisionId: id })}`;
-        if (state) applyToState(state, action, now());
+        const r = await deps.decide({ system: systemPrompt(limits, maxSteps), state: prompt, tools: deps.tools ?? TOOL_DEFS, history: [...history] });
+        actions = r.actions.length > 0 ? r.actions : [{ type: "hold", reason: "no action returned" }];
+        reasoning = r.reasoning;
+        model = r.model;
+        escalation = r.escalation;
       } catch (e) {
-        outcome = `failed: ${errMsg(e)}`;
+        actions = [{ type: "hold", reason: `decide failed: ${errMsg(e)}` }];
       }
     }
-    updateDecisionOutcome(deps.db, id, outcome!, guardResult);
-    log(`cycle ${cycleId.slice(0, 8)} decision ${id} ${action.type} ${guardResult} -> ${outcome!}`);
-    decisions.push({ id, action, guard, outcome: outcome!, hcsSeq });
+
+    const decisions: CycleDecision[] = [];
+    let executed = false;
+    for (const action of actions) {
+      const guard: GuardResult = state ? checkAction(action, state, limits, now()) : { ok: true };
+      const guardResult = guard.ok ? "ok" : `rejected: ${guard.reason}`;
+      const why = [reasoning.trim(), action.type === "hold" || !action.reason ? undefined : `Action: ${action.reason}`].filter(Boolean).join("\n") || action.reason;
+      const id = insertDecision(deps.db, {
+        cycleId,
+        step,
+        env: "mainnet",
+        action: action.type,
+        params: paramsOf(action, deps.dryRun),
+        reasoning: why,
+        inputsDigest: digest,
+        guardResult,
+        model,
+        escalation: escalation?.reason,
+        firstModel: escalation?.firstModel,
+        firstReasoning: escalation?.firstReasoning,
+        dry: deps.dryRun,
+      });
+
+      let hcsSeq: number | undefined;
+      let outcome: string | undefined;
+      try {
+        hcsSeq = await deps.publish(id);
+      } catch (e) {
+        outcome = `not executed: publish failed: ${errMsg(e)}`;
+      }
+      if (hcsSeq === undefined) {
+        outcome = action.type === "hold" ? "held (publish failed)" : (outcome ?? "not executed: not published");
+      } else if (!guard.ok) {
+        outcome = "rejected by guard";
+      } else if (action.type === "hold") {
+        outcome = "held";
+      } else if (deps.dryRun) {
+        outcome = "dry run: not executed";
+        if (state) applyToState(state, action, now());
+      } else {
+        try {
+          outcome = `executed: ${await deps.execute(action, { decisionId: id })}`;
+          executed = true;
+          if (state) applyToState(state, action, now());
+        } catch (e) {
+          outcome = `failed: ${errMsg(e)}`;
+        }
+      }
+      updateDecisionOutcome(deps.db, id, outcome!, guardResult);
+      log(`cycle ${cycleId.slice(0, 8)} step ${step} decision ${id} ${action.type} ${guardResult} -> ${outcome!}`);
+      decisions.push({ id, step, action, guard, outcome: outcome!, hcsSeq });
+    }
+    steps.push({ step, stateText: text, digest, reasoning, model, escalation, decisions });
+
+    if (!state || step === maxSteps || actions.some((a) => a.type === "hold")) break;
+
+    history.push({ role: "user", content: prompt }, { role: "assistant", content: turnSummary(reasoning, actions) });
+    let note = "";
+    if (!deps.dryRun) {
+      if (executed) await sleep(deps.settleMs ?? DEFAULT_SETTLE_MS);
+      try {
+        state = await deps.observe();
+      } catch (e) {
+        note = `Re-observation failed (${errMsg(e)}): the state below is estimated from the previous one.\n`;
+      }
+    } else note = "Dry run: nothing was executed; the state below assumes the accepted actions ran.\n";
+    text = stateText(state, limits);
+    prompt = `${resultsText(step, decisions)}\n\n${note}Updated state:\n${text}\n\n${stepLine(step + 1, maxSteps)}`;
   }
-  return { cycleId, state, stateText: text, digest, reasoning, model, escalation, decisions };
+
+  const first = steps[0]!;
+  return {
+    cycleId,
+    state,
+    stateText: first.stateText,
+    digest: first.digest,
+    reasoning: first.reasoning,
+    model: first.model,
+    escalation: first.escalation,
+    decisions: steps.flatMap((s) => s.decisions),
+    steps,
+  };
 }
 
 /** Runs a cycle now and every `intervalMs`; a cycle still running skips the next tick. */

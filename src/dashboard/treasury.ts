@@ -30,7 +30,7 @@ export function cachedTreasury(observe: () => Promise<AgentState>, ttlMs = 5 * 6
   };
 }
 
-type SwapRow = { id: number; ts: string; asset: string; amount: string; usdValue: number; txId: string | null; explorerUrl: string | null; decisionId: number | null; note: string | null };
+type SwapRow = { id: number; ts: string; kind: "swap" | "bridge"; asset: string; amount: string; usdValue: number; txId: string | null; explorerUrl: string | null; decisionId: number | null; note: string | null };
 
 export function treasuryRoutes(cfg: Config, db: Db, source?: TreasurySource): Router {
   const router = Router();
@@ -49,8 +49,8 @@ export function treasuryRoutes(cfg: Config, db: Db, source?: TreasurySource): Ro
       const state = await source.get();
       const swaps = db
         .prepare(
-          `SELECT id, ts, asset, amount, usd_value AS usdValue, tx_id AS txId, explorer_url AS explorerUrl, decision_id AS decisionId, note
-           FROM ledger_entries WHERE env = 'mainnet' AND kind = 'swap' ORDER BY ts DESC, id DESC LIMIT 20`,
+          `SELECT id, ts, kind, asset, amount, usd_value AS usdValue, tx_id AS txId, explorer_url AS explorerUrl, decision_id AS decisionId, note
+           FROM ledger_entries WHERE env = 'mainnet' AND kind IN ('swap', 'bridge') ORDER BY ts DESC, id DESC LIMIT 20`,
         )
         .all() as SwapRow[];
       // The full node list stays server-side; the page shows the best node and the staked one.

@@ -1,4 +1,4 @@
-import { bridgeEconomics } from "../treasury/bridge.js";
+import { BRIDGE_GAS_HBAR, BRIDGE_PCT_FEE, bridgeEconomics } from "../treasury/bridge.js";
 import type { Action } from "./actions.js";
 import type { AgentState } from "./state.js";
 
@@ -20,7 +20,7 @@ export type Limits = {
 
 export const DEFAULT_LIMITS: Limits = {
   maxSwapUsd: 20,
-  minHbarReserve: 15,
+  minHbarReserve: 5,
   maxPriceDeviation: 0.02,
   maxSwapsPerDay: 4,
   slippage: 0.01,
@@ -83,16 +83,22 @@ export function checkAction(a: Action, s: AgentState, l: Limits = DEFAULT_LIMITS
       return { ok: true };
     }
     case "bridge_to_base": {
-      if (!s.bridge) return no("evaluation only: no bridge quote available");
+      if (!(Number.isFinite(a.usdc) && a.usdc > 0)) return no("amount must be positive");
+      if (!s.hedera) return no("Hedera balances unknown");
+      if (!s.bridge) return no("no bridge quote available");
+      if (a.usdc > s.hedera.usdc) return no(`only ${fmt(s.hedera.usdc, 6)} USDC on Hedera`);
       const share = bridgeEconomics(a.usdc, s.bridge.feeUsd).feeShare;
-      const runway = s.baseRunwayDays === null ? "unknown" : `${fmt(s.baseRunwayDays, 1)} days`;
-      const econ =
-        share > l.bridgeMaxFeeShare
-          ? `fee share ${fmt(share * 100, 1)}% > ${l.bridgeMaxFeeShare * 100}%`
-          : s.baseRunwayDays !== null && s.baseRunwayDays >= l.baseRunwayDaysForBridge
-            ? `Base runway ${runway} >= ${l.baseRunwayDaysForBridge} days`
-            : `economics pass (fee share ${fmt(share * 100, 1)}%, runway ${runway})`;
-      return no(`evaluation only, bridge execution is disabled: ${econ}`);
+      if (share > l.bridgeMaxFeeShare) {
+        const min = l.bridgeMaxFeeShare > BRIDGE_PCT_FEE ? ` (minimum ~${fmt(s.bridge.feeUsd / (l.bridgeMaxFeeShare - BRIDGE_PCT_FEE), 0)} USDC)` : "";
+        return no(`fee ${fmt(s.bridge.feeHbar, 2)} HBAR (~${fmt(s.bridge.feeUsd, 2)} USD) + 0.5% is ${fmt(share * 100, 1)}% of ${fmt(a.usdc, 2)} USDC, max ${l.bridgeMaxFeeShare * 100}%${min}`);
+      }
+      if (s.baseRunwayDays === null) return no("Base runway unknown");
+      if (s.baseRunwayDays >= l.baseRunwayDaysForBridge) return no(`Base runway ${fmt(s.baseRunwayDays, 1)} days >= ${l.baseRunwayDaysForBridge} days`);
+      const left = s.hedera.hbar - s.bridge.feeHbar - BRIDGE_GAS_HBAR;
+      if (left < l.minHbarReserve) {
+        return no(`fee ${fmt(s.bridge.feeHbar, 2)} HBAR + ~${BRIDGE_GAS_HBAR} HBAR gas would leave ${fmt(left, 2)} HBAR, reserve is ${l.minHbarReserve} HBAR`);
+      }
+      return { ok: true };
     }
   }
 }

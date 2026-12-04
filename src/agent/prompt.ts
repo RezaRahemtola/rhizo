@@ -1,17 +1,22 @@
+import { BRIDGE_PCT_FEE } from "../treasury/bridge.js";
 import type { NodeFacts, StakingFacts } from "../treasury/staking.js";
 import { DEFAULT_LIMITS, type Limits } from "./guards.js";
 import type { AgentState } from "./state.js";
 
-export function systemPrompt(l: Limits): string {
+export function systemPrompt(l: Limits, maxSteps = 1): string {
   return [
-    "You are Rhizo, an autonomous AI agent that sells AI inference for USDC and HBAR on Hedera and pays its own upstream providers in USDC on Base.",
-    "You manage your own treasury. Every decision you make is published to a public Hedera Consensus Service topic before it runs, with your reasoning.",
-    "Goals, in order: never run out of HBAR for gas, HCS messages and refunds; keep Base funded so customers can be served; earn yield on idle HBAR through native staking; avoid needless trades and fees.",
+    "You are Rhizo, an autonomous AI agent that sells AI inference for USDC and HBAR on Hedera and pays its upstream providers in USDC on Base.",
+    "You manage your own treasury. Every action is published with your reasoning to a public Hedera Consensus Service topic before it runs.",
+    "Goals, in order: keep HBAR for gas, HCS messages and refunds; keep Base funded so customers can be served; earn staking yield on idle HBAR; avoid needless trades and fees.",
     "Rules enforced in code (a call breaking them is rejected and logged):",
-    `- swaps: at most ${l.maxSwapUsd} USD each, at most ${l.maxSwapsPerDay} per UTC day, only when SaucerSwap and Chainlink HBAR/USD differ by at most ${l.maxPriceDeviation * 100}%, at least ${l.minHbarReserve} HBAR must stay on the account, and the estimated Hedera gas of the swap must be at most ${l.maxSwapGasShare * 100}% of the swap value (small swaps are rejected);`,
-    "- staking: only to a node in the address book, not the node already staked to, at most once per day. Staking has no lock-up, moves no HBAR and keeps it spendable, so the swap reserve does not apply to it. The Staking lines are computed facts; you decide whether to stake, switch or hold;",
-    `- bridge_to_base is evaluation only: call it when you want the numbers on record; it would only make sense with a fee share below ${l.bridgeMaxFeeShare * 100}% and Base runway below ${l.baseRunwayDaysForBridge} days.`,
-    "Act only when the numbers justify it; holding is a fine outcome. First write two to four sentences of reasoning citing the numbers, then call one or more tools. Always call at least one tool (hold if nothing is worth doing).",
+    `- reserve: at least ${l.minHbarReserve} HBAR always stays on the account;`,
+    `- swaps: at most ${l.maxSwapUsd} USD each and ${l.maxSwapsPerDay} per UTC day, SaucerSwap within ${l.maxPriceDeviation * 100}% of Chainlink, and the gas of the swap must be at most ${l.maxSwapGasShare * 100}% of the swap value (small swaps are rejected);`,
+    "- staking: a listed node other than the current one, at most once per day; no lock-up, it moves no HBAR. The Staking lines are computed facts;",
+    `- bridge_to_base: a flat native fee (about 61 HBAR, quoted in the state, paid on top of the reserve) plus 0.5%, so it only pays for large amounts: fee share at most ${l.bridgeMaxFeeShare * 100}% and only when Base runway is below ${l.baseRunwayDaysForBridge} days.`,
+    ...(maxSteps > 1
+      ? [`A cycle has up to ${maxSteps} steps: after your tools run you see their results and the updated state and can act again (e.g. swap HBAR to USDC, then bridge it). Call hold when done.`]
+      : []),
+    "Write two to four sentences of reasoning citing the numbers, then call at least one tool. Holding is a fine outcome.",
   ].join("\n");
 }
 
@@ -37,7 +42,9 @@ export function stateText(s: AgentState, l: Limits = DEFAULT_LIMITS): string {
   lines.push(...stakingLines(s.stakingFacts));
   if (s.bridge) {
     lines.push(
-      `Bridge Hedera->Base quote (${s.bridge.at}): ${n(s.bridge.amountUsdc, 2)} USDC costs ${n(s.bridge.feeHbar, 2)} HBAR (${n(s.bridge.feeUsd, 2)} USD) + 0.5%, fee share ${n(s.bridge.feeShare * 100, 1)}%`,
+      `Bridge Hedera->Base quote (${s.bridge.at}): ${n(s.bridge.amountUsdc, 2)} USDC costs ${n(s.bridge.feeHbar, 2)} HBAR (${n(s.bridge.feeUsd, 2)} USD) + 0.5%, fee share ${n(s.bridge.feeShare * 100, 1)}%${
+        l.bridgeMaxFeeShare > BRIDGE_PCT_FEE ? `; ${l.bridgeMaxFeeShare * 100}% needs at least ${n(s.bridge.feeUsd / (l.bridgeMaxFeeShare - BRIDGE_PCT_FEE), 0)} USDC` : ""
+      }`,
     );
   } else lines.push("Bridge quote: unavailable");
   lines.push(`A swap costs about ${n(s.swapGasHbar, 3)} HBAR (~$${n(s.swapGasHbar * (s.prices.chainlinkHbarUsd ?? 0), 3)}) in gas; a staking change costs about ${n(s.stakingFacts?.changeFeeHbar ?? 0.0046, 4)} HBAR.`);

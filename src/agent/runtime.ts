@@ -3,7 +3,8 @@ import type { Db } from "../db/index.js";
 import type { BaseBalanceReader } from "../base/balance.js";
 import type { GasSource } from "../dashboard/gas.js";
 import { hederaClient } from "../hcs/client.js";
-import { quoteBridgeFeeTinybar } from "../treasury/bridge.js";
+import { baseAccount } from "../base/wallet.js";
+import { baseBridgeLiquidity, quoteBridgeFeeTinybar } from "../treasury/bridge.js";
 import { createChainlinkReader, hederaEvmClient } from "../treasury/chainlink.js";
 import { readAccount, readLastReward, readNodes, readStakeChangeFeeHbar, readStakeNetwork } from "../treasury/mirror.js";
 import { readPool, SAUCER } from "../treasury/saucerswap.js";
@@ -13,7 +14,7 @@ import { decide, decideWithEscalation, type CompleteFn } from "./llm.js";
 import type { LoopDeps } from "./loop.js";
 import { DEFAULT_SWAP_GAS_HBAR, observe } from "./observe.js";
 import type { AgentState } from "./state.js";
-import { createTreasuryExecutor } from "./tools.js";
+import { createTreasuryExecutor, sdkOps } from "./tools.js";
 
 export type AgentRuntime = { deps: LoopDeps; observe: () => Promise<AgentState>; close: () => void };
 
@@ -65,7 +66,17 @@ export function createAgentRuntime(
   let first: CompleteFn | undefined;
   let second: CompleteFn | undefined;
   const client = hederaClient("mainnet", account, cfg.agentKey);
-  const execute = createTreasuryExecutor({ db, client, account, chainlink, limits });
+  const base = baseAccount(cfg);
+  const execute = createTreasuryExecutor({
+    db,
+    ops: sdkOps(client, account),
+    account,
+    chainlink,
+    limits,
+    baseReceiver: base.address,
+    quoteBridgeFee: (amount, receiver) => quoteBridgeFeeTinybar(evm, amount, receiver),
+    bridgeLiquidity: () => baseBridgeLiquidity(base.publicClient),
+  });
   const deps: LoopDeps = {
     db,
     observe: observeFn,
@@ -88,6 +99,7 @@ export function createAgentRuntime(
     execute,
     dryRun: opts.dryRun ?? cfg.agent.dryRun,
     limits,
+    maxSteps: cfg.agent.maxSteps,
   };
   return { deps, observe: observeFn, close: () => client.close() };
 }

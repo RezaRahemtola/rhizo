@@ -137,7 +137,7 @@ describe("decideWithEscalation", () => {
         first: (i) => decide(i, { complete: f.complete, model: FREE, db, env: "mainnet" }),
         second: (i) => decide(i, { complete: s.complete, model: STRONG, db, env: "mainnet" }),
       });
-    return { run, first: f.calls, second: s.calls };
+    return { run, first: f.calls, second: s.calls, firstComplete: f.complete, secondComplete: s.complete };
   }
 
   it("uses only the free model when it does not escalate, with no cost row", async () => {
@@ -184,6 +184,26 @@ describe("decideWithEscalation", () => {
     expect(r.escalation?.reason).toMatch(/proposed swap_hbar_to_usdc/);
     expect(r.actions).toEqual([{ type: "hold", reason: "fine" }]);
     expect(r.model).toBe(STRONG);
+  });
+
+  it("forces an escalation for a bridge and passes the step history to both passes", async () => {
+    const p = passes(completion({ content: "bridge now", tool_calls: [toolCall("bridge_to_base", '{"usdc":400,"reason":"r"}')] }));
+    const bridgeTools: ToolDef[] = [...tools, { name: "bridge_to_base", description: "bridge", parameters: { type: "object" } }];
+    const history = [
+      { role: "user" as const, content: "step 1 state" },
+      { role: "assistant" as const, content: "swapped" },
+    ];
+    const r = await decideWithEscalation(
+      { ...input, tools: bridgeTools, history },
+      {
+        firstModel: FREE,
+        secondModel: STRONG,
+        first: (i) => decide(i, { complete: p.firstComplete, model: FREE, db, env: "mainnet" }),
+        second: (i) => decide(i, { complete: p.secondComplete, model: STRONG, db, env: "mainnet" }),
+      },
+    );
+    expect(r.escalation?.reason).toMatch(/proposed bridge_to_base; only the stronger model may swap or bridge/);
+    for (const c of [p.first[0], p.second[0]]) expect(c.messages.slice(1, 3)).toEqual(history);
   });
 
   it("escalates when the free model fails or returns unusable output", async () => {

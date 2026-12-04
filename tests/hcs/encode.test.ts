@@ -46,6 +46,7 @@ const decision: DecisionRow = {
   firstModel: null,
   firstReasoning: null,
   dry: false,
+  step: 1,
   params: JSON.stringify({ market: "ETH", px: 3500.5, edge: 0.07 }),
   reasoning: "edge above threshold",
   inputsDigest: null,

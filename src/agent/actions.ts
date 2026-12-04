@@ -59,7 +59,7 @@ export const TOOL_DEFS: ToolDef[] = [
   {
     name: "bridge_to_base",
     description:
-      "Bridge Hedera USDC to Base, where upstream inference is paid. Evaluation only: the bridge fee is flat, so it is refused unless the fee share is small and Base runway is short.",
+      "Bridge Hedera USDC to the agent's Base wallet, where upstream inference is paid (EtaBridge over LayerZero, arrives in minutes). The native fee is flat, so it is refused unless the fee share is small and Base runway is short.",
     parameters: {
       type: "object",
       properties: { usdc: { type: "number", description: "USDC to bridge." }, reason: reasonProp },

@@ -29,7 +29,7 @@ const ACTION_LABEL: Record<string, string> = {
 
 type Cycle = { id: string; ts: string; items: Decision[] };
 
-// Rows arrive newest first; a cycle keeps its actions in the order they were decided.
+// Rows arrive newest first; a cycle keeps its actions in the order they were decided (steps ascending).
 function byCycle(rows: Decision[]): Cycle[] {
   const map = new Map<string, Cycle>();
   for (const d of rows) {
@@ -90,9 +90,49 @@ function ActionRow({ d, verified }: { d: Decision; verified: boolean | undefined
   );
 }
 
-function CycleItem({ c, verified, open }: { c: Cycle; verified: (d: Decision) => boolean | undefined; open: boolean }) {
-  const first = c.items[0];
+// Rows of one cycle by model turn, in order.
+function bySteps(items: Decision[]): Decision[][] {
+  const map = new Map<number, Decision[]>();
+  for (const d of items) map.set(d.step ?? 1, [...(map.get(d.step ?? 1) ?? []), d]);
+  return [...map.entries()].sort(([a], [b]) => a - b).map(([, v]) => v);
+}
+
+function StepBlock({ items, label, verified }: { items: Decision[]; label?: string; verified: (d: Decision) => boolean | undefined }) {
+  const first = items[0];
   const reasoning = first?.reasoning;
+  return (
+    <div className="flex flex-col gap-3">
+      {label && <h4 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{label}</h4>}
+      {(first?.model || first?.escalation) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {first.model && (
+            <span>
+              decided by <span className="font-mono">{first.model}</span>
+            </span>
+          )}
+          {first.escalation && <span className="break-words">escalated: {first.escalation}</span>}
+        </div>
+      )}
+      {reasoning && <p className="text-sm whitespace-pre-line text-pretty">{reasoning}</p>}
+      {first?.escalation && first.firstReasoning && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">
+            First pass{first.firstModel ? ` (${first.firstModel})` : ""}
+          </summary>
+          <p className="mt-2 whitespace-pre-line text-muted-foreground">{first.firstReasoning}</p>
+        </details>
+      )}
+      <ol className="flex flex-col gap-2">
+        {items.map((d) => (
+          <ActionRow key={d.id} d={d} verified={verified(d)} />
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+function CycleItem({ c, verified, open }: { c: Cycle; verified: (d: Decision) => boolean | undefined; open: boolean }) {
+  const steps = bySteps(c.items);
   return (
     <li>
       <details open={open} className="group rounded-lg border">
@@ -107,31 +147,10 @@ function CycleItem({ c, verified, open }: { c: Cycle; verified: (d: Decision) =>
             {relTime(c.ts)}
           </time>
         </summary>
-        <div className="flex flex-col gap-3 px-4 pb-4">
-          {(first?.model || first?.escalation) && (
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              {first.model && (
-                <span>
-                  decided by <span className="font-mono">{first.model}</span>
-                </span>
-              )}
-              {first.escalation && <span className="break-words">escalated: {first.escalation}</span>}
-            </div>
-          )}
-          {reasoning && <p className="text-sm whitespace-pre-line text-pretty">{reasoning}</p>}
-          {first?.escalation && first.firstReasoning && (
-            <details className="text-xs">
-              <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">
-                First pass{first.firstModel ? ` (${first.firstModel})` : ""}
-              </summary>
-              <p className="mt-2 whitespace-pre-line text-muted-foreground">{first.firstReasoning}</p>
-            </details>
-          )}
-          <ol className="flex flex-col gap-2">
-            {c.items.map((d) => (
-              <ActionRow key={d.id} d={d} verified={verified(d)} />
-            ))}
-          </ol>
+        <div className="flex flex-col gap-4 px-4 pb-4">
+          {steps.map((items, i) => (
+            <StepBlock key={items[0]!.id} items={items} verified={verified} label={steps.length > 1 ? `Step ${items[0]!.step ?? i + 1}` : undefined} />
+          ))}
           <span className="font-mono text-xs text-muted-foreground">cycle {c.id.slice(0, 8)}</span>
         </div>
       </details>
@@ -170,8 +189,8 @@ export function DecisionsFeed() {
           </ol>
         ) : (
           <EmptyState icon={BrainCircuitIcon} title="No decisions yet">
-            The agent manages its own treasury: it stakes idle HBAR, swaps on SaucerSwap when it needs gas money, and evaluates the
-            bridge to Base where it pays for inference. Every decision, including the ones its guardrails block, lands here and on
+            The agent manages its own treasury: it stakes idle HBAR, swaps on SaucerSwap when it needs gas money, and bridges
+            USDC to Base where it pays for inference. Every decision, including the ones its guardrails block, lands here and on
             the HCS decisions topic.
           </EmptyState>
         )}

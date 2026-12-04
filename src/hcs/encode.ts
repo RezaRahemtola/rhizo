@@ -106,6 +106,8 @@ export function encodeDecision(row: DecisionRow): string {
     id: row.id,
     env: row.env,
     act: row.action,
+    cy: row.cycleId,
+    st: row.step,
     p: row.params,
     px: paramField(row.params, "px"),
     edge: paramField(row.params, "edge"),

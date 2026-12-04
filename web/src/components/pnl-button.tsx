@@ -15,7 +15,7 @@ export function PnlButton({ env, includeSetup }: { env: Env; includeSetup: boole
           type="button"
           aria-label="Show Net P&L over time"
           title="Net P&L over time"
-          className="ml-2 inline-flex size-8 items-center justify-center rounded-md border align-middle text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="ml-2 inline-flex cursor-pointer size-8 items-center justify-center rounded-md border align-middle text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           <ChartLineIcon aria-hidden="true" className="size-4" />
         </button>

@@ -35,7 +35,9 @@ export type DecideResult = {
 
 export type Escalation = { reason: string; firstModel: string; firstReasoning: string };
 export type AgentDecision = DecideResult & { escalation?: Escalation };
-export type DecideInput = { system: string; state: string; tools: ToolDef[] };
+export type ChatTurn = { role: "user" | "assistant"; content: string };
+/** `history` holds the earlier steps of the cycle; `state` is the latest user message. */
+export type DecideInput = { system: string; state: string; tools: ToolDef[]; history?: ChatTurn[] };
 
 const hold = (reason: string): Action => ({ type: "hold", reason });
 const errMsg = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0]! : String(e)).slice(0, 300);
@@ -96,6 +98,7 @@ export async function decide(input: DecideInput, deps: DecideDeps): Promise<Deci
     model: deps.model,
     messages: [
       { role: "system", content: input.system },
+      ...(input.history ?? []),
       { role: "user", content: input.state },
     ],
     tools: input.tools.map((t) => ({ type: "function" as const, function: t })),
@@ -155,23 +158,23 @@ export type EscalatingDeps = {
 };
 
 const FIRST_PASS_NOTE =
-  "If you are unsure, the numbers are borderline, or you would swap, call escalate instead of acting: a stronger model then decides. Swaps you propose are never executed without it.";
+  "If you are unsure, the numbers are borderline, or you would swap or bridge, call escalate instead of acting: a stronger model then decides. Swaps and bridges you propose are never executed without it.";
 
-const isSwap = (a: Action) => a.type === "swap_hbar_to_usdc" || a.type === "swap_usdc_to_hbar";
+const movesFunds = (a: Action) => a.type === "swap_hbar_to_usdc" || a.type === "swap_usdc_to_hbar" || a.type === "bridge_to_base";
 
 /**
- * Free first pass; a second pass with the stronger model when the first escalates, proposes a swap, fails or
+ * Free first pass; a second pass with the stronger model when the first escalates, proposes a swap or bridge, fails or
  * returns unusable output. On escalation the first pass's actions are discarded. Never throws.
  */
 export async function decideWithEscalation(input: DecideInput, deps: EscalatingDeps): Promise<AgentDecision> {
   let first: DecideResult | undefined;
   let reason: string | undefined;
   try {
-    first = await deps.first({ system: `${input.system}\n${FIRST_PASS_NOTE}`, state: input.state, tools: [...input.tools, ESCALATE_TOOL] });
-    const swaps = first.actions.filter(isSwap);
+    first = await deps.first({ ...input, system: `${input.system}\n${FIRST_PASS_NOTE}`, tools: [...input.tools, ESCALATE_TOOL] });
+    const swaps = first.actions.filter(movesFunds);
     if (first.escalate !== undefined) reason = first.escalate;
     else if (first.issue) reason = `first pass output unusable: ${first.issue}`;
-    else if (swaps.length > 0) reason = `first pass proposed ${swaps.map((a) => a.type).join(", ")}; only the stronger model may swap`;
+    else if (swaps.length > 0) reason = `first pass proposed ${swaps.map((a) => a.type).join(", ")}; only the stronger model may swap or bridge`;
   } catch (e) {
     reason = `first pass failed: ${errMsg(e)}`;
   }
@@ -188,7 +191,7 @@ export async function decideWithEscalation(input: DecideInput, deps: EscalatingD
     `Escalation reason: ${escalation.reason}`,
   ].join("\n");
   try {
-    const second = await deps.second({ system: input.system, state, tools: input.tools.filter((t) => t.name !== ESCALATE_TOOL.name) });
+    const second = await deps.second({ ...input, state, tools: input.tools.filter((t) => t.name !== ESCALATE_TOOL.name) });
     return { ...second, escalation };
   } catch (e) {
     return {

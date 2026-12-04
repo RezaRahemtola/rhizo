@@ -174,6 +174,8 @@ export type Decision = HcsLinks & {
   firstReasoning: string | null;
   /** Made in dry run mode: never executed. */
   dry: boolean;
+  /** 1-based model turn within the cycle. */
+  step: number;
 };
 
 export type TreasuryState = {
@@ -196,6 +198,8 @@ export type TreasuryState = {
 export type SwapRow = {
   id: number;
   ts: string;
+  /** A bridge row's amount is the USDC sent to Base (negative); its usdValue is the fee. */
+  kind: "swap" | "bridge";
   asset: string;
   amount: string;
   usdValue: number;
