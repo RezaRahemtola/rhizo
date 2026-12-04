@@ -6,6 +6,8 @@ services:
         required: false
     environment:
       PORT: "3000"
+      # Traefik sits in front of the API in the deployed stack.
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
     volumes:
       - rhizo-data:/app/data
     healthcheck:

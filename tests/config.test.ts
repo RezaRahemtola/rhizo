@@ -62,3 +62,12 @@ describe("loadConfig", () => {
     expect(loadConfig({ AGENT_PRIVATE_KEY: KEY, OWNER_ADDRESSES: " 0.0.1 ,0xAbC,, " }).ownerAddresses).toEqual(["0.0.1", "0xAbC"]);
   });
 });
+
+describe("TRUST_PROXY_HOPS", () => {
+  const base = { AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}` };
+  it("defaults to 0 and parses a hop count", () => {
+    expect(loadConfig(base).trustProxyHops).toBe(0);
+    expect(loadConfig({ ...base, TRUST_PROXY_HOPS: "1" }).trustProxyHops).toBe(1);
+    expect(() => loadConfig({ ...base, TRUST_PROXY_HOPS: "-1" })).toThrow();
+  });
+});

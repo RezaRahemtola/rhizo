@@ -6,6 +6,8 @@ import { markupAtomic, quoteAtomic, type ChatBody } from "./pricing.js";
 export type Quote = ((body: ChatBody, model: ModelSpec) => Promise<bigint>) & {
   /** Drops a cached quote, e.g. after the upstream asked more than it. */
   invalidate?: (body: ChatBody, model: ModelSpec) => void;
+  /** The cached quote, if any, without probing. */
+  peek?: (body: ChatBody, model: ModelSpec) => bigint | undefined;
 };
 
 export type QuoterDeps = {
@@ -56,6 +58,11 @@ export function createQuoter(deps: QuoterDeps): Quote {
     return atomic;
   };
   quote.invalidate = (body, model) => void cache.delete(keyOf(body, model));
+  quote.peek = (body, model) => {
+    if (model.billing === "flat") return undefined;
+    const hit = cache.get(keyOf(body, model));
+    return hit && hit.expires > now() ? hit.atomic : undefined;
+  };
   return quote;
 }
 

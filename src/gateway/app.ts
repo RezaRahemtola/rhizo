@@ -50,7 +50,7 @@ export type AppDeps = {
   refund?: (r: Omit<RefundInput, "owner">) => Promise<RefundOutcome>;
   /** Reads the settlement of an upfront payment from its PAYMENT-SIGNATURE header. */
   takeSettlement?: (paymentSignature: string | undefined) => UpfrontSettlement | undefined;
-  /** Unpaid metered requests allowed per client IP per minute; each may trigger an upstream probe. */
+  /** Metered requests that miss the quote cache (and so may probe the upstream) allowed per client IP per minute. */
   unpaidMeteredPerMinute?: number;
   /** Enables the read-only `/api/*` dashboard routes. */
   db?: Db;
@@ -104,6 +104,8 @@ export function createApp(deps: AppDeps): Express {
     }
   };
   const app = express();
+  // Client IPs (rate limiting) come from X-Forwarded-For only across this many trusted proxies.
+  if (cfg.trustProxyHops > 0) app.set("trust proxy", cfg.trustProxyHops);
   // The client picks the network after validation, so a model is accepted when any enabled network
   // supports it. The 402 offers only the networks that support the model, so a payment on another
   // network never matches an offer.
@@ -129,7 +131,7 @@ export function createApp(deps: AppDeps): Express {
 
   const quote = deps.quote ?? catalogQuote;
   const takeSettlement = deps.takeSettlement ?? takeUpfrontSettlement;
-  const unpaidMetered = createRateLimiter(deps.unpaidMeteredPerMinute ?? 20, 60_000);
+  const probeLimit = createRateLimiter(deps.unpaidMeteredPerMinute ?? 20, 60_000);
   type Locals = GatewayLocals & { amountAtomic: bigint };
 
   const validate: RequestHandler = async (req, res, next) => {
@@ -138,8 +140,10 @@ export function createApp(deps: AppDeps): Express {
     locals.body = body;
     locals.model = model;
     locals.requestId = randomUUID();
-    if (model.billing === "metered" && !req.header("payment-signature") && !unpaidMetered(req.ip ?? "unknown")) {
-      throw new HttpError(429, "too many unpaid requests, retry in a minute", "rate_limit_exceeded");
+    // A PAYMENT-SIGNATURE header proves nothing before verification, so only a quote-cache hit
+    // (which never probes) skips the limiter.
+    if (model.billing === "metered" && quote.peek?.(body, model) === undefined && !probeLimit(req.ip ?? "unknown")) {
+      throw new HttpError(429, "too many requests to price, retry in a minute", "rate_limit_exceeded");
     }
     locals.amountAtomic = await quote(body, model);
     // Upfront (metered) payments are recorded by the handler, which knows they settled.

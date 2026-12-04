@@ -7,7 +7,7 @@ import { PriceCeilingError } from "../../src/base/x402client.js";
 import { loadConfig } from "../../src/config.js";
 import { createApp, REFUND_AMOUNT_HEADER, REFUND_TX_HEADER } from "../../src/gateway/app.js";
 import { HttpError } from "../../src/gateway/errors.js";
-import type { Quote } from "../../src/gateway/quote.js";
+import { createQuoter, type Quote } from "../../src/gateway/quote.js";
 import type { UpstreamFn } from "../../src/gateway/upstream.js";
 import { rememberUpfrontSettlement } from "../../src/gateway/x402.js";
 
@@ -175,7 +175,7 @@ describe("metered models (upfront)", () => {
     expect(payment).not.toHaveBeenCalled();
   });
 
-  it("rate limits unpaid metered requests per IP without quoting, paid and free requests unaffected", async () => {
+  it("rate limits metered requests that miss the quote cache, payment-signature or not", async () => {
     const quote = Object.assign(vi.fn(async () => 7527n), { invalidate: vi.fn() });
     const app = createApp({
       cfg,
@@ -185,15 +185,56 @@ describe("metered models (upfront)", () => {
       quote,
       unpaidMeteredPerMinute: 2,
     });
-    const unpaid = () => request(app).post("/v1/chat/completions").send(haiku);
-    expect((await unpaid()).status).toBe(402);
-    expect((await unpaid()).status).toBe(402);
-    const limited = await unpaid();
-    expect(limited.status).toBe(429);
+    const send = (sig?: string) => {
+      const r = request(app).post("/v1/chat/completions");
+      return (sig ? r.set("payment-signature", sig) : r).send(haiku);
+    };
+    expect((await send()).status).toBe(402);
+    expect((await send("garbage")).status).toBe(402);
+    expect((await send("garbage")).status).toBe(429);
+    expect((await send(paidHeader(7527n))).status).toBe(429);
     expect(quote).toHaveBeenCalledTimes(2);
     const free = { ...haiku, model: "nvidia/nemotron-3-super-120b" };
     expect((await request(app).post("/v1/chat/completions").send(free)).status).toBe(402);
-    expect((await request(app).post("/v1/chat/completions").set("payment-signature", paidHeader(7527n)).send(haiku)).status).toBe(402);
+  });
+
+  it("lets quote-cache hits through the limiter since they never probe", async () => {
+    const probe = vi.fn(async () => 6272n);
+    const app = createApp({
+      cfg,
+      upstream: vi.fn(),
+      payment: (_req, res) => void res.status(402).json({}),
+      onSettled: () => {},
+      quote: createQuoter({ probe }),
+      unpaidMeteredPerMinute: 1,
+    });
+    for (let i = 0; i < 3; i++) expect((await request(app).post("/v1/chat/completions").send(haiku)).status).toBe(402);
+    expect(probe).toHaveBeenCalledOnce();
+    expect((await request(app).post("/v1/chat/completions").send({ ...haiku, max_tokens: 3000 })).status).toBe(429);
+  });
+
+  it.each([
+    [1, 402],
+    [0, 429],
+  ])("with TRUST_PROXY_HOPS=%i, X-Forwarded-For picks the bucket (second client gets %i)", async (hops, second) => {
+    const proxied = loadConfig({
+      AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
+      ENABLED_NETWORKS: "mainnet",
+      HEDERA_MAINNET_ACCOUNT: "0.0.5678",
+      TRUST_PROXY_HOPS: String(hops),
+    });
+    const app = createApp({
+      cfg: proxied,
+      upstream: vi.fn(),
+      payment: (_req, res) => void res.status(402).json({}),
+      onSettled: () => {},
+      quote: Object.assign(vi.fn(async () => 7527n), { invalidate: vi.fn() }),
+      unpaidMeteredPerMinute: 1,
+    });
+    const from = (ip: string) => request(app).post("/v1/chat/completions").set("X-Forwarded-For", ip).send(haiku);
+    expect((await from("203.0.113.1")).status).toBe(402);
+    expect((await from("203.0.113.1")).status).toBe(429);
+    expect((await from("203.0.113.2")).status).toBe(second);
   });
 });
 

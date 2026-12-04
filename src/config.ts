@@ -4,6 +4,8 @@ export type Env = "testnet" | "mainnet";
 
 export type Config = {
   port: number;
+  /** Reverse proxies in front of the API; X-Forwarded-For is trusted for that many hops. */
+  trustProxyHops: number;
   publicUrl: string;
   agentKey: `0x${string}`;
   hedera: { testnet?: { account: string }; mainnet?: { account: string } };
@@ -39,6 +41,7 @@ const schema = z.object({
     "AGENT_PRIVATE_KEY must be a 0x-prefixed 32-byte hex string",
   ),
   PORT: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().min(1).max(65535).default(3000)),
+  TRUST_PROXY_HOPS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().min(0).max(10).default(0)),
   PUBLIC_URL: withDefault("http://localhost:3000"),
   DB_PATH: withDefault("data/rhizo.db"),
   ENABLED_NETWORKS: z.preprocess((v) => (v === "" ? undefined : v), networkList.default(["testnet"])),
@@ -79,6 +82,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
 
   return {
     port: e.PORT,
+    trustProxyHops: e.TRUST_PROXY_HOPS,
     publicUrl: e.PUBLIC_URL,
     agentKey: e.AGENT_PRIVATE_KEY as `0x${string}`,
     hedera,
