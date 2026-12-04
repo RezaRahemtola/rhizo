@@ -12,13 +12,19 @@ export type DecisionInput = {
   inputsDigest?: string;
   guardResult?: string;
   outcome?: string;
+  /** Model whose actions the cycle used. */
+  model?: string;
+  /** Why the free first pass handed the cycle to the stronger model; absent when it did not. */
+  escalation?: string;
+  firstModel?: string;
+  firstReasoning?: string;
 };
 
 export function insertDecision(db: Db, d: DecisionInput): number {
   const r = db
     .prepare(
-      `INSERT INTO decisions (cycle_id, ts, env, action, params, reasoning, inputs_digest, guard_result, outcome)
-       VALUES (@cycleId, @ts, @env, @action, @params, @reasoning, @inputsDigest, @guardResult, @outcome)`,
+      `INSERT INTO decisions (cycle_id, ts, env, action, params, reasoning, inputs_digest, guard_result, outcome, model, escalation, first_model, first_reasoning)
+       VALUES (@cycleId, @ts, @env, @action, @params, @reasoning, @inputsDigest, @guardResult, @outcome, @model, @escalation, @firstModel, @firstReasoning)`,
     )
     .run({
       cycleId: d.cycleId,
@@ -30,6 +36,10 @@ export function insertDecision(db: Db, d: DecisionInput): number {
       inputsDigest: d.inputsDigest ?? null,
       guardResult: d.guardResult ?? null,
       outcome: d.outcome ?? null,
+      model: d.model ?? null,
+      escalation: d.escalation ?? null,
+      firstModel: d.firstModel ?? null,
+      firstReasoning: d.firstReasoning ?? null,
     });
   return Number(r.lastInsertRowid);
 }
@@ -53,6 +63,10 @@ export type DecisionRow = {
   hcsTopic: string | null;
   hcsSeq: number | null;
   hcsError: string | null;
+  model: string | null;
+  escalation: string | null;
+  firstModel: string | null;
+  firstReasoning: string | null;
 };
 
 export function toDecisionRow(r: any): DecisionRow {
@@ -70,6 +84,10 @@ export function toDecisionRow(r: any): DecisionRow {
     hcsTopic: r.hcs_topic,
     hcsSeq: r.hcs_seq,
     hcsError: r.hcs_error ?? null,
+    model: r.model ?? null,
+    escalation: r.escalation ?? null,
+    firstModel: r.first_model ?? null,
+    firstReasoning: r.first_reasoning ?? null,
   };
 }
 

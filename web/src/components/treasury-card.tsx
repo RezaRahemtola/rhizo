@@ -39,7 +39,8 @@ export function TreasuryCard() {
             <>
               {" "}
               Agent loop: {t.agent.enabled ? (t.agent.dryRun ? "dry run" : "live") : "off"}, every {Math.round(t.agent.intervalMs / 60_000)} min,
-              reasoning with <span className="font-mono">{t.agent.model}</span>.
+              reasoning with <span className="font-mono">{t.agent.model}</span>, escalating to{" "}
+              <span className="font-mono">{t.agent.escalationModel}</span> when unsure or before any swap.
             </>
           )}
         </CardDescription>

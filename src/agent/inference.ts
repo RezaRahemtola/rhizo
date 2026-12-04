@@ -25,19 +25,23 @@ function spendOf(out: UpstreamResult, model: NonNullable<ReturnType<typeof findM
 }
 
 /**
- * The agent's own inference, routed in-process to the gateway's paid upstreams on Base. No x402 payment to
- * Rhizo itself and no sale row: the only ledger effect is the upstream cost, recorded by `decide`.
+ * The agent's own inference, routed in-process to the gateway's upstreams. No x402 payment to Rhizo itself and
+ * no sale row: the only ledger effect is a paid upstream's cost on Base, recorded by `decide`. Free models cost nothing.
  */
 export function gatewayInference(cfg: Cfg, modelId: string, deps: GatewayInferenceDeps = {}): CompleteFn {
   const model = findModel(modelId, "mainnet");
   if (!model || kindOf(model) !== "chat") throw new Error(`agent model ${modelId} is not a mainnet chat model`);
-  if (model.billing !== "metered") throw new Error(`agent model ${modelId} must be a paid model`);
   if (!model.supportedParameters.includes("tools")) throw new Error(`agent model ${modelId} does not support tool calling`);
   const probe = deps.probe ?? probeUpstreamPrice;
   const call = deps.call ?? callUpstream;
   return async (body: ChatBody) => {
     const max_tokens = Math.min(body.max_tokens ?? 1024, model.maxOutput);
     const req: ChatBody = { ...body, model: model.id, max_tokens };
+    // Free upstream: no payment, so no spend and no cost row.
+    if (model.billing === "flat") {
+      const out = await call(cfg, model, req, { timeoutMs: UPSTREAM_TIMEOUT_MS });
+      return { status: out.status, json: out.json };
+    }
     const ceiling = await probe(cfg, model, req);
     let out: UpstreamResult;
     try {

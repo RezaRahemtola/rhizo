@@ -41,6 +41,10 @@ const decision: DecisionRow = {
   ts: "2026-12-03T10:00:00.000Z",
   env: "testnet",
   action: "trade_open",
+  model: null,
+  escalation: null,
+  firstModel: null,
+  firstReasoning: null,
   params: JSON.stringify({ market: "ETH", px: 3500.5, edge: 0.07 }),
   reasoning: "edge above threshold",
   inputsDigest: null,
@@ -97,6 +101,12 @@ describe("oversized fixed fields", () => {
 });
 
 describe("encodeDecision", () => {
+  it("carries the deciding model and an escalation flag", () => {
+    expect(JSON.parse(encodeDecision({ ...decision, model: "deepseek/deepseek-reasoner", escalation: "unsure" }))).toMatchObject({ m: "deepseek/deepseek-reasoner", esc: 1 });
+    const plain = JSON.parse(encodeDecision({ ...decision, model: "nvidia/nemotron-3-super-120b" }));
+    expect(plain.esc).toBeUndefined();
+  });
+
   it("includes act, p, px and edge", () => {
     const m = JSON.parse(encodeDecision(decision));
     expect(m).toMatchObject({ v: 1, t: "decision", id: 3, env: "testnet", act: "trade_open", px: 3500.5, edge: 0.07, why: "edge above threshold" });

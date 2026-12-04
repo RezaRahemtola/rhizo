@@ -111,6 +111,8 @@ export function encodeDecision(row: DecisionRow): string {
     edge: paramField(row.params, "edge"),
     g: row.guardResult,
     d: row.inputsDigest,
+    m: row.model,
+    esc: row.escalation ? 1 : undefined,
     why: row.reasoning,
   });
 }

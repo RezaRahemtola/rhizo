@@ -90,7 +90,8 @@ function ActionRow({ d, verified }: { d: Decision; verified: boolean | undefined
 }
 
 function CycleItem({ c, verified, open }: { c: Cycle; verified: (d: Decision) => boolean | undefined; open: boolean }) {
-  const reasoning = c.items[0]?.reasoning;
+  const first = c.items[0];
+  const reasoning = first?.reasoning;
   return (
     <li>
       <details open={open} className="group rounded-lg border">
@@ -106,7 +107,25 @@ function CycleItem({ c, verified, open }: { c: Cycle; verified: (d: Decision) =>
           </time>
         </summary>
         <div className="flex flex-col gap-3 px-4 pb-4">
+          {(first?.model || first?.escalation) && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              {first.model && (
+                <span>
+                  decided by <span className="font-mono">{first.model}</span>
+                </span>
+              )}
+              {first.escalation && <span className="break-words">escalated: {first.escalation}</span>}
+            </div>
+          )}
           {reasoning && <p className="text-sm whitespace-pre-line text-pretty">{reasoning}</p>}
+          {first?.escalation && first.firstReasoning && (
+            <details className="text-xs">
+              <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">
+                First pass{first.firstModel ? ` (${first.firstModel})` : ""}
+              </summary>
+              <p className="mt-2 whitespace-pre-line text-muted-foreground">{first.firstReasoning}</p>
+            </details>
+          )}
           <ol className="flex flex-col gap-2">
             {c.items.map((d) => (
               <ActionRow key={d.id} d={d} verified={verified(d)} />

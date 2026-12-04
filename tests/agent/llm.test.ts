@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { decide, type Completion, type DecideDeps } from "../../src/agent/llm.js";
+import { decide, decideWithEscalation, type Completion, type DecideDeps, type DecideInput } from "../../src/agent/llm.js";
 import type { ToolDef } from "../../src/agent/actions.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { listEntries } from "../../src/db/ledger.js";
@@ -118,5 +118,88 @@ describe("decide", () => {
     const { complete } = fake({ status: 502, json: { error: { message: "bad" } }, spend: { costAtomic: 2000n, tx: "0x1" } });
     await expect(decide({ system: "s", state: "st", tools }, deps(complete))).rejects.toThrow(/502/);
     expect(listEntries(db, "mainnet", 10, 0)).toHaveLength(1);
+  });
+});
+
+describe("decideWithEscalation", () => {
+  const FREE = "nvidia/nemotron-3-super-120b";
+  const STRONG = "deepseek/deepseek-reasoner";
+  const input: DecideInput = { system: "s", state: "st", tools };
+
+  // Each pass goes through `decide` with its own scripted completion, so cost rows are real.
+  function passes(first: Completion | Error, second: Completion | Error = completion({ content: "strong says hold", tool_calls: [toolCall("hold", '{"reason":"fine"}')] })) {
+    const f = fake(first);
+    const s = fake(second);
+    const run = () =>
+      decideWithEscalation(input, {
+        firstModel: FREE,
+        secondModel: STRONG,
+        first: (i) => decide(i, { complete: f.complete, model: FREE, db, env: "mainnet" }),
+        second: (i) => decide(i, { complete: s.complete, model: STRONG, db, env: "mainnet" }),
+      });
+    return { run, first: f.calls, second: s.calls };
+  }
+
+  it("uses only the free model when it does not escalate, with no cost row", async () => {
+    const p = passes(completion({ content: "all calm", tool_calls: [toolCall("hold", '{"reason":"calm"}')] }));
+    const r = await p.run();
+    expect(p.first).toHaveLength(1);
+    expect(p.second).toHaveLength(0);
+    expect(p.first[0].tools.map((t: any) => t.function.name)).toContain("escalate");
+    expect(r).toMatchObject({ model: FREE, actions: [{ type: "hold", reason: "calm" }] });
+    expect(r.escalation).toBeUndefined();
+    expect(listEntries(db, "mainnet", 10, 0)).toHaveLength(0);
+  });
+
+  it("on escalate, discards the first pass's actions and asks the strong model without the escalate tool", async () => {
+    const p = passes(
+      completion({
+        content: "deviation is borderline",
+        tool_calls: [toolCall("hold", '{"reason":"x"}'), toolCall("escalate", '{"reason":"deviation near limit"}')],
+      }),
+      completion(
+        { content: "stake is fine", tool_calls: [toolCall("swap_hbar_to_usdc", '{"hbar":3,"reason":"r"}')] },
+        { costAtomic: 1200n, tx: "0xt", payTo: "0xp" },
+      ),
+    );
+    const r = await p.run();
+    expect(p.second).toHaveLength(1);
+    expect(p.second[0].tools.map((t: any) => t.function.name)).not.toContain("escalate");
+    const prompt = p.second[0].messages[1].content as string;
+    expect(prompt).toContain("deviation is borderline");
+    expect(prompt).toContain("deviation near limit");
+    expect(r.model).toBe(STRONG);
+    expect(r.actions).toEqual([{ type: "swap_hbar_to_usdc", hbar: 3, reason: "r" }]);
+    expect(r.escalation).toEqual({ reason: "deviation near limit", firstModel: FREE, firstReasoning: "deviation is borderline" });
+    const rows = listEntries(db, "mainnet", 10, 0);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "agent_inference_cost", amount: "-0.001200", note: `Agent reasoning: ${STRONG}` });
+  });
+
+  it("forces an escalation when the first pass proposes a swap", async () => {
+    const p = passes(completion({ content: "sell some", tool_calls: [toolCall("swap_hbar_to_usdc", '{"hbar":5,"reason":"r"}')] }));
+    const r = await p.run();
+    expect(p.second).toHaveLength(1);
+    expect(p.second[0].messages[1].content).toContain('"swap_hbar_to_usdc"');
+    expect(r.escalation?.reason).toMatch(/proposed swap_hbar_to_usdc/);
+    expect(r.actions).toEqual([{ type: "hold", reason: "fine" }]);
+    expect(r.model).toBe(STRONG);
+  });
+
+  it("escalates when the free model fails or returns unusable output", async () => {
+    for (const bad of [new Error("upstream 503"), completion({ content: "" }), completion({ content: null, tool_calls: [toolCall("hold", "{nope")] })]) {
+      const p = passes(bad);
+      const r = await p.run();
+      expect(p.second).toHaveLength(1);
+      expect(r.model).toBe(STRONG);
+      expect(r.escalation?.reason).toMatch(/first pass (failed|output unusable)/);
+    }
+  });
+
+  it("holds and keeps the escalation when the strong model fails", async () => {
+    const p = passes(completion({ content: "", tool_calls: [toolCall("escalate", "{}")] }), new Error("down"));
+    const r = await p.run();
+    expect(r.actions).toEqual([{ type: "hold", reason: `escalation to ${STRONG} failed: down` }]);
+    expect(r.escalation?.reason).toBe("no reason given");
   });
 });

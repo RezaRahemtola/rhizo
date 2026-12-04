@@ -19,7 +19,23 @@ describe("gatewayInference", () => {
     expect(out.spend).toEqual({ costAtomic: 7000n, tx: "0xt", payTo: "0xp" });
   });
 
-  it("rejects a free or unknown model", () => {
+  it("calls a free model without probing or paying and reports no spend", async () => {
+    const seen: any[] = [];
+    const complete = gatewayInference(cfg, "nvidia/nemotron-3-super-120b", {
+      probe: async () => {
+        throw new Error("no probe for free models");
+      },
+      call: async (_c, model, body, opts) => {
+        seen.push({ model: model.id, opts });
+        return { status: 200, json: { choices: [] } };
+      },
+    });
+    const out = await complete({ model: "x", messages: [{ role: "user", content: "hi" }] });
+    expect(seen[0].opts.maxPaymentAtomic).toBeUndefined();
+    expect(out.spend).toBeUndefined();
+  });
+
+  it("rejects an unknown model", () => {
     expect(() => gatewayInference(cfg, "nope/nope")).toThrow();
   });
 });

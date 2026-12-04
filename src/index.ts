@@ -104,7 +104,7 @@ const agentRuntime =
 app.use("/api", treasuryRoutes(cfg, db, agentRuntime && cachedTreasury(agentRuntime.observe)));
 const stopAgent =
   agentRuntime && cfg.agent.enabled ? startLoop(agentRuntime.deps, cfg.agent.intervalMs) : undefined;
-if (stopAgent) console.log(`[agent] loop started every ${cfg.agent.intervalMs / 60_000} min, model ${cfg.agentModel}, ${cfg.agent.dryRun ? "dry run" : "LIVE"}`);
+if (stopAgent) console.log(`[agent] loop started every ${cfg.agent.intervalMs / 60_000} min, model ${cfg.agentModel} escalating to ${cfg.agentEscalationModel}, ${cfg.agent.dryRun ? "dry run" : "LIVE"}`);
 const stopCapitalDetector = startCapitalDetector({ db, cfg });
 const stopUpstreamLinker = baseWallet && startUpstreamLinker({ db, publicClient: baseWallet.publicClient, address: baseWallet.address });
 const shutdown = () => {

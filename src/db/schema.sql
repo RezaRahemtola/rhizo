@@ -51,7 +51,11 @@ CREATE TABLE IF NOT EXISTS decisions (
   outcome TEXT,
   hcs_topic TEXT,
   hcs_seq INTEGER,
-  hcs_error TEXT
+  hcs_error TEXT,
+  model TEXT,
+  escalation TEXT,
+  first_model TEXT,
+  first_reasoning TEXT
 );
 
 CREATE TABLE IF NOT EXISTS capital_cursor (

@@ -152,6 +152,12 @@ export type Decision = HcsLinks & {
   inputsDigest: string | null;
   guardResult: string | null;
   outcome: string | null;
+  /** Model whose actions the cycle used. */
+  model: string | null;
+  /** Why the free first pass handed the cycle to the stronger model. */
+  escalation: string | null;
+  firstModel: string | null;
+  firstReasoning: string | null;
 };
 
 export type TreasuryState = {
@@ -186,7 +192,7 @@ export type SwapRow = {
 export type Treasury = {
   state: TreasuryState | null;
   swaps: SwapRow[];
-  agent: { enabled: boolean; dryRun: boolean; intervalMs: number; model: string };
+  agent: { enabled: boolean; dryRun: boolean; intervalMs: number; model: string; escalationModel: string };
 };
 
 export type Model = {

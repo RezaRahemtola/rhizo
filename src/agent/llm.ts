@@ -3,7 +3,7 @@ import type { Db } from "../db/index.js";
 import { formatUsdc, insertEntry } from "../db/ledger.js";
 import { basescanTx } from "../explorer.js";
 import type { ChatBody, Usage } from "../gateway/pricing.js";
-import { ACTION_ARGS, type Action, type ToolDef } from "./actions.js";
+import { ACTION_ARGS, ESCALATE_TOOL, type Action, type ToolDef } from "./actions.js";
 
 /** What the upstream took for one call, at cost. */
 export type InferenceSpend = { costAtomic: bigint; tx?: string; payTo?: string };
@@ -21,18 +21,44 @@ export type DecideDeps = {
   maxTokens?: number;
 };
 
-export type DecideResult = { actions: Action[]; reasoning: string; usage: Usage; costUsd: number };
+export type DecideResult = {
+  actions: Action[];
+  reasoning: string;
+  usage: Usage;
+  costUsd: number;
+  model: string;
+  /** Set when the model called the offered `escalate` tool; its other calls are still in `actions`. */
+  escalate?: string;
+  /** Set when the output had no tool call or an invalid one (mapped to hold in `actions`). */
+  issue?: string;
+};
+
+export type Escalation = { reason: string; firstModel: string; firstReasoning: string };
+export type AgentDecision = DecideResult & { escalation?: Escalation };
+export type DecideInput = { system: string; state: string; tools: ToolDef[] };
 
 const hold = (reason: string): Action => ({ type: "hold", reason });
+const errMsg = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0]! : String(e)).slice(0, 300);
 
-function toAction(name: string, rawArgs: string, offered: Set<string>): Action {
-  if (!offered.has(name) || !Object.hasOwn(ACTION_ARGS, name)) return hold(`invalid tool: ${name}`);
+function toAction(name: string, rawArgs: string, offered: Set<string>): { action: Action; invalid?: string } {
+  const invalid = (why: string) => ({ action: hold(why), invalid: why });
+  if (!offered.has(name) || !Object.hasOwn(ACTION_ARGS, name)) return invalid(`invalid tool: ${name}`);
   const schema = ACTION_ARGS[name as Action["type"]];
   try {
-    return { type: name, ...schema.parse(JSON.parse(rawArgs || "{}")) } as Action;
+    return { action: { type: name, ...schema.parse(JSON.parse(rawArgs || "{}")) } as Action };
   } catch (e) {
-    return hold(`invalid arguments for ${name}: ${e instanceof Error ? e.message : String(e)}`);
+    return invalid(`invalid arguments for ${name}: ${e instanceof Error ? e.message : String(e)}`);
   }
+}
+
+function escalateReason(rawArgs: string): string {
+  try {
+    const r = (JSON.parse(rawArgs || "{}") as { reason?: unknown } | null)?.reason;
+    if (typeof r === "string" && r.trim()) return r.trim();
+  } catch {
+    // an escalation stands even with unreadable arguments
+  }
+  return "no reason given";
 }
 
 /**
@@ -65,7 +91,7 @@ export function recordInferenceCost(db: Db, env: Env, model: string, spend: Infe
   return id;
 }
 
-export async function decide(input: { system: string; state: string; tools: ToolDef[] }, deps: DecideDeps): Promise<DecideResult> {
+export async function decide(input: DecideInput, deps: DecideDeps): Promise<DecideResult> {
   const body: ChatBody = {
     model: deps.model,
     messages: [
@@ -102,7 +128,76 @@ export async function decide(input: { system: string; state: string; tools: Tool
   const rawCalls: any[] = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
   const calls = rawCalls.flatMap((c) => (c?.type === "function" && c.function ? [c.function as { name: string; arguments: string }] : []));
   const offered = new Set(input.tools.map((t) => t.name));
-  const actions =
-    calls.length > 0 ? calls.map((c) => toAction(String(c.name), String(c.arguments ?? ""), offered)) : [hold(text || "no action returned")];
-  return { actions, reasoning: text, usage, costUsd };
+  let escalate: string | undefined;
+  let issue: string | undefined = calls.length === 0 ? "no tool call" : undefined;
+  const actions: Action[] = [];
+  for (const c of calls) {
+    const name = String(c.name);
+    if (name === ESCALATE_TOOL.name && offered.has(name)) {
+      escalate ??= escalateReason(String(c.arguments ?? ""));
+      continue;
+    }
+    const r = toAction(name, String(c.arguments ?? ""), offered);
+    issue ??= r.invalid;
+    actions.push(r.action);
+  }
+  if (calls.length === 0) actions.push(hold(text || "no action returned"));
+  return { actions, reasoning: text, usage, costUsd, model: deps.model, escalate, issue };
+}
+
+export type EscalatingDeps = {
+  /** Free model, offered the escalate tool. */
+  first: (input: DecideInput) => Promise<DecideResult>;
+  /** Stronger model, never offered the escalate tool. */
+  second: (input: DecideInput) => Promise<DecideResult>;
+  firstModel: string;
+  secondModel: string;
+};
+
+const FIRST_PASS_NOTE =
+  "If you are unsure, the numbers are borderline, or you would swap, call escalate instead of acting: a stronger model then decides. Swaps you propose are never executed without it.";
+
+const isSwap = (a: Action) => a.type === "swap_hbar_to_usdc" || a.type === "swap_usdc_to_hbar";
+
+/**
+ * Free first pass; a second pass with the stronger model when the first escalates, proposes a swap, fails or
+ * returns unusable output. On escalation the first pass's actions are discarded. Never throws.
+ */
+export async function decideWithEscalation(input: DecideInput, deps: EscalatingDeps): Promise<AgentDecision> {
+  let first: DecideResult | undefined;
+  let reason: string | undefined;
+  try {
+    first = await deps.first({ system: `${input.system}\n${FIRST_PASS_NOTE}`, state: input.state, tools: [...input.tools, ESCALATE_TOOL] });
+    const swaps = first.actions.filter(isSwap);
+    if (first.escalate !== undefined) reason = first.escalate;
+    else if (first.issue) reason = `first pass output unusable: ${first.issue}`;
+    else if (swaps.length > 0) reason = `first pass proposed ${swaps.map((a) => a.type).join(", ")}; only the stronger model may swap`;
+  } catch (e) {
+    reason = `first pass failed: ${errMsg(e)}`;
+  }
+  if (first && reason === undefined) return first;
+
+  const escalation: Escalation = { reason: reason!, firstModel: deps.firstModel, firstReasoning: first?.reasoning.trim() ?? "" };
+  const proposed = first?.actions.filter((a) => a.type !== "hold") ?? [];
+  const state = [
+    input.state,
+    "",
+    `A first-pass model (${deps.firstModel}) escalated this cycle to you; its actions were discarded and you decide.`,
+    `Its reasoning: ${escalation.firstReasoning || "(none)"}`,
+    ...(proposed.length > 0 ? [`It proposed: ${proposed.map((a) => JSON.stringify(a)).join("; ")}`] : []),
+    `Escalation reason: ${escalation.reason}`,
+  ].join("\n");
+  try {
+    const second = await deps.second({ system: input.system, state, tools: input.tools.filter((t) => t.name !== ESCALATE_TOOL.name) });
+    return { ...second, escalation };
+  } catch (e) {
+    return {
+      actions: [hold(`escalation to ${deps.secondModel} failed: ${errMsg(e)}`)],
+      reasoning: "",
+      usage: { prompt_tokens: 0, completion_tokens: 0 },
+      costUsd: 0,
+      model: deps.secondModel,
+      escalation,
+    };
+  }
 }

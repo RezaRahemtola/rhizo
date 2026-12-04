@@ -24,7 +24,7 @@ function deps(actions: Action[] | Error, over: Partial<LoopDeps> = {}): LoopDeps
     observe: async () => state(),
     decide: async () => {
       if (actions instanceof Error) throw actions;
-      return { actions, reasoning: "because", usage: { prompt_tokens: 0, completion_tokens: 0 }, costUsd: 0 };
+      return { actions, reasoning: "because", usage: { prompt_tokens: 0, completion_tokens: 0 }, costUsd: 0, model: "m" };
     },
     publish: async (id) => {
       calls.push(`publish:${id}`);
@@ -97,6 +97,22 @@ describe("runCycle", () => {
     expect(rows()[0]!.action).toBe("hold");
     expect(rows()[0]!.reasoning).toMatch(/invalid arguments for stake_hbar/);
     expect(calls).toEqual(["publish:1"]);
+  });
+
+  it("records the deciding model and the escalation on each decision", async () => {
+    await runCycle(
+      deps([], {
+        decide: async () => ({
+          actions: [{ type: "hold", reason: "wait" }],
+          reasoning: "strong view",
+          usage: { prompt_tokens: 0, completion_tokens: 0 },
+          costUsd: 0,
+          model: "strong",
+          escalation: { reason: "unsure", firstModel: "free", firstReasoning: "hmm" },
+        }),
+      }),
+    );
+    expect(rows()[0]).toMatchObject({ model: "strong", escalation: "unsure", firstModel: "free", firstReasoning: "hmm" });
   });
 
   it("records a hold when decide throws", async () => {

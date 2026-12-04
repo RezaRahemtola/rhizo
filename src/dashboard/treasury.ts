@@ -40,7 +40,7 @@ export function treasuryRoutes(cfg: Config, db: Db, source?: TreasurySource): Ro
       res.status(400).json({ error: "env must be mainnet or testnet" });
       return;
     }
-    const agent = { enabled: cfg.agent.enabled, dryRun: cfg.agent.dryRun, intervalMs: cfg.agent.intervalMs, model: cfg.agentModel, limits: DEFAULT_LIMITS };
+    const agent = { enabled: cfg.agent.enabled, dryRun: cfg.agent.dryRun, intervalMs: cfg.agent.intervalMs, model: cfg.agentModel, escalationModel: cfg.agentEscalationModel, limits: DEFAULT_LIMITS };
     if (env !== "mainnet" || !source) {
       res.json({ state: null, swaps: [], agent });
       return;

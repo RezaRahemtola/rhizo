@@ -72,3 +72,15 @@ export const TOOL_DEFS: ToolDef[] = [
     parameters: { type: "object", properties: { reason: reasonProp }, required: ["reason"] },
   },
 ];
+
+/** Offered to the free first pass only; never an action. */
+export const ESCALATE_TOOL: ToolDef = {
+  name: "escalate",
+  description:
+    "Call this instead of acting when you are unsure, when the numbers are borderline, or before any swap; a stronger model will decide.",
+  parameters: {
+    type: "object",
+    properties: { reason: { type: "string", description: "What you are unsure about, citing the numbers from the state." } },
+    required: ["reason"],
+  },
+};

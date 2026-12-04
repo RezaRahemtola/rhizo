@@ -9,7 +9,7 @@ import { readAccount, readNodes } from "../treasury/mirror.js";
 import { readPool, SAUCER } from "../treasury/saucerswap.js";
 import { DEFAULT_LIMITS, type Limits } from "./guards.js";
 import { gatewayInference } from "./inference.js";
-import { decide, type CompleteFn } from "./llm.js";
+import { decide, decideWithEscalation, type CompleteFn } from "./llm.js";
 import type { LoopDeps } from "./loop.js";
 import { observe } from "./observe.js";
 import type { AgentState } from "./state.js";
@@ -24,7 +24,7 @@ export function gasUsdSince(gas: GasSource | undefined, sinceMs: number): number
   return Math.round(d.items.filter((i) => Date.parse(i.consensusTimestamp) >= sinceMs).reduce((s, i) => s + i.feeUsd, 0) * 1e6) / 1e6;
 }
 
-/** Wires the treasury agent for Hedera mainnet; the agent's Base wallet pays its reasoning. */
+/** Wires the treasury agent for Hedera mainnet; the agent's Base wallet pays its escalated reasoning. */
 export function createAgentRuntime(
   cfg: Config,
   db: Db,
@@ -49,14 +49,29 @@ export function createAgentRuntime(
       gasUsd24h: () => gasUsdSince(opts.gas, Date.now() - 24 * 3600_000),
       bridgeCache,
     });
-  // Resolved on first use, so a bad AGENT_MODEL fails the cycle rather than the server boot.
-  let complete: CompleteFn | undefined;
+  // Resolved on first use, so a bad AGENT_MODEL or AGENT_ESCALATION_MODEL fails the cycle rather than the server boot.
+  let first: CompleteFn | undefined;
+  let second: CompleteFn | undefined;
   const client = hederaClient("mainnet", account, cfg.agentKey);
   const execute = createTreasuryExecutor({ db, client, account, chainlink, limits });
   const deps: LoopDeps = {
     db,
     observe: observeFn,
-    decide: (input) => decide(input, { complete: (body) => (complete ??= gatewayInference(cfg, cfg.agentModel))(body), model: cfg.agentModel, db, env: "mainnet" }),
+    decide: (input) =>
+      decideWithEscalation(input, {
+        firstModel: cfg.agentModel,
+        secondModel: cfg.agentEscalationModel,
+        first: (i) => decide(i, { complete: (body) => (first ??= gatewayInference(cfg, cfg.agentModel))(body), model: cfg.agentModel, db, env: "mainnet" }),
+        // Reasoning models spend part of max_tokens thinking before the tool calls.
+        second: (i) =>
+          decide(i, {
+            complete: (body) => (second ??= gatewayInference(cfg, cfg.agentEscalationModel))(body),
+            model: cfg.agentEscalationModel,
+            db,
+            env: "mainnet",
+            maxTokens: 4096,
+          }),
+      }),
     publish: opts.publish,
     execute,
     dryRun: opts.dryRun ?? cfg.agent.dryRun,

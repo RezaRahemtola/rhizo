@@ -3,7 +3,7 @@ import type { Db } from "../db/index.js";
 import { insertDecision, updateDecisionOutcome } from "../db/decisions.js";
 import { TOOL_DEFS, type Action, type ToolDef } from "./actions.js";
 import { checkAction, DEFAULT_LIMITS, type GuardResult, type Limits } from "./guards.js";
-import type { DecideResult } from "./llm.js";
+import type { AgentDecision, Escalation } from "./llm.js";
 import { stateText, systemPrompt } from "./prompt.js";
 import type { AgentState } from "./state.js";
 import type { Executor } from "./tools.js";
@@ -11,7 +11,7 @@ import type { Executor } from "./tools.js";
 export type LoopDeps = {
   db: Db;
   observe: () => Promise<AgentState>;
-  decide: (input: { system: string; state: string; tools: ToolDef[] }) => Promise<DecideResult>;
+  decide: (input: { system: string; state: string; tools: ToolDef[] }) => Promise<AgentDecision>;
   /** Publishes the decision row to the HCS decisions topic; resolves to its sequence number. */
   publish: (decisionId: number) => Promise<number>;
   execute: Executor;
@@ -24,7 +24,17 @@ export type LoopDeps = {
 };
 
 export type CycleDecision = { id: number; action: Action; guard: GuardResult; outcome: string; hcsSeq?: number };
-export type CycleReport = { cycleId: string; state: AgentState | null; stateText: string; digest: string; reasoning: string; decisions: CycleDecision[] };
+export type CycleReport = {
+  cycleId: string;
+  state: AgentState | null;
+  stateText: string;
+  digest: string;
+  reasoning: string;
+  /** Model whose actions were used; absent when no model answered. */
+  model?: string;
+  escalation?: Escalation;
+  decisions: CycleDecision[];
+};
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0]! : String(e)).slice(0, 300);
 
@@ -73,6 +83,8 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
 
   let actions: Action[];
   let reasoning = "";
+  let model: string | undefined;
+  let escalation: Escalation | undefined;
   if (!state) {
     actions = [{ type: "hold", reason: text }];
   } else {
@@ -80,6 +92,8 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
       const r = await deps.decide({ system: systemPrompt(limits), state: text, tools: deps.tools ?? TOOL_DEFS });
       actions = r.actions.length > 0 ? r.actions : [{ type: "hold", reason: "no action returned" }];
       reasoning = r.reasoning;
+      model = r.model;
+      escalation = r.escalation;
     } catch (e) {
       actions = [{ type: "hold", reason: `decide failed: ${errMsg(e)}` }];
     }
@@ -98,6 +112,10 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
       reasoning: why,
       inputsDigest: digest,
       guardResult,
+      model,
+      escalation: escalation?.reason,
+      firstModel: escalation?.firstModel,
+      firstReasoning: escalation?.firstReasoning,
     });
 
     let hcsSeq: number | undefined;
@@ -128,7 +146,7 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
     log(`cycle ${cycleId.slice(0, 8)} decision ${id} ${action.type} ${guardResult} -> ${outcome!}`);
     decisions.push({ id, action, guard, outcome: outcome!, hcsSeq });
   }
-  return { cycleId, state, stateText: text, digest, reasoning, decisions };
+  return { cycleId, state, stateText: text, digest, reasoning, model, escalation, decisions };
 }
 
 /** Runs a cycle now and every `intervalMs`; a cycle still running skips the next tick. */
