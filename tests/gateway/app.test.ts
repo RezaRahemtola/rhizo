@@ -51,7 +51,7 @@ describe("gateway app", () => {
   });
 
   it("returns 502 when upstream served a different model", async () => {
-    const upstream = vi.fn(async () => ({ status: 200, json: { model: "nvidia/other", choices: [] } }));
+    const upstream = vi.fn(async () => ({ status: 200, json: { model: "nvidia/other", choices: [{ message: { content: "ok" } }] } }));
     const { app } = build(upstream);
     const res = await request(app).post("/v1/chat/completions").set("x-test-paid", "1").send(validBody);
     expect(res.status).toBe(502);
@@ -59,7 +59,7 @@ describe("gateway app", () => {
   });
 
   it("passes through when upstream model matches", async () => {
-    const upstream = vi.fn(async () => ({ status: 200, json: { model: validBody.model, choices: [] } }));
+    const upstream = vi.fn(async () => ({ status: 200, json: { model: validBody.model, choices: [{ message: { content: "ok" } }] } }));
     const { app } = build(upstream);
     const res = await request(app).post("/v1/chat/completions").set("x-test-paid", "1").send(validBody);
     expect(res.status).toBe(200);
@@ -119,7 +119,7 @@ describe("gateway app", () => {
       );
       next();
     };
-    const upstream: UpstreamFn = async () => ({ status: 200, json: {} });
+    const upstream: UpstreamFn = async () => ({ status: 200, json: { choices: [{ message: { content: "ok" } }] } });
     const app = createApp({ cfg, upstream, payment, onSettled: settled });
     await request(app).post("/v1/chat/completions").send(validBody).expect(200);
     await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
@@ -146,7 +146,7 @@ describe("gateway app", () => {
   });
 
   describe("settlement listener", () => {
-    const okUpstream: UpstreamFn = async () => ({ status: 200, json: {} });
+    const okUpstream: UpstreamFn = async () => ({ status: 200, json: { choices: [{ message: { content: "ok" } }] } });
     const withHeader = (value?: string): RequestHandler => (_req, res, next) => {
       if (value !== undefined) res.setHeader("PAYMENT-RESPONSE", value);
       next();
@@ -160,7 +160,7 @@ describe("gateway app", () => {
 
     it("stays silent on an upstream failure", async () => {
       const settled = vi.fn();
-      const up: UpstreamFn = async () => ({ status: 500, json: {} });
+      const up: UpstreamFn = async () => ({ status: 500, json: { choices: [{ message: { content: "ok" } }] } });
       const app = createApp({ cfg, upstream: up, payment: withHeader(good), onSettled: settled });
       await request(app).post("/v1/chat/completions").send(validBody).expect(502);
       await new Promise((r) => setTimeout(r, 20));
@@ -214,7 +214,7 @@ describe("request recorder", () => {
   it("records a pending row then ok with usage tokens", async () => {
     const { app, requests } = mk(async () => ({
       status: 200,
-      json: { usage: { prompt_tokens: 5, completion_tokens: 7 } },
+      json: { usage: { prompt_tokens: 5, completion_tokens: 7 }, choices: [{ message: { content: "ok" } }] },
     }));
     await request(app).post("/v1/chat/completions").send(validBody).expect(200);
     expect(requests.start).toHaveBeenCalledOnce();
@@ -227,7 +227,7 @@ describe("request recorder", () => {
   });
 
   it("records upstream_error and timeout", async () => {
-    const a = mk(async () => ({ status: 500, json: {} }));
+    const a = mk(async () => ({ status: 500, json: { choices: [{ message: { content: "ok" } }] } }));
     await request(a.app).post("/v1/chat/completions").send(validBody).expect(502);
     expect(a.requests.finish.mock.calls[0]![1]).toEqual({ status: "upstream_error" });
     const b = mk(async () => {
@@ -239,7 +239,7 @@ describe("request recorder", () => {
 
   it("does not record unpaid or invalid requests", async () => {
     const requests = { start: vi.fn(), finish: vi.fn() };
-    const app = createApp({ cfg, upstream: async () => ({ status: 200, json: {} }), payment: stubPayment, onSettled: () => {}, requests });
+    const app = createApp({ cfg, upstream: async () => ({ status: 200, json: { choices: [{ message: { content: "ok" } }] } }), payment: stubPayment, onSettled: () => {}, requests });
     await request(app).post("/v1/chat/completions").send(validBody).expect(402);
     await request(app).post("/v1/chat/completions").send({ ...validBody, model: "nope" }).expect(400);
     expect(requests.start).not.toHaveBeenCalled();
@@ -253,7 +253,7 @@ describe("request recorder", () => {
       }),
       finish: vi.fn(),
     };
-    const app = createApp({ cfg, upstream: async () => ({ status: 200, json: {} }), payment: paid, onSettled: () => {}, requests });
+    const app = createApp({ cfg, upstream: async () => ({ status: 200, json: { choices: [{ message: { content: "ok" } }] } }), payment: paid, onSettled: () => {}, requests });
     await request(app).post("/v1/chat/completions").send(validBody).expect(200);
     err.mockRestore();
   });
@@ -274,7 +274,7 @@ describe("request env follows the paid network", () => {
     ["hedera:testnet", "testnet"],
   ])("records env for %s", async (network, env) => {
     const start = vi.fn();
-    const upstream: UpstreamFn = vi.fn(async () => ({ status: 200, json: { choices: [] } }));
+    const upstream: UpstreamFn = vi.fn(async () => ({ status: 200, json: { choices: [{ message: { content: "ok" } }] } }));
     const app = createApp({
       cfg: both,
       upstream,
@@ -306,7 +306,7 @@ describe("flat price per network", () => {
       );
       next();
     };
-    const app = createApp({ cfg: both, upstream: async () => ({ status: 200, json: {} }), payment, onSettled: settled });
+    const app = createApp({ cfg: both, upstream: async () => ({ status: 200, json: { choices: [{ message: { content: "ok" } }] } }), payment, onSettled: settled });
     const sig = encodePaymentSignatureHeader({ x402Version: 2, accepted: { network: `hedera:${env}`, amount: String(amount) }, payload: {} } as never);
     await request(app).post("/v1/chat/completions").set("payment-signature", sig).send(validBody).expect(200);
     await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());

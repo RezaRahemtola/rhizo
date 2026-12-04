@@ -10,7 +10,7 @@ const cfg = loadConfig({
 });
 const deps = {
   cfg,
-  upstream: async () => ({ status: 200, json: {} }),
+  upstream: async () => ({ status: 200, json: { choices: [{ message: { content: "ok" } }] } }),
   payment: ((_req, _res, next) => next()) as Parameters<typeof createApp>[0]["payment"],
   onSettled: () => {},
 };

@@ -31,7 +31,7 @@ function stubFacilitator(network: string): FacilitatorClient {
 
 async function build(facilitators = { testnet: stubFacilitator("hedera:testnet"), mainnet: stubFacilitator("hedera:mainnet") }) {
   const payment = await buildPaymentMiddleware(cfg, facilitators);
-  const upstream = vi.fn(async () => ({ status: 200, json: { choices: [] } }));
+  const upstream = vi.fn(async () => ({ status: 200, json: { choices: [{ message: { content: "ok" } }] } }));
   return createApp({ cfg, upstream, payment, onSettled: () => {} });
 }
 
@@ -304,7 +304,7 @@ describe("upfront flow for metered models", () => {
     const sendRefund = vi.fn(async () => "0.0.5678@1.1");
     const upstream = vi.fn(async () => ({
       status: upstreamStatus,
-      json: { model: "claude-haiku-4-5-20251001", choices: [] },
+      json: { model: "claude-haiku-4-5-20251001", choices: [{ message: { content: "ok" } }] },
       payment: { scheme: "upto" as const, authorizedAtomic: 6272n, settledAtomic: 2000n, transaction: "0xabc", payTo: "0xbr" },
     }));
     const sales = {
@@ -334,7 +334,7 @@ describe("upfront flow for metered models", () => {
 
   it.each([
     [200, 200, "0.002000", "0.004272"],
-    [500, 502, "0.002000", "0.006272"],
+    [500, 502, "0.002000", "0.004272"],
   ])(
     "settles before the upstream call and leaves one final sale row with the refund header (upstream %i)",
     async (upstreamStatus, expected, cost, refund) => {

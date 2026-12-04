@@ -234,6 +234,10 @@ export function createApp(deps: AppDeps): Express {
         console.error(`[upstream] ${model.id} request=${requestId} served ${served}`);
         return fail("upstream served a different model");
       }
+      if (!Array.isArray(out.json.choices) || out.json.choices.length === 0) {
+        console.error(`[upstream] ${model.id} request=${requestId} returned no choices`);
+        return fail("upstream returned an empty completion");
+      }
       return { ok: true, json: out.json, spend };
     } catch (err) {
       const signed = signedPaymentOf(err);
@@ -337,9 +341,10 @@ export function createApp(deps: AppDeps): Express {
       paid === amountAtomic
         ? await callUpstream(model, body, requestId, maxUpstreamFor(paid))
         : { ok: false, status: 409, message: "payment does not match the current price, retry", type: "price_mismatch", record: "upstream_error" };
-    // Failures keep only the fixed fee; an upstream cost already incurred stays recorded on the sale.
+    // A failure the upstream still billed (or may have billed) is charged like a success, so it never costs Rhizo money;
+    // an unbilled failure keeps only the fixed fee.
     const spend = outcome.spend ?? { costAtomic: 0n };
-    const { refundAtomic } = outcome.ok ? settleAmounts(paid, spend.costAtomic) : failureAmounts(paid);
+    const { refundAtomic } = outcome.ok || spend.costAtomic > 0n ? settleAmounts(paid, spend.costAtomic) : failureAmounts(paid);
     const refundNative = toNative(refundAtomic);
     let refundTx: string | undefined;
     let owed = false;

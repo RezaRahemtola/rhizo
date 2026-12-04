@@ -69,7 +69,7 @@ describe("metered models (upfront, one sale row)", () => {
     const sales = fakeSales(() => (order.push("begin"), 42));
     const upstream = vi.fn<UpstreamFn>(async () => {
       order.push("upstream");
-      return { status: 200, json: { model: "claude-haiku-4-5-20251001", usage, choices: [] }, payment: settled(2264n, "0xabc") };
+      return { status: 200, json: { model: "claude-haiku-4-5-20251001", usage, choices: [{ message: { content: "ok" } }] }, payment: settled(2264n, "0xabc") };
     });
     const { app, sendRefund, onSettled } = build(upstream, PRICE, undefined, sales);
     const res = await post(app, haiku).expect(200);
@@ -100,7 +100,7 @@ describe("metered models (upfront, one sale row)", () => {
   });
 
   it("sends no refund when price(actual) uses the whole payment", async () => {
-    const { app, sendRefund, sales } = build(async () => ({ status: 200, json: { usage, choices: [] }, payment: settled(6272n, "0xabc") }));
+    const { app, sendRefund, sales } = build(async () => ({ status: 200, json: { usage, choices: [{ message: { content: "ok" } }] }, payment: settled(6272n, "0xabc") }));
     const res = await post(app, haiku).expect(200);
     expect(sendRefund).not.toHaveBeenCalled();
     expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ refundAtomic: 0n, refundTx: undefined });
@@ -109,7 +109,7 @@ describe("metered models (upfront, one sale row)", () => {
 
   it("uses the signed amount, not a fresh quote, for the ceiling and the refund", async () => {
     const quote = Object.assign(vi.fn().mockResolvedValueOnce(PRICE).mockResolvedValue(99999n), { invalidate: vi.fn() });
-    const upstream = vi.fn<UpstreamFn>(async () => ({ status: 200, json: { usage, choices: [] }, payment: settled(2000n) }));
+    const upstream = vi.fn<UpstreamFn>(async () => ({ status: 200, json: { usage, choices: [{ message: { content: "ok" } }] }, payment: settled(2000n) }));
     const { app, sales } = build(upstream, 0n, quote);
     await post(app, haiku).expect(200);
     expect(upstream.mock.calls[0]![2].maxPaymentAtomic).toBe(6272n);
@@ -130,7 +130,7 @@ describe("metered models (upfront, one sale row)", () => {
   it("computes the cost from usage when the upstream reports no settlement", async () => {
     const upstream: UpstreamFn = async () => ({
       status: 200,
-      json: { model: "glm-5.3-flash", usage, choices: [] },
+      json: { model: "glm-5.3-flash", usage, choices: [{ message: { content: "ok" } }] },
       payment: { scheme: "upto", authorizedAtomic: 5000n, payTo: "0xlt" },
     });
     const { app, sales, sendRefund } = build(upstream, 8000n);
@@ -141,7 +141,7 @@ describe("metered models (upfront, one sale row)", () => {
   });
 
   it("counts a success without payment info as the full ceiling", async () => {
-    const { app, sales } = build(async () => ({ status: 200, json: { usage, choices: [] } }));
+    const { app, sales } = build(async () => ({ status: 200, json: { usage, choices: [{ message: { content: "ok" } }] } }));
     await post(app, haiku).expect(200);
     expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 6272n, refundAtomic: 0n });
   });
@@ -170,25 +170,39 @@ describe("metered models (upfront, one sale row)", () => {
     expect(sales.finalize.mock.calls[0]![1].refundAtomic).toBe(PRICE - 3000n);
   });
 
-  it("records the upstream cost and refunds minus the fixed fee when the wrong model answers", async () => {
+  it("charges price(upstream cost) when the wrong model answers after the upstream billed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const { app, sales } = build(async () => ({ status: 200, json: { model: "some-other-model", usage, choices: [] }, payment: settled(2000n, "0xdef") }));
+    const { app, sales } = build(async () => ({ status: 200, json: { model: "some-other-model", usage, choices: [{ message: { content: "ok" } }] }, payment: settled(2000n, "0xdef") }));
     await post(app, haiku).expect(502);
-    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 2000n, upstreamTx: "0xdef", refundAtomic: PRICE - 3000n });
+    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 2000n, upstreamTx: "0xdef", refundAtomic: PRICE - 5000n });
   });
 
-  it("records a computed cost at the authorized amount when the call fails after signing", async () => {
+  it("treats an empty completion as a failure: billed upstream, charged price(cost)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { app, sales } = build(async () => ({ status: 200, json: { usage, choices: [] }, payment: settled(2000n, "0xe") }));
+    await post(app, haiku).expect(502);
+    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 2000n, refundAtomic: PRICE - 5000n });
+  });
+
+  it("treats an empty completion as a failure: unbilled upstream, keeps only the fixed fee", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { app, sales } = build(async () => ({ status: 200, json: { usage, choices: [] }, payment: settled(0n) }));
+    await post(app, haiku).expect(502);
+    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 0n, refundAtomic: PRICE - 3000n });
+  });
+
+  it("charges price(authorization) when the call fails after signing", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { app, sales } = build(async () => {
       throw Object.assign(new Error("socket hang up"), { signedPayment: { scheme: "upto", authorizedAtomic: 6000n, payTo: "0xbr" } });
     });
     await post(app, haiku).expect(502);
-    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 6000n, upstreamTx: undefined, refundAtomic: PRICE - 3000n });
+    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 6000n, upstreamTx: undefined, refundAtomic: PRICE - 9000n });
   });
 
   it("records a failed refund as owed, with the tx id the transfer carried, and omits the tx header", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const { app, sales, sendRefund } = build(async () => ({ status: 200, json: { usage, choices: [] }, payment: settled(2000n, "0xabc") }));
+    const { app, sales, sendRefund } = build(async () => ({ status: 200, json: { usage, choices: [{ message: { content: "ok" } }] }, payment: settled(2000n, "0xabc") }));
     sendRefund.mockRejectedValue(Object.assign(new Error("receipt timeout"), { txId: "0.0.5678@7.7" }));
     const res = await post(app, haiku).expect(200);
     expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ refundAtomic: PRICE - 5000n, refundTx: "0.0.5678@7.7", owed: true });
@@ -202,7 +216,7 @@ describe("metered models (upfront, one sale row)", () => {
     sales.finalize.mockImplementation(() => {
       throw new Error("disk full");
     });
-    const { app } = build(async () => ({ status: 200, json: { usage, choices: [] }, payment: settled(2264n, "0xabc") }), PRICE, undefined, sales);
+    const { app } = build(async () => ({ status: 200, json: { usage, choices: [{ message: { content: "ok" } }] }, payment: settled(2264n, "0xabc") }), PRICE, undefined, sales);
     const res = await post(app, haiku).expect(200);
     expect(res.headers[REFUND_TX_HEADER.toLowerCase()]).toBe("0.0.5678@9.9");
     const logged = err.mock.calls.flat().join(" ");
@@ -278,7 +292,7 @@ describe("metered models (upfront, one sale row)", () => {
     const quote = Object.assign(vi.fn(async () => 7527n), { invalidate: vi.fn() });
     const app = createApp({
       cfg,
-      upstream: vi.fn(async () => ({ status: 200, json: { choices: [] } })),
+      upstream: vi.fn(async () => ({ status: 200, json: { choices: [{ message: { content: "ok" } }] } })),
       payment: (_req, res) => void res.status(402).json({}),
       onSettled: () => {},
       quote,
@@ -350,7 +364,7 @@ describe("metered models billed on max_tokens (upstream exact)", () => {
 
   it("charges price(quote), keeps it all and sends no refund transfer", async () => {
     const probe = vi.fn<QuoterDeps["probe"]>(async () => QUOTE);
-    const upstream = vi.fn<UpstreamFn>(async () => ({ status: 200, json: { model: "gpt-6.2-sol", usage, choices: [] }, payment: exact(QUOTE, "0xexact") }));
+    const upstream = vi.fn<UpstreamFn>(async () => ({ status: 200, json: { model: "gpt-6.2-sol", usage, choices: [{ message: { content: "ok" } }] }, payment: exact(QUOTE, "0xexact") }));
     const { app, sendRefund, sales } = build(upstream, 0n, createQuoter({ probe }));
     expect(GPT_PRICE).toBe(5010n);
     const res = await post(app, gpt, GPT_PRICE).expect(200);
@@ -372,7 +386,7 @@ describe("metered models billed on max_tokens (upstream exact)", () => {
   });
 
   it("counts the full authorization when an exact payment reports no settlement", async () => {
-    const { app, sales, sendRefund } = build(async () => ({ status: 200, json: { model: "gpt-6.2-sol", usage, choices: [] }, payment: exact() }), GPT_PRICE);
+    const { app, sales, sendRefund } = build(async () => ({ status: 200, json: { model: "gpt-6.2-sol", usage, choices: [{ message: { content: "ok" } }] }, payment: exact() }), GPT_PRICE);
     await post(app, gpt, GPT_PRICE).expect(200);
     expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: QUOTE, refundAtomic: 0n });
     expect(sendRefund).not.toHaveBeenCalled();

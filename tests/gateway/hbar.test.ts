@@ -146,7 +146,7 @@ async function setup(rate: HbarRate | undefined) {
   const sendRefund = vi.fn(async () => "0.0.5678@1.1");
   const upstream = vi.fn(async (m: ModelSpec, _b: unknown, _o?: unknown) => ({
     status: 200,
-    json: m.billing === "metered" ? { model: "claude-haiku-4-5-20251001", choices: [] } : { choices: [] },
+    json: m.billing === "metered" ? { model: "claude-haiku-4-5-20251001", choices: [{ message: { content: "ok" } }] } : { choices: [{ message: { content: "ok" } }] },
     payment: { scheme: "upto" as const, authorizedAtomic: 6272n, settledAtomic: 2000n, transaction: "0xabc", payTo: "0xbr" },
   }));
   const sales = {
