@@ -4,7 +4,7 @@ import { listDecisions, type DecisionRow } from "../db/decisions.js";
 import type { Db } from "../db/index.js";
 import { listEntries, summary, type LedgerRow } from "../db/ledger.js";
 import type { BaseBalanceReader } from "../base/balance.js";
-import type { GasTracker } from "./gas.js";
+import type { GasItem, GasTracker } from "./gas.js";
 import { FLAT_PRICE_ATOMIC } from "../gateway/models.js";
 import { FACILITATOR_URL, USDC_ID } from "../gateway/x402.js";
 
@@ -45,13 +45,62 @@ function hcsLinks(env: Env, topic: string | null, seq: number | null) {
   };
 }
 
-const entryJson = (r: LedgerRow) => ({ ...r, ...hcsLinks(r.env, r.hcsTopic, r.hcsSeq) });
+const entryJson = <T extends Pick<LedgerRow, "env" | "hcsTopic" | "hcsSeq">>(r: T) => ({ ...r, ...hcsLinks(r.env, r.hcsTopic, r.hcsSeq) });
 const decisionJson = (r: DecisionRow) => ({ ...r, ...hcsLinks(r.env, r.hcsTopic, r.hcsSeq) });
 
 function intParam(v: unknown, name: string, def: number, min: number, max: number): number {
   if (v === undefined) return def;
   if (typeof v !== "string" || !/^\d+$/.test(v)) throw new BadRequest(`${name} must be a non-negative integer`);
   return Math.min(Math.max(Number(v), min), max);
+}
+
+type SetupRow = Omit<LedgerRow, "kind"> & { kind: "setup_cost"; /** Mirror transaction name. */ gasType: string };
+
+// Synthetic rows from the mirror node; never stored or published. Negative ids cannot collide with DB ids;
+// `id` numbers items oldest-first so existing rows keep their id as newer ones arrive.
+function setupRow(it: GasItem, env: Env, id: number): SetupRow {
+  return {
+    id,
+    ts: it.consensusTimestamp,
+    env,
+    kind: "setup_cost",
+    chain: "hedera",
+    asset: "HBAR",
+    amount: `-${it.feeHbar}`,
+    usdValue: -it.feeUsd,
+    counterparty: null,
+    txId: it.txId,
+    explorerUrl: it.explorerUrl,
+    linkStatus: "linked",
+    requestId: null,
+    decisionId: null,
+    note: it.label,
+    gasType: it.type,
+    hcsTopic: null,
+    hcsSeq: null,
+    model: null,
+    upstreamProvider: null,
+    upstreamCost: null,
+    upstreamTx: null,
+    upstreamExplorerUrl: null,
+    upstreamLink: null,
+    refundAmount: null,
+    refundTx: null,
+    refundExplorerUrl: null,
+    margin: null,
+    saleStatus: null,
+  };
+}
+
+function setupRows(items: GasItem[], env: Env): SetupRow[] {
+  const setup = items.filter((i) => i.setup);
+  return setup.map((it, i) => setupRow(it, env, -(setup.length - i)));
+}
+
+/** Merges setup rows into the newest-first DB order before paging, so offsets stay consistent. */
+export function mergeEntries(dbRows: LedgerRow[], setup: SetupRow[], limit: number, offset: number): (LedgerRow | SetupRow)[] {
+  const merged = [...dbRows, ...setup].sort((a, b) => (a.ts === b.ts ? 0 : a.ts < b.ts ? 1 : -1));
+  return merged.slice(offset, offset + limit);
 }
 
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
@@ -89,7 +138,19 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: Pick<GasTracker, "cur
       const s = summary(db, env);
       const gasUsd = env === "mainnet" ? (gas?.current() ?? null) : null;
       const gasHbar = env === "mainnet" ? (gas?.currentHbar() ?? null) : null;
-      return { ...s, gasUsd, gasHbar, netAfterGasUsd: gasUsd === null ? null : round6(s.netUsd - gasUsd) };
+      const d = env === "mainnet" ? gas?.details?.() : undefined;
+      const operatingGasUsd = d ? d.operatingUsd : null;
+      return {
+        ...s,
+        gasUsd,
+        gasHbar,
+        netAfterGasUsd: gasUsd === null ? null : round6(s.netUsd - gasUsd),
+        setupGasUsd: d ? d.setupUsd : null,
+        setupGasHbar: d ? d.setupHbar : null,
+        operatingGasUsd,
+        operatingGasHbar: d ? d.operatingHbar : null,
+        netAfterOperatingGasUsd: operatingGasUsd === null ? null : round6(s.netUsd - operatingGasUsd),
+      };
     }),
   );
   router.get(
@@ -119,7 +180,9 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: Pick<GasTracker, "cur
       const env = envOf(q.env);
       const limit = intParam(q.limit, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT);
       const offset = intParam(q.offset, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
-      return listEntries(db, env, limit, offset).map(entryJson);
+      const setup = env === "mainnet" ? setupRows(gas?.details?.()?.items ?? [], env) : [];
+      if (setup.length === 0) return listEntries(db, env, limit, offset).map(entryJson);
+      return mergeEntries(listEntries(db, env, limit + offset, 0), setup, limit, offset).map(entryJson);
     }),
   );
   router.get(

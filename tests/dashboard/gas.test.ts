@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { createGasTracker } from "../../src/dashboard/gas.js";
 import { openDb } from "../../src/db/index.js";
+import { insertEntry } from "../../src/db/ledger.js";
 import { createApp } from "../../src/gateway/app.js";
 
 const ACCOUNT = "0.0.10975873";
@@ -158,15 +159,16 @@ describe("/api/gas", () => {
     expect(body.totalUsd).toBe(summary.gasUsd);
     expect(body.count).toBe(6);
     expect(body.truncated).toBe(false);
-    expect(body.items.map((i: { label: string }) => i.label)).toEqual(["SOMETHINGNEW", "Transfer", "Account update", "Token association", "HCS message", "Topic created"]);
+    expect(body.items.map((i: { label: string }) => i.label)).toEqual(["SOMETHINGNEW", "Transfer", "Account update", "USDC association", "HCS message", "HCS topic created"]);
     expect(body.items[5]).toEqual({
       txId: `${ACCOUNT}@1700000000.000000001`,
       consensusTimestamp: "2023-11-14T22:13:20.000Z",
       type: "CONSENSUSCREATETOPIC",
-      label: "Topic created",
+      label: "HCS topic created",
       feeHbar: "1.00000000",
       feeUsd: 0.12,
       explorerUrl: "https://hashscan.io/mainnet/transaction/1700000000.000000001",
+      setup: true,
     });
     const sum = body.items.reduce((a: number, i: { feeUsd: number }) => a + i.feeUsd, 0);
     expect(Math.round(sum * 1e6) / 1e6).toBe(body.totalUsd);
@@ -177,5 +179,97 @@ describe("/api/gas", () => {
     const empty = { totalHbar: null, totalUsd: null, count: 0, items: [], truncated: false };
     expect((await request(app).get("/api/gas?env=mainnet")).body).toEqual(empty);
     expect((await request(app).get("/api/gas?env=testnet")).body).toEqual(empty);
+  });
+});
+
+describe("setup cost classification", () => {
+  const LEDGER = "0.0.900";
+  const DECISIONS = "0.0.901";
+  const named = (name: string, fee: number, ts: string, extra: Record<string, unknown> = {}) => ({ ...tx(ACCOUNT, fee, ts), name, ...extra });
+  const setupTxs = [
+    named("CONSENSUSCREATETOPIC", 400, "1.000000001", { entity_id: LEDGER }),
+    named("CONSENSUSCREATETOPIC", 400, "2.000000001", { entity_id: DECISIONS }),
+    named("CONSENSUSCREATETOPIC", 400, "3.000000001", { entity_id: "0.0.999" }),
+    named("TOKENASSOCIATE", 100, "4.000000001"),
+    named("CRYPTOUPDATEACCOUNT", 0, "5.000000001"),
+    named("CRYPTOTRANSFER", 200, "6.000000001", {
+      transfers: [
+        { account: "0.0.98", amount: 1 },
+        { account: "0.0.802", amount: 200 },
+        { account: ACCOUNT, amount: -201 },
+      ],
+      token_transfers: [],
+    }),
+    // Operating: HCS message, transfer with a real recipient, transfer carrying tokens.
+    named("CONSENSUSSUBMITMESSAGE", 50, "7.000000001"),
+    named("CRYPTOTRANSFER", 300, "8.000000001", { transfers: [{ account: "0.0.98", amount: 1 }, { account: "0.0.55", amount: 5 }] }),
+    named("CRYPTOTRANSFER", 300, "9.000000001", { transfers: [{ account: "0.0.98", amount: 1 }], token_transfers: [{ token_id: "0.0.456858", amount: -1 }] }),
+  ];
+
+  it("splits setup from operating gas and labels setup items", async () => {
+    const { fetchImpl } = mirror([() => ({ transactions: setupTxs, links: { next: null } })]);
+    const gas = createGasTracker({ account: ACCOUNT, mirrorBase: BASE, fetchImpl, ledgerTopic: LEDGER, decisionsTopic: DECISIONS });
+    await gas.refresh();
+    const d = gas.details()!;
+    const labels = Object.fromEntries(d.items.filter((i) => i.setup).map((i) => [i.consensusTimestamp, i.label]));
+    expect(Object.values(labels).sort()).toEqual(["Account activation", "Account update", "Decisions topic created", "HCS topic created", "Ledger topic created", "USDC association"]);
+    expect(d.items.filter((i) => !i.setup).map((i) => i.label)).toEqual(["Transfer", "Transfer", "HCS message"]);
+    // 1500 setup + 650 operating tinybars.
+    expect(d.setupHbar).toBe("0.00001500");
+    expect(d.operatingHbar).toBe("0.00000650");
+    expect(d.totalHbar).toBe("0.00002150");
+    expect(d.setupUsd + d.operatingUsd).toBeCloseTo(d.totalUsd, 6);
+  });
+});
+
+describe("setup gas in /api/summary and /api/entries", () => {
+  const cfg = loadConfig({
+    AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
+    ENABLED_NETWORKS: "testnet,mainnet",
+    HEDERA_TESTNET_ACCOUNT: "0.0.1234",
+    HEDERA_MAINNET_ACCOUNT: ACCOUNT,
+  });
+  const item = (sec: number, setup: boolean) => ({
+    txId: `${ACCOUNT}@${sec}.0`,
+    consensusTimestamp: new Date(sec * 1000).toISOString(),
+    type: "X",
+    label: setup ? "USDC association" : "HCS message",
+    feeHbar: "0.50000000",
+    feeUsd: 0.06,
+    explorerUrl: `https://hashscan.io/mainnet/transaction/${sec}.000000000`,
+    setup,
+  });
+  const details = { totalHbar: "2.00000000", totalUsd: 0.24, setupHbar: "1.00000000", setupUsd: 0.12, operatingHbar: "1.00000000", operatingUsd: 0.12, count: 4, truncated: false, items: [item(40, false), item(30, true), item(20, true), item(10, false)] };
+  const build = (db = openDb(":memory:")) =>
+    createApp({ cfg, db, upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { current: () => 0.24, currentHbar: () => "2.00000000", details: () => details } });
+
+  it("summary splits setup and operating gas on mainnet, nulls on testnet", async () => {
+    const main = (await request(build()).get("/api/summary?env=mainnet")).body;
+    expect(main).toMatchObject({ gasUsd: 0.24, setupGasUsd: 0.12, setupGasHbar: "1.00000000", operatingGasUsd: 0.12, operatingGasHbar: "1.00000000", netAfterOperatingGasUsd: -0.12, netAfterGasUsd: -0.24 });
+    const test = (await request(build()).get("/api/summary?env=testnet")).body;
+    expect(test).toMatchObject({ setupGasUsd: null, operatingGasUsd: null, netAfterOperatingGasUsd: null });
+  });
+
+  it("merges setup rows into the ts-desc order across pages", async () => {
+    const db = openDb(":memory:");
+    for (const sec of [35, 25, 15]) insertEntry(db, { ts: new Date(sec * 1000).toISOString(), env: "mainnet", kind: "revenue", chain: "hedera", asset: "USDC", amount: "1.000000", usdValue: 1 });
+    const app = build(db);
+    const all = (await request(app).get("/api/entries?env=mainnet&limit=10")).body;
+    expect(all.map((r: any) => r.ts.slice(14, 19))).toEqual(["00:35", "00:30", "00:25", "00:20", "00:15"]);
+    expect(all.map((r: any) => r.kind)).toEqual(["revenue", "setup_cost", "revenue", "setup_cost", "revenue"]);
+    expect(all[1]).toMatchObject({ chain: "hedera", asset: "HBAR", amount: "-0.50000000", usdValue: -0.06, note: "USDC association", txId: `${ACCOUNT}@30.0`, hcsSeq: null, hcsTopic: null });
+    expect(all[1].explorerUrl).toContain("hashscan.io/mainnet");
+    const p1 = (await request(app).get("/api/entries?env=mainnet&limit=2&offset=0")).body;
+    const p2 = (await request(app).get("/api/entries?env=mainnet&limit=2&offset=2")).body;
+    const p3 = (await request(app).get("/api/entries?env=mainnet&limit=2&offset=4")).body;
+    expect([...p1, ...p2, ...p3].map((r: any) => r.id)).toEqual(all.map((r: any) => r.id));
+    expect(new Set(all.map((r: any) => r.id)).size).toBe(5);
+  });
+
+  it("adds no setup rows on testnet", async () => {
+    const db = openDb(":memory:");
+    insertEntry(db, { env: "testnet", kind: "revenue", chain: "hedera", asset: "USDC", amount: "1.000000", usdValue: 1 });
+    const rows = (await request(build(db)).get("/api/entries?env=testnet")).body;
+    expect(rows.map((r: any) => r.kind)).toEqual(["revenue"]);
   });
 });

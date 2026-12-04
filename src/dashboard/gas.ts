@@ -12,6 +12,9 @@ export type GasTrackerDeps = {
   now?: () => number;
   /** Caps one refresh; the rest is picked up by the next one. */
   maxPages?: number;
+  /** HCS topic ids, used to name the topic-creation transactions. */
+  ledgerTopic?: string;
+  decisionsTopic?: string;
 };
 
 export type GasTracker = {
@@ -35,11 +38,17 @@ export type GasItem = {
   feeHbar: string;
   feeUsd: number;
   explorerUrl: string;
+  /** One-time account/topic setup rather than operating gas. */
+  setup: boolean;
 };
 
 export type GasDetails = {
   totalHbar: string;
   totalUsd: number;
+  setupHbar: string;
+  setupUsd: number;
+  operatingHbar: string;
+  operatingUsd: number;
   /** All agent-paid transactions seen, including any beyond `items`. */
   count: number;
   /** Newest first, capped at MAX_ITEMS. */
@@ -50,9 +59,13 @@ export type GasDetails = {
 
 const MAX_ITEMS = 5000;
 
+const SETUP_TYPES = new Set(["CONSENSUSCREATETOPIC", "TOKENASSOCIATE", "CRYPTOUPDATEACCOUNT", "CRYPTOCREATEACCOUNT"]);
+// Fee-collection accounts also appear as credits on every transaction.
+const FEE_ACCOUNTS = new Set(["0.0.800", "0.0.801", "0.0.802"]);
+
 const LABELS: Record<string, string> = {
   CONSENSUSSUBMITMESSAGE: "HCS message",
-  CONSENSUSCREATETOPIC: "Topic created",
+  CONSENSUSCREATETOPIC: "HCS topic created",
   CONSENSUSUPDATETOPIC: "Topic updated",
   CRYPTOTRANSFER: "Transfer",
   TOKENASSOCIATE: "Token association",
@@ -64,8 +77,24 @@ const sdkTxId = (id: string): string => id.replace(/^([^-]+)-(\d+)-(\d+)$/, "$1@
 
 const formatHbar = (tinybars: bigint): string => `${tinybars / 100_000_000n}.${String(tinybars % 100_000_000n).padStart(8, "0")}`;
 
-type MirrorTx = { transaction_id?: string; charged_tx_fee?: number; consensus_timestamp?: string; name?: string };
-type RawItem = { id: string; ts: string; name: string; fee: bigint };
+type Transfer = { account?: string; amount?: number };
+type MirrorTx = {
+  transaction_id?: string;
+  charged_tx_fee?: number;
+  consensus_timestamp?: string;
+  name?: string;
+  entity_id?: string | null;
+  transfers?: Transfer[];
+  token_transfers?: unknown[];
+};
+type RawItem = { id: string; ts: string; name: string; fee: bigint; /** Setup label; undefined for operating gas. */ setup?: string };
+
+// The one-tinybar transfer to 0.0.98 that activates a fresh account: no token movement, no other non-fee credit.
+function isActivation(tx: MirrorTx): boolean {
+  if (tx.name !== "CRYPTOTRANSFER" || (tx.token_transfers?.length ?? 0) > 0) return false;
+  const credits = (tx.transfers ?? []).filter((t) => (t.amount ?? 0) > 0 && !(t.account && FEE_ACCOUNTS.has(t.account)));
+  return credits.length === 1 && credits[0]!.account === "0.0.98" && credits[0]!.amount === 1;
+}
 
 export function createGasTracker(deps: GasTrackerDeps): GasTracker {
   const base = (deps.mirrorBase ?? "https://mainnet.mirrornode.hedera.com").replace(/\/+$/, "");
@@ -75,7 +104,25 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
   const maxPages = deps.maxPages ?? 50;
   const payerPrefix = `${deps.account}-`;
 
+  const setupLabel = (tx: MirrorTx): string | undefined => {
+    switch (tx.name) {
+      case "CONSENSUSCREATETOPIC":
+        return tx.entity_id && tx.entity_id === deps.ledgerTopic ? "Ledger topic created" : tx.entity_id && tx.entity_id === deps.decisionsTopic ? "Decisions topic created" : "HCS topic created";
+      case "TOKENASSOCIATE":
+        return "USDC association";
+      case "CRYPTOCREATEACCOUNT":
+        return "Account created";
+      case "CRYPTOUPDATEACCOUNT":
+        return "Account update";
+      case "CRYPTOTRANSFER":
+        return isActivation(tx) ? "Account activation" : undefined;
+      default:
+        return undefined;
+    }
+  };
+
   let tinybars = 0n;
+  let setupBars = 0n;
   let lastTs: string | undefined;
   // The mirror can return empty pages that still link onwards; a capped refresh resumes from here.
   let resume: string | undefined;
@@ -104,17 +151,22 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
     for (let page = 0; url && page < maxPages; page++) {
       const body = await getJson(url);
       let pageBars = 0n;
+      let pageSetup = 0n;
       let pageTs = lastTs;
       const pageItems: RawItem[] = [];
       for (const tx of (body?.transactions ?? []) as MirrorTx[]) {
         if (tx.consensus_timestamp) pageTs = tx.consensus_timestamp;
         if (tx.transaction_id?.startsWith(payerPrefix) && Number.isSafeInteger(tx.charged_tx_fee)) {
-          pageBars += BigInt(tx.charged_tx_fee!);
-          pageItems.push({ id: tx.transaction_id, ts: tx.consensus_timestamp ?? "", name: tx.name ?? "", fee: BigInt(tx.charged_tx_fee!) });
+          const fee = BigInt(tx.charged_tx_fee!);
+          const setup = setupLabel(tx);
+          pageBars += fee;
+          if (setup) pageSetup += fee;
+          pageItems.push({ id: tx.transaction_id, ts: tx.consensus_timestamp ?? "", name: tx.name ?? "", fee, setup });
         }
       }
       // A page counts only once fully read, so a failure mid-way never double counts.
       tinybars += pageBars;
+      setupBars += pageSetup;
       count += pageItems.length;
       raw.push(...pageItems);
       if (raw.length > MAX_ITEMS) raw = raw.slice(-MAX_ITEMS);
@@ -124,11 +176,16 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
       resume = url;
     }
     const usdPerHbar = cents / hbars / 100;
+    const toUsd = (bars: bigint) => Math.round((Number(bars) / 1e8) * usdPerHbar * 1e6) / 1e6;
     usd = Math.round((Number(tinybars) / 1e8) * usdPerHbar * 1e6) / 1e6;
     hbar = formatHbar(tinybars);
     detail = {
       totalHbar: hbar,
       totalUsd: usd,
+      setupHbar: formatHbar(setupBars),
+      setupUsd: toUsd(setupBars),
+      operatingHbar: formatHbar(tinybars - setupBars),
+      operatingUsd: toUsd(tinybars - setupBars),
       count,
       truncated: count > raw.length,
       items: raw
@@ -136,10 +193,11 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
           txId: sdkTxId(r.id),
           consensusTimestamp: new Date(Number(r.ts.split(".")[0]) * 1000 + Math.floor(Number(r.ts.split(".")[1] ?? 0) / 1e6)).toISOString(),
           type: r.name,
-          label: LABELS[r.name] ?? r.name,
+          label: r.setup ?? LABELS[r.name] ?? r.name,
           feeHbar: formatHbar(r.fee),
-          feeUsd: Math.round((Number(r.fee) / 1e8) * usdPerHbar * 1e6) / 1e6,
+          feeUsd: toUsd(r.fee),
           explorerUrl: `https://hashscan.io/mainnet/transaction/${r.ts}`,
+          setup: !!r.setup,
         }))
         .reverse(),
     };

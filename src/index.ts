@@ -37,7 +37,7 @@ const quote = createQuoter({ probe: (model, body) => probeUpstreamPrice(cfg, mod
 const stopCatalogSync = cfg.hedera.mainnet && cfg.enabledNetworks.includes("mainnet") ? startCatalogSync(cfg) : undefined;
 const refunds = createRefundSender(cfg);
 const mainnetAccount = cfg.enabledNetworks.includes("mainnet") ? cfg.hedera.mainnet?.account : undefined;
-const gas = mainnetAccount ? createGasTracker({ account: mainnetAccount }) : undefined;
+const gas = mainnetAccount ? createGasTracker({ account: mainnetAccount, ledgerTopic: cfg.hcs.mainnet?.ledgerTopic, decisionsTopic: cfg.hcs.mainnet?.decisionsTopic }) : undefined;
 void gas?.refresh();
 const baseWallet = cfg.enabledNetworks.includes("mainnet") ? baseAccount(cfg) : undefined;
 const baseBalance = baseWallet && createBaseBalanceReader({ address: baseWallet.address, publicClient: baseWallet.publicClient });
