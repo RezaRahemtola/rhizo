@@ -3,6 +3,7 @@ import { paymentMiddleware } from "@x402/express";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import type { RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
+import { createHollowChecker, hollowAccountMessage } from "./hollow.js";
 import { normalizeBody, quoteAtomic, type ChatBody } from "./pricing.js";
 import type { ModelSpec } from "./models.js";
 
@@ -42,6 +43,32 @@ function subsets(items: Env[]): Env[][] {
 
 export const FACILITATOR_RETRY_MS = 60_000;
 
+function envOfNetwork(network: string): Env | undefined {
+  return NETWORK_ORDER.find((n) => CAIP2[n] === network);
+}
+
+// The facilitator reports a hollow payer only as a signature error. The hint replaces the 402
+// error text; the verification outcome stays a failure. Facilitator verify rejections surface
+// either as a thrown VerifyError (onVerifyFailure) or as an invalid result (afterVerify).
+function registerHollowAccountHints(server: x402ResourceServer): void {
+  const isHollow = createHollowChecker();
+  const hint = async (network: string, payer: string | undefined): Promise<string | undefined> => {
+    const env = envOfNetwork(network);
+    return env && payer && (await isHollow(env, payer)) ? hollowAccountMessage(payer) : undefined;
+  };
+  server.onVerifyFailure(async ({ error, requirements }) => {
+    const payer = (error as { payer?: string }).payer;
+    if (error.name !== "VerifyError") return;
+    const message = await hint(requirements.network, payer);
+    if (message) return { recovered: true, result: { isValid: false, invalidReason: message, payer } };
+  });
+  server.onAfterVerify(async ({ result, requirements }) => {
+    if (result.isValid) return;
+    const message = await hint(requirements.network, result.payer);
+    if (message) return { abort: true, reason: message };
+  });
+}
+
 type Dispatch = { available: Env[]; bySet: Map<string, RequestHandler> };
 
 // One x402ResourceServer holds a facilitator client per network and routes verify/settle by the
@@ -58,6 +85,7 @@ async function buildDispatchUnsafe(
     configured.map((n) => facilitators[n] ?? new HTTPFacilitatorClient({ url: FACILITATOR_URL[n] })),
   );
   for (const n of configured) server.register(CAIP2[n], new ExactHederaScheme());
+  registerHollowAccountHints(server);
   try {
     await server.initialize();
   } catch (err) {

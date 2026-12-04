@@ -233,3 +233,56 @@ describe("multi-network payment offers", () => {
     }
   });
 });
+
+describe("hollow payer hint", () => {
+  const body = { model: "nvidia/nemotron-3-super-120b", messages: [{ role: "user", content: "hi" }] };
+
+  async function pay(f: ReturnType<typeof stubFacilitator>) {
+    const app = await build({ testnet: f, mainnet: stubFacilitator("hedera:mainnet") });
+    const accepted = (await offers(app, body.model)).find((a) => a.network === "hedera:testnet")!;
+    const header = encodePaymentSignatureHeader({ x402Version: 2, accepted, payload: {} } as never);
+    const res = await request(app).post("/v1/chat/completions").set("payment-signature", header).send(body);
+    return { res, error: decodePaymentRequiredHeader(res.headers["payment-required"]!).error };
+  }
+
+  function mirror(key: unknown, ok = true) {
+    const fetchStub = vi.fn(async (_url: string) => ({ ok, json: async () => ({ key }) }));
+    vi.stubGlobal("fetch", fetchStub);
+    return fetchStub;
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  function rejecting(kind: "result" | "throw") {
+    const f = stubFacilitator("hedera:testnet");
+    const failure = { isValid: false, invalidReason: "invalid_exact_hedera_payload_signature_invalid", payer: "0.0.999" };
+    f.verify = vi.fn(async () => {
+      if (kind === "result") return failure;
+      throw Object.assign(new Error(failure.invalidReason), { name: "VerifyError", payer: failure.payer });
+    }) as never;
+    return f;
+  }
+
+  it.each(["result", "throw"] as const)("explains a hollow payer on a %s verify failure", async (kind) => {
+    const fetchStub = mirror(null);
+    const { res, error } = await pay(rejecting(kind));
+    expect(res.status).toBe(402);
+    expect(error).toBe(
+      "Your Hedera account 0.0.999 has no key on-chain yet (it was created by sending to its EVM address). Sign any transaction with it once, for example send 1 tinybar from it, then retry.",
+    );
+    expect(fetchStub.mock.calls[0]![0]).toBe("https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.999");
+  });
+
+  it("keeps the facilitator error for a payer with a key", async () => {
+    mirror({ _type: "ED25519", key: "abc" });
+    const { res, error } = await pay(rejecting("result"));
+    expect(res.status).toBe(402);
+    expect(error).toBe("invalid_exact_hedera_payload_signature_invalid");
+  });
+
+  it("keeps the facilitator error when the mirror lookup fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("mirror down"); }));
+    const { error } = await pay(rejecting("result"));
+    expect(error).toBe("invalid_exact_hedera_payload_signature_invalid");
+  });
+});
