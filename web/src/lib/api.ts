@@ -46,6 +46,20 @@ export type GasDetails = {
   truncated: boolean;
 };
 
+export type PnlPoint = { ts: string; kind: string; label: string; deltaUsd: number; cumulativeUsd: number };
+
+export type PnlSeries = {
+  env: Env;
+  includeSetup: boolean;
+  /** Net P&L before the first point (older events folded in past the cap). */
+  startUsd: number;
+  aggregatedEvents: number;
+  capped: boolean;
+  totalEvents: number;
+  finalUsd: number;
+  points: PnlPoint[];
+};
+
 export type BaseBalance = { address: string; usdc: string | null; eth: string | null; explorerUrl: string };
 
 export type Info = {
@@ -158,6 +172,8 @@ export type Decision = HcsLinks & {
   escalation: string | null;
   firstModel: string | null;
   firstReasoning: string | null;
+  /** Made in dry run mode: never executed. */
+  dry: boolean;
 };
 
 export type TreasuryState = {
@@ -172,8 +188,6 @@ export type TreasuryState = {
   staking: { stakedNodeId: number | null; pendingRewardHbar: number; declineReward: boolean; stakePeriodStart: string | null } | null;
   nodes: { nodeId: number; description: string; rewardRateStart: number }[];
   bestNodeId: number | null;
-  /** Made in dry run mode: never executed. */
-  dry: boolean;
   bridge: { amountUsdc: number; feeHbar: number; feeUsd: number; feeShare: number; at: string } | null;
   counters: { swapsToday: number; lastStakeAt: string | null };
   errors: string[];
@@ -230,6 +244,7 @@ export const api = {
   summary: (env: Env) => getJson<Summary>(`${API_URL}/api/summary?env=${env}`),
   entries: (env: Env, limit: number, offset: number) =>
     getJson<LedgerEntry[]>(`${API_URL}/api/entries?env=${env}&limit=${limit}&offset=${offset}`),
+  pnl: (env: Env, includeSetup: boolean) => getJson<PnlSeries>(`${API_URL}/api/pnl?env=${env}&includeSetup=${includeSetup}`),
   balances: (env: Env) => getJson<{ base: BaseBalance | null }>(`${API_URL}/api/balances?env=${env}`),
   gas: (env: Env) => getJson<GasDetails>(`${API_URL}/api/gas?env=${env}`),
   decisions: (env: Env, limit: number) => getJson<Decision[]>(`${API_URL}/api/decisions?env=${env}&limit=${limit}`),

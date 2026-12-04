@@ -6,6 +6,7 @@ import { ExternalLink } from "@/components/external-link";
 import { GasInfo } from "@/components/gas-info";
 import { HcsLivePanel } from "@/components/hcs-live";
 import { LedgerTable } from "@/components/ledger-table";
+import { PnlButton } from "@/components/pnl-button";
 import { LiveDot } from "@/components/live-dot";
 import { BalancesCard } from "@/components/balances-card";
 import { TreasuryCard } from "@/components/treasury-card";
@@ -54,7 +55,14 @@ function Overview({ includeSetup }: { includeSetup: boolean }) {
           label="Net P&L"
           loading={s.isPending}
           tone={toneOf(net)}
-          value={net !== undefined ? usd(net, true) : undefined}
+          value={
+            net !== undefined ? (
+              <>
+                {usd(net, true)}
+                <PnlButton env={env} includeSetup={includeSetup} />
+              </>
+            ) : undefined
+          }
           title={net !== undefined ? usdExact(net, true) : undefined}
           hint={gas === null ? "revenue − costs" : excl ? "excl. one-time setup" : "revenue − costs − gas"}
         />

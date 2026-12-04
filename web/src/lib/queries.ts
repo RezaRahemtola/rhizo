@@ -47,3 +47,7 @@ export function useGasDetails(env: Env, enabled: boolean) {
 export function useBaseBalance(env: Env) {
   return useQuery({ queryKey: ["balances", env], queryFn: async () => (await api.balances(env)).base, enabled: env === "mainnet", refetchInterval: 60_000 });
 }
+
+export function usePnl(env: Env, includeSetup: boolean, enabled: boolean) {
+  return useQuery({ queryKey: ["pnl", env, includeSetup], queryFn: () => api.pnl(env, includeSetup), enabled, staleTime: 15_000 });
+}
