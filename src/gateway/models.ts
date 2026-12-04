@@ -885,16 +885,6 @@ export const MODELS: ModelSpec[] = [
     supportedParameters: [...BASE_PARAMS, "reasoning"],
     description: "xAI's Grok 4.5. 500K context, vision-capable, chain-of-thought reasoning. Prompts over 200K tokens cost more.",
   }),
-  paid("blockrun", "minimax/minimax-m2.7", "minimax/minimax-m2.7", "MiniMax M2.7", {
-    inPrice: 3e-7,
-    outPrice: 1.2e-6,
-    contextLength: 204800,
-    maxOutput: 16384,
-    upstreamBilling: "max_tokens",
-    inputModalities: ["text"],
-    supportedParameters: [...NO_TOOL_PARAMS, "reasoning"],
-    description: "MiniMax's M2.7 reasoning model with recursive self-improvement. Great value for complex tasks (~60 tps).",
-  }),
   paid("blockrun", "minimax/minimax-m3", "minimax/minimax-m3", "MiniMax M3", {
     inPrice: 3e-7,
     outPrice: 1.2e-6,
