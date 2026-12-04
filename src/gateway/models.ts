@@ -92,7 +92,7 @@ export const MODELS: ModelSpec[] = [
     maxOutput: 32768,
     inputModalities: ["text", "image"],
     supportedParameters: BASE_PARAMS,
-    description: "Fast open model with text and image input and tool calling, served by LibertAI.",
+    description: "Fast open model with text and image input and tool calling.",
   }),
   paid("libertai", "qwen/qwen3.8-27b", "qwen3.8-27b", "Qwen3.8 27B", {
     inPrice: 1.5e-7,
@@ -101,7 +101,7 @@ export const MODELS: ModelSpec[] = [
     maxOutput: 32768,
     inputModalities: ["text", "image"],
     supportedParameters: BASE_PARAMS,
-    description: "Dense open model with text and image input and tool calling, served by LibertAI.",
+    description: "Dense open model with text and image input and tool calling.",
   }),
   paid("libertai", "qwen/qwen3.6-35b-a3b", "qwen3.6-35b-a3b", "Qwen3.6 35B A3B", {
     inPrice: 1.5e-7,
@@ -110,7 +110,7 @@ export const MODELS: ModelSpec[] = [
     maxOutput: 32768,
     inputModalities: ["text"],
     supportedParameters: BASE_PARAMS,
-    description: "Mixture-of-experts open model with tool calling, served by LibertAI.",
+    description: "Mixture-of-experts open model with tool calling.",
   }),
   paid("blockrun", "anthropic/claude-haiku-4.5", "anthropic/claude-haiku-4.5", "Claude Haiku 4.5", {
     inPrice: 1e-6,
@@ -121,7 +121,7 @@ export const MODELS: ModelSpec[] = [
     servedPrefixes: ["claude-haiku-4-5"],
     inputModalities: ["text", "image"],
     supportedParameters: BASE_PARAMS,
-    description: "Anthropic's fast model with text and image input and tool calling, served by BlockRun.",
+    description: "Anthropic's fast model with text and image input and tool calling.",
   }),
   paid("blockrun", "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", {
     inPrice: 1.4e-7,
@@ -131,7 +131,7 @@ export const MODELS: ModelSpec[] = [
     maxOutput: 65536,
     inputModalities: ["text", "image"],
     supportedParameters: BASE_PARAMS,
-    description: "DeepSeek's fast model with text and image input and tool calling, served by BlockRun.",
+    description: "DeepSeek's fast model with text and image input and tool calling.",
   }),
   paid("blockrun", "deepseek/deepseek-chat", "deepseek/deepseek-chat", "DeepSeek Chat", {
     inPrice: 1.4e-7,
@@ -141,7 +141,7 @@ export const MODELS: ModelSpec[] = [
     maxOutput: 65536,
     inputModalities: ["text"],
     supportedParameters: BASE_PARAMS,
-    description: "DeepSeek's general chat model with tool calling, served by BlockRun.",
+    description: "DeepSeek's general chat model with tool calling.",
   }),
 ];
 
