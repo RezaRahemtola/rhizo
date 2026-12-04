@@ -15,6 +15,8 @@ export function openDb(path: string): Db {
   db.exec(SCHEMA);
   addColumnIfMissing(db, "ledger_entries", "hcs_error", "TEXT");
   addColumnIfMissing(db, "decisions", "hcs_error", "TEXT");
+  // 1 when ts is the on-chain time of tx_id, NULL when it is the insert time.
+  addColumnIfMissing(db, "ledger_entries", "ts_onchain", "INTEGER");
   // Sale rows (kind sale / owner_sale): one row per paid request, see db/sales.ts.
   for (const col of [
     "model",

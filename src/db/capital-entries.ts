@@ -15,6 +15,10 @@ const entrySchema = z.object({
   direction: z.enum(["in", "out"]),
   note: z.string().optional(),
   usd: z.number().nonnegative().finite().optional(),
+  /** On-chain time of the transaction; looked up in the background when absent. */
+  ts: z.string().datetime({ offset: true }).optional(),
+  /** Sender address, stored as the counterparty. */
+  from: z.string().trim().min(1).optional(),
 });
 
 function explorer(e: z.infer<typeof entrySchema>): string {
@@ -62,6 +66,9 @@ export function recordCapitalEntries(db: Db, raw: string | undefined): number {
         usdValue: sign * usd,
         txId: e.tx,
         explorerUrl: explorer(e),
+        counterparty: e.from,
+        ts: e.ts ? new Date(e.ts).toISOString() : undefined,
+        tsOnChain: e.ts ? true : undefined,
         note: note || undefined,
       });
       inserted++;

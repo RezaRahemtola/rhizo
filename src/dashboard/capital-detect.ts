@@ -43,6 +43,12 @@ export function sdkTxId(mirrorId: string): string {
   return m ? `${m[1]}@${m[2]}.${m[3]}` : mirrorId;
 }
 
+// Mirror consensus timestamps are "seconds.nanos"; the ISO form keeps millisecond precision.
+export function consensusIso(ts: string): string {
+  const [sec, nanos = "0"] = ts.split(".");
+  return new Date(Number(sec) * 1000 + Number(nanos.padEnd(9, "0").slice(0, 3))).toISOString();
+}
+
 function formatHbar(tinybars: bigint): string {
   const neg = tinybars < 0n;
   const abs = neg ? -tinybars : tinybars;
@@ -145,7 +151,8 @@ export async function detectOwnerCapital(deps: CapitalDetectDeps, env: Env, acco
           const amount = hbar ? formatHbar(sign * f.atomic) : formatUsdc(sign * f.atomic);
           const usd = hbar ? Math.round(Number(amount) * usdPerHbar! * 1e6) / 1e6 : Number(amount);
           insertEntry(db, {
-            ts: tx.consensus_timestamp ? new Date(Number(tx.consensus_timestamp.split(".")[0]) * 1000).toISOString() : undefined,
+            ts: tx.consensus_timestamp ? consensusIso(tx.consensus_timestamp) : undefined,
+            tsOnChain: tx.consensus_timestamp ? true : undefined,
             env,
             kind: c!.kind,
             chain: "hedera",

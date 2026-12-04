@@ -38,6 +38,8 @@ export type SaleFields = {
 
 export type LedgerEntryInput = {
   ts?: string;
+  /** True when ts is the on-chain time of txId. */
+  tsOnChain?: boolean;
   env: Env;
   kind: LedgerKind;
   chain: string;
@@ -105,8 +107,8 @@ export function insertEntry(db: Db, e: LedgerEntryInput): number {
   const r = db
     .prepare(
       `INSERT INTO ledger_entries
-         (ts, env, kind, chain, asset, amount, usd_value, counterparty, tx_id, explorer_url, link_status, request_id, decision_id, note)
-       VALUES (@ts, @env, @kind, @chain, @asset, @amount, @usdValue, @counterparty, @txId, @explorerUrl, @linkStatus, @requestId, @decisionId, @note)`,
+         (ts, env, kind, chain, asset, amount, usd_value, counterparty, tx_id, explorer_url, link_status, request_id, decision_id, note, ts_onchain)
+       VALUES (@ts, @env, @kind, @chain, @asset, @amount, @usdValue, @counterparty, @txId, @explorerUrl, @linkStatus, @requestId, @decisionId, @note, @tsOnChain)`,
     )
     .run({
       ts: e.ts ?? new Date().toISOString(),
@@ -123,6 +125,7 @@ export function insertEntry(db: Db, e: LedgerEntryInput): number {
       requestId: e.requestId ?? null,
       decisionId: e.decisionId ?? null,
       note: e.note ?? null,
+      tsOnChain: e.tsOnChain ? 1 : null,
     });
   return Number(r.lastInsertRowid);
 }
