@@ -1,11 +1,12 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { CheckCircle2Icon, ChevronRightIcon, CircleDashedIcon, ReceiptTextIcon } from "lucide-react";
+import { CheckCircle2Icon, ChevronDownIcon, ChevronRightIcon, CircleDashedIcon, ReceiptTextIcon } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { ChainName } from "@/components/chain-icon";
 import { EmptyState, ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -22,6 +23,7 @@ const ALL = "all";
 
 const PROVIDER_NAME: Record<string, string> = { blockrun: "BlockRun", libertai: "LibertAI" };
 function HcsCell({ row, onChain }: { row: LedgerEntry; onChain: boolean | undefined }) {
+  if (row.kind === "setup_cost") return <span className="text-xs text-muted-foreground">-</span>;
   if (row.hcsSeq == null) {
     return (
       <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
@@ -83,7 +85,8 @@ function AmountCell({ row: r }: { row: LedgerEntry }) {
 }
 
 const isCapital = (r: LedgerEntry) => r.kind === "capital_in" || r.kind === "capital_out";
-const hasDetails = (r: LedgerEntry) => !!r.saleStatus || isCapital(r);
+const isSetup = (r: LedgerEntry) => r.kind === "setup_cost";
+const hasDetails = (r: LedgerEntry) => !!r.saleStatus || isCapital(r) || isSetup(r);
 
 function TxLink({ url, tx, pending }: { url: string | null | undefined; tx: string | null | undefined; pending?: string }) {
   const href = httpsOnly(url);
@@ -159,6 +162,26 @@ function CapitalDetails({ row: r, onChain }: { row: LedgerEntry; onChain: boolea
   );
 }
 
+function SetupDetails({ row: r }: { row: LedgerEntry }) {
+  return (
+    <>
+      <SubRow label="Type">
+        <span className="text-xs">
+          {r.note}
+          {r.gasType && <span className="ml-1.5 font-mono text-muted-foreground">{r.gasType}</span>}
+        </span>
+      </SubRow>
+      <SubRow label="Fee" amount={`${plainAmount(r.amount)} ${r.asset}`} />
+      <SubRow label="Fee in USD" amount={exact(Math.abs(r.usdValue))}>
+        <span className="text-xs text-muted-foreground">at today's rate</span>
+      </SubRow>
+      <SubRow label="Transaction">
+        <TxLink url={r.explorerUrl} tx={r.txId} />
+      </SubRow>
+    </>
+  );
+}
+
 function LedgerRow({ row: r, onChain, open, onToggle }: { row: LedgerEntry; onChain: boolean | undefined; open: boolean; onToggle: () => void }) {
   const details = hasDetails(r);
   const panel = `ledger-details-${r.id}`;
@@ -207,7 +230,7 @@ function LedgerRow({ row: r, onChain, open, onToggle }: { row: LedgerEntry; onCh
         <TableRow id={panel} className="bg-muted/30 hover:bg-muted/30">
           <TableCell colSpan={8} className="py-1 pl-3 whitespace-normal">
             {/* Sticky and viewport-wide so the sub-rows stay in view while the table scrolls sideways. */}
-            <ul className="sticky left-0 w-[min(100%,calc(100vw-4rem))] pl-8">{r.saleStatus ? <SaleDetails row={r} /> : <CapitalDetails row={r} onChain={onChain} />}</ul>
+            <ul className="sticky left-0 w-[min(100%,calc(100vw-4rem))] pl-8">{r.saleStatus ? <SaleDetails row={r} /> : isSetup(r) ? <SetupDetails row={r} /> : <CapitalDetails row={r} onChain={onChain} />}</ul>
           </TableCell>
         </TableRow>
       )}
@@ -215,9 +238,37 @@ function LedgerRow({ row: r, onChain, open, onToggle }: { row: LedgerEntry; onCh
   );
 }
 
-export function LedgerTable() {
+const SETUP_KIND = "setup_cost";
+
+function KindFilter({ kinds, hidden, onToggle }: { kinds: string[]; hidden: ReadonlySet<string>; onToggle: (kind: string) => void }) {
+  const shown = kinds.length - kinds.filter((k) => hidden.has(k)).length;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="outline" aria-label="Filter by kind" className="min-w-32 justify-between font-normal">
+          {shown === kinds.length ? "All kinds" : `${shown} of ${kinds.length} kinds`}
+          <ChevronDownIcon aria-hidden="true" className="size-4 opacity-50" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-52 p-1">
+        <ul>
+          {kinds.map((k) => (
+            <li key={k}>
+              <label className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-accent">
+                <input type="checkbox" className="size-4 accent-primary" checked={!hidden.has(k)} onChange={() => onToggle(k)} />
+                {k === SETUP_KIND ? "Setup costs" : (KIND_LABEL[k] ?? k)}
+              </label>
+            </li>
+          ))}
+        </ul>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function LedgerTable({ includeSetup, onIncludeSetupChange }: { includeSetup: boolean; onIncludeSetupChange: (on: boolean) => void }) {
   const { env, network, info } = useNetwork();
-  const [kind, setKind] = useState(ALL);
+  const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<string>>(new Set());
   const [chain, setChain] = useState(ALL);
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const toggle = (id: number) =>
@@ -238,8 +289,18 @@ export function LedgerTable() {
 
   const rows = useMemo(() => q.data?.pages.flat() ?? [], [q.data]);
   const kinds = useMemo(() => [...new Set(rows.map((r) => r.kind))].sort(), [rows]);
+  // Setup costs are filtered by the page-level toggle so the overview cards follow it.
+  const hidden = useMemo(() => (includeSetup ? hiddenKinds : new Set([...hiddenKinds, SETUP_KIND])), [hiddenKinds, includeSetup]);
+  const toggleKind = (k: string) => {
+    if (k === SETUP_KIND) return onIncludeSetupChange(!includeSetup);
+    setHiddenKinds((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(k)) next.add(k);
+      return next;
+    });
+  };
   const chains = useMemo(() => [...new Set(rows.map((r) => r.chain))].sort(), [rows]);
-  const visible = rows.filter((r) => (kind === ALL || r.kind === kind) && (chain === ALL || r.chain === chain));
+  const visible = rows.filter((r) => !hidden.has(r.kind) && (chain === ALL || r.chain === chain));
   const onChain = useMemo(() => {
     const ids = new Map<number, unknown>();
     for (const m of mirror.data ?? []) ids.set(m.seq, m.body?.id);
@@ -252,19 +313,7 @@ export function LedgerTable() {
         <CardTitle>Ledger</CardTitle>
         <CardDescription>Every payment in and every cost out, with its on-chain transaction and HCS message.</CardDescription>
         <CardAction className="flex flex-wrap justify-end gap-2 max-sm:col-start-1 max-sm:row-span-1 max-sm:row-start-3 max-sm:justify-self-start">
-          <Select value={kind} onValueChange={setKind}>
-            <SelectTrigger aria-label="Filter by kind" className="min-w-32">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All kinds</SelectItem>
-              {kinds.map((k) => (
-                <SelectItem key={k} value={k}>
-                  {KIND_LABEL[k] ?? k}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <KindFilter kinds={kinds} hidden={hidden} onToggle={toggleKind} />
           <Select value={chain} onValueChange={setChain}>
             <SelectTrigger aria-label="Filter by chain" className="min-w-32">
               <SelectValue />

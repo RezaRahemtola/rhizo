@@ -59,6 +59,12 @@ export type Summary = {
   /** Same total in HBAR, decimal string with 8 decimals. */
   gasHbar?: string | null;
   netAfterGasUsd?: number | null;
+  /** One-time account and topic setup fees; the rest is operating gas. */
+  setupGasUsd?: number | null;
+  setupGasHbar?: string | null;
+  operatingGasUsd?: number | null;
+  operatingGasHbar?: string | null;
+  netAfterOperatingGasUsd?: number | null;
   capitalInUsd: number;
   capitalOutUsd: number;
   netUsd: number;
@@ -85,7 +91,8 @@ export type LedgerKind =
   | "capital_in"
   | "capital_out"
   | "sale"
-  | "owner_sale";
+  | "owner_sale"
+  | "setup_cost";
 
 type HcsLinks = { hcsTopic: string | null; hcsSeq: number | null; hcsExplorerUrl: string | null; hcsMirrorUrl: string | null };
 
@@ -117,6 +124,8 @@ export type LedgerEntry = HcsLinks & {
   refundExplorerUrl?: string | null;
   margin?: string | null;
   saleStatus?: "pending" | "final" | "refund_owed" | null;
+  /** Setup cost rows only: mirror transaction name. */
+  gasType?: string;
 };
 
 export type Decision = HcsLinks & {

@@ -35,13 +35,15 @@ function Cell(props: ComponentProps<typeof Stat>) {
 
 const capital = (d: { capitalInUsd: number; capitalOutUsd: number }) => Math.round((d.capitalInUsd - d.capitalOutUsd) * 1e6) / 1e6;
 
-function Overview() {
+function Overview({ includeSetup }: { includeSetup: boolean }) {
   const { env, network } = useNetwork();
   const s = useSummary();
   const d = s.data;
   // Mainnet only: the API returns null gas on testnet and before its first mirror node read.
-  const gas = d?.gasUsd ?? null;
-  const net = d?.netAfterGasUsd ?? d?.netUsd;
+  const excl = env === "mainnet" && !includeSetup && d?.operatingGasUsd != null && d.netAfterOperatingGasUsd != null;
+  const gas = excl ? d!.operatingGasUsd! : (d?.gasUsd ?? null);
+  const net = excl ? d!.netAfterOperatingGasUsd! : (d?.netAfterGasUsd ?? d?.netUsd);
+  const gasHbar = excl ? d?.operatingGasHbar : d?.gasHbar;
   return (
     <div className="flex flex-col gap-4">
       <ErrorNote error={s.error} />
@@ -53,7 +55,7 @@ function Overview() {
           tone={toneOf(net)}
           value={net !== undefined ? usd(net, true) : undefined}
           title={net !== undefined ? usdExact(net, true) : undefined}
-          hint={gas === null ? "revenue − costs + trading" : "revenue − costs − gas + trading"}
+          hint={gas === null ? "revenue − costs + trading" : excl ? "excl. one-time setup" : "revenue − costs − gas + trading"}
         />
       </Card>
       <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -66,11 +68,11 @@ function Overview() {
             value={
               <>
                 {usd(gas)}
-                {d?.gasHbar && <GasInfo hbar={d.gasHbar} env={env} account={network?.account} />}
+                {gasHbar && <GasInfo hbar={gasHbar} env={env} account={network?.account} />}
               </>
             }
             title={usdExact(gas)}
-            hint="network fees paid, mainnet"
+            hint={excl ? `excl. setup ${usd(d!.setupGasUsd ?? 0)}` : "network fees paid, mainnet"}
           />
         )}
         <Cell label="Trading" loading={s.isPending} tone={toneOf(d?.tradingPnlUsd)} value={d && usd(d.tradingPnlUsd, true)} title={d && usdExact(d.tradingPnlUsd, true)} hint="prediction markets" />
@@ -93,6 +95,7 @@ export function AgentPage() {
   const s = useSummary();
   const fetching = useIsFetching() > 0;
   const ago = useUpdatedAgo(s.dataUpdatedAt);
+  const [includeSetup, setIncludeSetup] = useState(true);
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6 md:py-10">
@@ -118,8 +121,8 @@ export function AgentPage() {
         </p>
       </div>
       <ErrorNote error={infoError} />
-      <Overview />
-      <LedgerTable />
+      <Overview includeSetup={includeSetup} />
+      <LedgerTable includeSetup={includeSetup} onIncludeSetupChange={setIncludeSetup} />
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1fr_380px]">
         <DecisionsFeed />
         <HcsLivePanel />
