@@ -19,6 +19,24 @@ export type NetworkInfo = {
   pricePerRequestUsd?: number;
 };
 
+export type GasItem = {
+  txId: string;
+  consensusTimestamp: string;
+  type: string;
+  label: string;
+  feeHbar: string;
+  feeUsd: number;
+  explorerUrl: string;
+};
+
+export type GasDetails = {
+  totalHbar: string | null;
+  totalUsd: number | null;
+  count: number;
+  items: GasItem[];
+  truncated: boolean;
+};
+
 export type Info = {
   networks: NetworkInfo[];
   pricePerRequestUsd: number;
@@ -135,6 +153,7 @@ export const api = {
   summary: (env: Env) => getJson<Summary>(`${API_URL}/api/summary?env=${env}`),
   entries: (env: Env, limit: number, offset: number) =>
     getJson<LedgerEntry[]>(`${API_URL}/api/entries?env=${env}&limit=${limit}&offset=${offset}`),
+  gas: (env: Env) => getJson<GasDetails>(`${API_URL}/api/gas?env=${env}`),
   decisions: (env: Env, limit: number) => getJson<Decision[]>(`${API_URL}/api/decisions?env=${env}&limit=${limit}`),
   positions: () => getJson<unknown[]>(`${API_URL}/api/positions`),
   models: async () => (await getJson<{ data: Model[] }>(`${API_URL}/v1/models`)).data,

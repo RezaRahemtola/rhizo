@@ -56,7 +56,7 @@ function intParam(v: unknown, name: string, def: number, min: number, max: numbe
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 /** `gas` covers mainnet only; testnet gas is not counted. */
-export function dashboardRoutes(cfg: Config, db: Db, gas?: Pick<GasTracker, "current" | "currentHbar">): Router {
+export function dashboardRoutes(cfg: Config, db: Db, gas?: Pick<GasTracker, "current" | "currentHbar"> & Partial<Pick<GasTracker, "details">>): Router {
   const router = Router();
   const enabled = cfg.enabledNetworks;
 
@@ -89,6 +89,14 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: Pick<GasTracker, "cur
       const gasUsd = env === "mainnet" ? (gas?.current() ?? null) : null;
       const gasHbar = env === "mainnet" ? (gas?.currentHbar() ?? null) : null;
       return { ...s, gasUsd, gasHbar, netAfterGasUsd: gasUsd === null ? null : round6(s.netUsd - gasUsd) };
+    }),
+  );
+  router.get(
+    "/gas",
+    wrap((q) => {
+      const env = envOf(q.env);
+      const d = env === "mainnet" ? gas?.details?.() : undefined;
+      return d ?? { totalHbar: null, totalUsd: null, count: 0, items: [], truncated: false };
     }),
   );
   router.get(

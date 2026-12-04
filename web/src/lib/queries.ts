@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { accountBalance, api, topicMessages } from "./api";
+import { accountBalance, api, type Env, topicMessages } from "./api";
 import { useNetwork } from "./network";
 
 export function useSummary() {
@@ -37,4 +37,8 @@ export function useAccountBalance() {
     queryFn: () => accountBalance(mirrorBase, account!),
     enabled: !!account,
   });
+}
+
+export function useGasDetails(env: Env, enabled: boolean) {
+  return useQuery({ queryKey: ["gas", env], queryFn: () => api.gas(env), enabled, staleTime: 60_000 });
 }

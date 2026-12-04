@@ -19,12 +19,53 @@ export type GasTracker = {
   current: () => number | undefined;
   /** Last good total in HBAR as a decimal string with 8 decimals (undefined until the first refresh succeeds). */
   currentHbar: () => string | undefined;
+  /** Per-transaction detail, newest first; undefined until the first refresh succeeds. Starts a refresh when stale. */
+  details: () => GasDetails | undefined;
   refresh: () => Promise<void>;
 };
 
+export type GasItem = {
+  /** SDK form, 0.0.x@seconds.nanos. */
+  txId: string;
+  consensusTimestamp: string;
+  /** Mirror transaction name, e.g. CONSENSUSSUBMITMESSAGE. */
+  type: string;
+  label: string;
+  /** Decimal HBAR, 8 decimals. */
+  feeHbar: string;
+  feeUsd: number;
+  explorerUrl: string;
+};
+
+export type GasDetails = {
+  totalHbar: string;
+  totalUsd: number;
+  /** All agent-paid transactions seen, including any beyond `items`. */
+  count: number;
+  /** Newest first, capped at MAX_ITEMS. */
+  items: GasItem[];
+  /** True when `count` exceeds the items returned. */
+  truncated: boolean;
+};
+
+const MAX_ITEMS = 5000;
+
+const LABELS: Record<string, string> = {
+  CONSENSUSSUBMITMESSAGE: "HCS message",
+  CONSENSUSCREATETOPIC: "Topic created",
+  CONSENSUSUPDATETOPIC: "Topic updated",
+  CRYPTOTRANSFER: "Transfer",
+  TOKENASSOCIATE: "Token association",
+  CRYPTOUPDATEACCOUNT: "Account update",
+};
+
+// Mirror ids look like 0.0.5-1700000000-123456789; the SDK form is 0.0.5@1700000000.123456789.
+const sdkTxId = (id: string): string => id.replace(/^([^-]+)-(\d+)-(\d+)$/, "$1@$2.$3");
+
 const formatHbar = (tinybars: bigint): string => `${tinybars / 100_000_000n}.${String(tinybars % 100_000_000n).padStart(8, "0")}`;
 
-type MirrorTx = { transaction_id?: string; charged_tx_fee?: number; consensus_timestamp?: string };
+type MirrorTx = { transaction_id?: string; charged_tx_fee?: number; consensus_timestamp?: string; name?: string };
+type RawItem = { id: string; ts: string; name: string; fee: bigint };
 
 export function createGasTracker(deps: GasTrackerDeps): GasTracker {
   const base = (deps.mirrorBase ?? "https://mainnet.mirrornode.hedera.com").replace(/\/+$/, "");
@@ -40,6 +81,9 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
   let resume: string | undefined;
   let usd: number | undefined;
   let hbar: string | undefined;
+  let raw: RawItem[] = [];
+  let detail: GasDetails | undefined;
+  let count = 0;
   let refreshedAt = -Infinity;
   let attemptedAt = -Infinity;
   let inFlight: Promise<void> | undefined;
@@ -61,21 +105,44 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
       const body = await getJson(url);
       let pageBars = 0n;
       let pageTs = lastTs;
+      const pageItems: RawItem[] = [];
       for (const tx of (body?.transactions ?? []) as MirrorTx[]) {
         if (tx.consensus_timestamp) pageTs = tx.consensus_timestamp;
         if (tx.transaction_id?.startsWith(payerPrefix) && Number.isSafeInteger(tx.charged_tx_fee)) {
           pageBars += BigInt(tx.charged_tx_fee!);
+          pageItems.push({ id: tx.transaction_id, ts: tx.consensus_timestamp ?? "", name: tx.name ?? "", fee: BigInt(tx.charged_tx_fee!) });
         }
       }
       // A page counts only once fully read, so a failure mid-way never double counts.
       tinybars += pageBars;
+      count += pageItems.length;
+      raw.push(...pageItems);
+      if (raw.length > MAX_ITEMS) raw = raw.slice(-MAX_ITEMS);
       lastTs = pageTs;
       const next = body?.links?.next;
       url = typeof next === "string" && next ? (next.startsWith("http") ? next : `${base}${next}`) : undefined;
       resume = url;
     }
-    usd = Math.round((Number(tinybars) / 1e8) * (cents / hbars / 100) * 1e6) / 1e6;
+    const usdPerHbar = cents / hbars / 100;
+    usd = Math.round((Number(tinybars) / 1e8) * usdPerHbar * 1e6) / 1e6;
     hbar = formatHbar(tinybars);
+    detail = {
+      totalHbar: hbar,
+      totalUsd: usd,
+      count,
+      truncated: count > raw.length,
+      items: raw
+        .map((r) => ({
+          txId: sdkTxId(r.id),
+          consensusTimestamp: new Date(Number(r.ts.split(".")[0]) * 1000 + Math.floor(Number(r.ts.split(".")[1] ?? 0) / 1e6)).toISOString(),
+          type: r.name,
+          label: LABELS[r.name] ?? r.name,
+          feeHbar: formatHbar(r.fee),
+          feeUsd: Math.round((Number(r.fee) / 1e8) * usdPerHbar * 1e6) / 1e6,
+          explorerUrl: `https://hashscan.io/mainnet/transaction/${r.ts}`,
+        }))
+        .reverse(),
+    };
     refreshedAt = now();
   };
 
@@ -98,6 +165,10 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
     currentHbar: () => {
       if (now() - refreshedAt >= ttl && now() - attemptedAt >= 60_000) void refresh();
       return hbar;
+    },
+    details: () => {
+      if (now() - refreshedAt >= ttl && now() - attemptedAt >= 60_000) void refresh();
+      return detail;
     },
     refresh,
   };
