@@ -31,8 +31,7 @@ function price(m: Model, env: Env): { main: string; unit: string } {
     return { main: usd(Number(onEnv)), unit: `per request on ${env}` };
   }
   const perM = (v: string | undefined) => usd(Number(v ?? 0) * 1e6);
-  const where = m.rhizo?.networks && !m.rhizo.networks.includes(env) ? ", mainnet only" : "";
-  return { main: `${perM(m.pricing.prompt)} / ${perM(m.pricing.completion)}`, unit: `per 1M tokens in / out${where}` };
+  return { main: `${perM(m.pricing.prompt)} / ${perM(m.pricing.completion)}`, unit: "per 1M tokens in / out" };
 }
 
 function capabilityBadges(m: Model): Array<{ label: string; muted?: boolean }> {
@@ -195,7 +194,7 @@ function Models() {
                     </TableCell>
                   </TableRow>
                 ))
-              : q.data?.map((m) => {
+              : q.data?.filter((m) => !m.rhizo?.networks || m.rhizo.networks.includes(env)).map((m) => {
                   const p = price(m, env);
                   return (
                     <TableRow key={m.id}>
