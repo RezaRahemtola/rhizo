@@ -6,6 +6,7 @@ import { listEntries, summary, type LedgerRow } from "../db/ledger.js";
 import type { BaseBalanceReader } from "../base/balance.js";
 import type { GasByEnv, GasItem } from "./gas.js";
 import { FLAT_PRICE_ATOMIC } from "../gateway/models.js";
+import { pnlSeries } from "./pnl.js";
 import { FACILITATOR_URL, USDC_ID } from "../gateway/x402.js";
 
 const MIRROR_NODE: Record<Env, string> = {
@@ -159,6 +160,14 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: GasByEnv, baseBalance
       const env = envOf(q.env);
       const d = gas?.[env]?.details?.();
       return d ?? { totalHbar: null, totalUsd: null, count: 0, categories: [], items: [], truncated: false };
+    }),
+  );
+  router.get(
+    "/pnl",
+    wrap((q) => {
+      const env = envOf(q.env);
+      if (q.includeSetup !== undefined && q.includeSetup !== "true" && q.includeSetup !== "false") throw new BadRequest("includeSetup must be true or false");
+      return pnlSeries(db, env, gas?.[env]?.details?.(), q.includeSetup !== "false");
     }),
   );
   router.get("/balances", async (req, res) => {
