@@ -1,3 +1,4 @@
+import { parseUnits } from "viem";
 import { randomUUID } from "node:crypto";
 import { decodePaymentResponseHeader, decodePaymentSignatureHeader } from "@x402/core/http";
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
@@ -167,6 +168,11 @@ export function createApp(deps: AppDeps): Express {
     // Upfront (metered) payments are recorded by the handler, which knows they settled.
     if (flowFor(model) === "upfront") {
       locals.amountAtomic = await quote(body, model, "mainnet");
+      // Checked before the customer pays: an upstream payment the Base wallet cannot cover would fail after settlement.
+      const usdc = (await deps.baseBalance?.get())?.usdc;
+      if (usdc != null && parseUnits(usdc, 6) < maxUpstreamFor(locals.amountAtomic)) {
+        throw new HttpError(503, "this model is temporarily unavailable, retry later or lower max_tokens", "service_unavailable");
+      }
       return next();
     }
     res.on("finish", () => {

@@ -258,6 +258,22 @@ describe("metered models (upfront, one sale row)", () => {
     expect(payment).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["0.006", 503],
+    ["0.006272", 402],
+    [null, 402],
+  ])("checks the Base USDC balance (%s) against the upstream ceiling before asking payment", async (usdc, status) => {
+    const app = createApp({
+      cfg,
+      upstream: vi.fn(),
+      payment: (_req, res) => void res.status(402).json({}),
+      onSettled: () => {},
+      quote: Object.assign(vi.fn(async () => PRICE), { invalidate: vi.fn() }),
+      baseBalance: { get: async () => ({ address: "0x0", usdc, eth: null, explorerUrl: "" }) },
+    });
+    expect((await request(app).post("/v1/chat/completions").send(haiku)).status).toBe(status);
+  });
+
   it("rate limits metered requests that miss the quote cache, payment-signature or not", async () => {
     const quote = Object.assign(vi.fn(async () => 7527n), { invalidate: vi.fn() });
     const app = createApp({
