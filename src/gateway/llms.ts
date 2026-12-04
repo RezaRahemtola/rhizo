@@ -1,7 +1,18 @@
 import type { Config } from "../config.js";
 import type { Env } from "../config.js";
-import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP, MODELS, billedOnMaxTokens, type ModelSpec } from "./models.js";
-import { MAX_TOKENS_BILLED_DEFAULT } from "./pricing.js";
+import {
+  FIXED_FEE_ATOMIC,
+  FLAT_PRICE_ATOMIC,
+  MARKUP,
+  MAX_IMAGES,
+  MAX_PROMPT_CHARS,
+  MODELS,
+  billedOnMaxTokens,
+  imageCostAtomic,
+  kindOf,
+  type ModelSpec,
+} from "./models.js";
+import { MAX_TOKENS_BILLED_DEFAULT, priceAtomic } from "./pricing.js";
 import { HBAR_ASSET, HBAR_MARGIN_BPS } from "./hbar.js";
 import { FACILITATOR_URL, USDC_ID } from "./x402.js";
 
@@ -33,6 +44,17 @@ function priceLine(m: ModelSpec, networks: readonly Env[]): string {
   return `- ${m.id}: ${price}, ${m.contextLength} token context (${m.upstream === "blockrun" ? "BlockRun" : "LibertAI"})\n  ${m.description}\n  Capabilities: ${capabilities(m).join(", ")}`;
 }
 
+const provider = (m: ModelSpec) => (m.upstream === "blockrun" ? "BlockRun" : "LibertAI");
+
+function imageLine(m: ModelSpec): string {
+  const img = m.image!;
+  const sizes = Object.keys(img.sizes)
+    .map((s) => `${s} $${usd(priceAtomic(imageCostAtomic(img, s, 1)))}`)
+    .join(", ");
+  const slow = m.slow ? "\n  Slow: generation can take a few minutes." : "";
+  return `- ${m.id}: per image (n=1): ${sizes}; default size ${img.defaultSize}; response_format ${img.formats.join(" or ")} (${provider(m)})\n  ${m.description}${slow}`;
+}
+
 export function buildLlmsTxt(cfg: Config): string {
   const base = cfg.publicUrl.endsWith("/") ? cfg.publicUrl.slice(0, -1) : cfg.publicUrl;
   const api = `${base}/v1`;
@@ -40,7 +62,9 @@ export function buildLlmsTxt(cfg: Config): string {
     .map((n) => `- hedera:${n}: USDC ${USDC_ID[n]} or HBAR (asset ${HBAR_ASSET}), facilitator ${FACILITATOR_URL[n]}`)
     .join("\n");
   const net = cfg.enabledNetworks.includes("testnet") ? "testnet" : "mainnet";
-  const models = MODELS.filter((m) => m.networks.some((n) => cfg.enabledNetworks.includes(n)));
+  const listed = MODELS.filter((m) => m.networks.some((n) => cfg.enabledNetworks.includes(n)));
+  const models = listed.filter((m) => kindOf(m) === "chat");
+  const images = listed.filter((m) => kindOf(m) === "image");
 
   return `# Rhizo
 
@@ -49,7 +73,7 @@ export function buildLlmsTxt(cfg: Config): string {
 Base URL: ${api}
 Models: ${api}/models
 Chat: POST ${api}/chat/completions (OpenAI chat completions format, no streaming yet)
-No API key and no account: a request without payment returns HTTP 402 with the payment requirements, and the client retries with a signed payment.
+${images.length > 0 ? `Images: POST ${api}/images/generations (OpenAI images format, mainnet only)\n` : ""}No API key and no account: a request without payment returns HTTP 402 with the payment requirements, and the client retries with a signed payment.
 
 ## Payment
 
@@ -65,7 +89,7 @@ ${networks}
 Free upstream models are served through BlockRun and resold at a flat price. Metered models are served by BlockRun or LibertAI, paid per token.
 
 ${models.map((m) => priceLine(m, cfg.enabledNetworks)).join("\n")}
-
+${images.length > 0 ? imagesSection(api, images) : ""}
 ## Client example
 
 Needs a Hedera ${net} account funded with USDC (token ${USDC_ID[net]}) and associated to it.
@@ -101,6 +125,32 @@ To pay in HBAR instead (any funded account, no association), allow HBAR (x402 cl
 client
   .setSpendControls({ allowedAssets: [{ network: "hedera:${net}", asset: "${HBAR_ASSET}", maxAmountPerPayment: "2000000000" }] })
   .registerPolicy((_version, reqs) => reqs.filter((r) => r.asset === "${HBAR_ASSET}"));
+\`\`\`
+`;
+}
+
+function imagesSection(api: string, images: ModelSpec[]): string {
+  const example = images.find((m) => m.id === "zai/cogview-4") ?? images[0]!;
+  return `
+## Images
+
+POST ${api}/images/generations with an OpenAI images body: model, prompt (up to ${MAX_PROMPT_CHARS} characters), n (1 to ${MAX_IMAGES}, default 1), size (one of the model's sizes, default 1024x1024), response_format ("url" or "b64_json"). Other parameters (quality, style, background...) are refused with HTTP 400 before any payment, as are chat models on this route and image models on the chat route.
+
+Payment works like the metered chat models: the 402 asks price(upstream quote), where the upstream quote is n times the per-image cost plus the upstream request fee. The call is paid upfront and the price is final on success (the upstream bills a fixed amount per image). A failed generation is refunded minus the $${usd(FIXED_FEE_ATOMIC)} fixed fee, unless the upstream still billed it. Slow models can take a few minutes: keep the request open (the OpenAI SDK waits up to 10 minutes by default).
+
+The answer is OpenAI's: { created, data: [{ url } or { b64_json }] }. BlockRun URLs are public links on blockrun.ai with no documented expiry: download the images you want to keep, or ask for b64_json. LibertAI models return b64_json only.
+
+${images.map(imageLine).join("\n")}
+
+Example with the OpenAI SDK and the paying fetch \`pay\` from the client example below (Hedera mainnet account):
+
+\`\`\`ts
+import fs from "node:fs";
+import OpenAI from "openai";
+
+const openai = new OpenAI({ baseURL: "${api}", apiKey: "x402", fetch: pay });
+const img = await openai.images.generate({ model: "${example.id}", prompt: "a red apple on a wooden table", response_format: "b64_json" });
+fs.writeFileSync("apple.jpg", Buffer.from(img.data![0]!.b64_json!, "base64"));
 \`\`\`
 `;
 }

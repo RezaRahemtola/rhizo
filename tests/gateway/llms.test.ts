@@ -47,4 +47,14 @@ describe("GET /llms.txt", () => {
     }
     expect(text).toContain("Without max_tokens, 4096 is sent");
   });
+
+  it("documents the images route with per-image prices, on mainnet only", async () => {
+    const mainnet = loadConfig({ AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`, ENABLED_NETWORKS: "mainnet" });
+    const text = (await request(createApp({ ...deps, cfg: mainnet })).get("/llms.txt")).text;
+    expect(text).toContain("Images: POST http://localhost:3000/v1/images/generations");
+    expect(text).toContain("openai.images.generate");
+    expect(text).toContain("- zai/cogview-4: per image (n=1): 512x512 $0.0192");
+    expect(text).toContain("response_format b64_json (LibertAI)");
+    expect((await request(app).get("/llms.txt")).text).not.toContain("images/generations");
+  });
 });

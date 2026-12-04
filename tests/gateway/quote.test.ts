@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "../../src/gateway/errors.js";
 import { MODELS, type ModelSpec } from "../../src/gateway/models.js";
 import { createQuoter } from "../../src/gateway/quote.js";
+import type { ChatBody, GatewayBody } from "../../src/gateway/pricing.js";
 
 const flat = MODELS.find((m) => m.billing === "flat")!;
 const metered = MODELS.find((m) => m.id === "anthropic/claude-haiku-4.5")!;
@@ -23,9 +24,7 @@ describe("createQuoter", () => {
 
   it("probes once per body within the TTL", async () => {
     let now = 0;
-    const probe = vi.fn(async (_m: ModelSpec, b: { messages: Array<{ content?: unknown }> }) =>
-      b.messages[0]!.content === "hi" ? 2000n : 3000n,
-    );
+    const probe = vi.fn(async (_m: ModelSpec, b: GatewayBody) => ((b as ChatBody).messages[0]!.content === "hi" ? 2000n : 3000n));
     const quote = createQuoter({ probe, ttlMs: 1000, now: () => now });
     expect(await quote(body(), metered, "mainnet")).toBe(5000n);
     expect(await quote(body(), metered, "mainnet")).toBe(5000n);

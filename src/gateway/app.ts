@@ -11,12 +11,13 @@ import { SaleReplayError, type SaleFinal, type SaleStart } from "../db/sales.js"
 import { HttpError } from "./errors.js";
 import { buildLlmsTxt } from "./llms.js";
 import { PriceCeilingError, signedPaymentOf, type PayScheme } from "../base/x402client.js";
-import { MODELS, servedMatches, toOpenRouterModel, type ModelSpec } from "./models.js";
+import { imagesOf, normalizeImageBody, toOpenAiImages, type ImageBody } from "./images.js";
+import { MODELS, kindOf, servedMatches, toOpenRouterModel, type ModelKind, type ModelSpec } from "./models.js";
 import { failureAmounts, maxUpstreamFor, normalizeBody, settleAmounts, usageCostAtomic } from "./pricing.js";
 import { catalogQuote, type Quote } from "./quote.js";
 import { createRateLimiter } from "./ratelimit.js";
 import type { RefundSender } from "./refunds.js";
-import { UPSTREAM_TIMEOUT_MS, type UpstreamFn, type UpstreamResult } from "./upstream.js";
+import { IMAGE_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, type UpstreamFn, type UpstreamResult } from "./upstream.js";
 import { refundTinybars } from "./hbar.js";
 import {
   flowFor,
@@ -73,6 +74,8 @@ export type AppDeps = {
   /** Mainnet Hedera fees paid by the agent account, for /api/summary. */
   gas?: Pick<GasTracker, "current" | "currentHbar"> & Partial<Pick<GasTracker, "details">>;
   baseBalance?: BaseBalanceReader;
+  /** Fetches upstream image URLs for `b64_json` answers. */
+  fetchImage?: typeof fetch;
 };
 
 function openAiError(res: express.Response, status: number, message: string, type: string) {
@@ -159,8 +162,8 @@ export function createApp(deps: AppDeps): Express {
   // amountAtomic is the USD price (atomic USDC) whatever the asset paid.
   type Locals = GatewayLocals & { amountAtomic: bigint; paid?: SignedPayment };
 
-  const validate: RequestHandler = async (req, res, next) => {
-    const { body, model } = normalizeBody(req.body, validationNetworks);
+  const validateFor = (kind: ModelKind): RequestHandler => async (req, res, next) => {
+    const { body, model } = kind === "image" ? normalizeImageBody(req.body, validationNetworks) : normalizeBody(req.body, validationNetworks);
     const locals = res.locals as Locals;
     locals.body = body;
     locals.model = model;
@@ -176,7 +179,8 @@ export function createApp(deps: AppDeps): Express {
       // Checked before the customer pays: an upstream payment the Base wallet cannot cover would fail after settlement.
       const usdc = (await deps.baseBalance?.get())?.usdc;
       if (usdc != null && parseUnits(usdc, 6) < maxUpstreamFor(locals.amountAtomic)) {
-        throw new HttpError(503, "this model is temporarily unavailable, retry later or lower max_tokens", "service_unavailable");
+        const lower = kindOf(model) === "image" ? "n" : "max_tokens";
+        throw new HttpError(503, `this model is temporarily unavailable, retry later or lower ${lower}`, "service_unavailable");
       }
       return next();
     }
@@ -214,7 +218,7 @@ export function createApp(deps: AppDeps): Express {
     let spend: UpstreamSpend | undefined;
     try {
       const out = await deps.upstream(model, body, {
-        timeoutMs: UPSTREAM_TIMEOUT_MS,
+        timeoutMs: kindOf(model) === "image" ? IMAGE_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS,
         ...(ceiling !== undefined ? { maxPaymentAtomic: ceiling } : {}),
       });
       spend = metered && ceiling !== undefined ? upstreamSpend(model, out, ceiling) : undefined;
@@ -234,7 +238,12 @@ export function createApp(deps: AppDeps): Express {
         console.error(`[upstream] ${model.id} request=${requestId} served ${served}`);
         return fail("upstream served a different model");
       }
-      if (!Array.isArray(out.json.choices) || out.json.choices.length === 0) {
+      if (kindOf(model) === "image") {
+        if (!imagesOf(out.json, (body as ImageBody).n)) {
+          console.error(`[upstream] ${model.id} request=${requestId} returned no usable images`);
+          return fail("upstream returned no image");
+        }
+      } else if (!Array.isArray(out.json.choices) || out.json.choices.length === 0) {
         console.error(`[upstream] ${model.id} request=${requestId} returned no choices`);
         return fail("upstream returned an empty completion");
       }
@@ -254,7 +263,7 @@ export function createApp(deps: AppDeps): Express {
     }
   }
 
-  app.post("/v1/chat/completions", validate, deps.payment, async (req, res) => {
+  const serve: RequestHandler = async (req, res) => {
     const locals = res.locals as Locals;
     const { body, model, requestId } = locals;
     const signature = req.header("payment-signature");
@@ -268,8 +277,14 @@ export function createApp(deps: AppDeps): Express {
       deps.requests?.start({ id: requestId, env: network, model: model.id, provider: model.upstream, priceAtomic: amountAtomic }),
     );
     const finish = (r: Parameters<RequestRecorder["finish"]>[1]) => record(() => deps.requests?.finish(requestId, r));
-    const reply = (o: Outcome) => {
-      if (o.ok) {
+    const reply = async (o: Outcome) => {
+      if (o.ok && kindOf(model) === "image") {
+        const image = body as ImageBody;
+        const created = Number.isInteger(o.json?.created) ? o.json.created : Math.floor(Date.now() / 1000);
+        const json = await toOpenAiImages(imagesOf(o.json, image.n)!, image.response_format, created, deps.fetchImage);
+        finish({ status: "ok" });
+        res.status(200).json(json);
+      } else if (o.ok) {
         const usage = o.json?.usage;
         finish({
           status: "ok",
@@ -284,7 +299,7 @@ export function createApp(deps: AppDeps): Express {
     };
 
     if (flowFor(model) === "authorization") {
-      reply(await callUpstream(model, body, requestId));
+      await reply(await callUpstream(model, body, requestId));
       return;
     }
 
@@ -383,8 +398,11 @@ export function createApp(deps: AppDeps): Express {
       res.setHeader(REFUND_ASSET_HEADER, signed.asset);
     }
     if (refundTx && !owed) res.setHeader(REFUND_TX_HEADER, refundTx);
-    reply(outcome);
-  });
+    await reply(outcome);
+  };
+
+  app.post("/v1/chat/completions", validateFor("chat"), deps.payment, serve);
+  app.post("/v1/images/generations", validateFor("image"), deps.payment, serve);
 
   const onError: ErrorRequestHandler = (err, _req, res, _next) => {
     if (err instanceof HttpError) {

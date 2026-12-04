@@ -66,6 +66,16 @@ describe("multi-network payment offers", () => {
     if (i >= 0) MODELS.splice(i, 1);
   });
 
+  it("asks price(n * per-image cost + fee) upfront on mainnet for an image model", async () => {
+    const res = await request(await build())
+      .post("/v1/images/generations")
+      .send({ model: "openai/gpt-image-1", prompt: "an apple", n: 2 });
+    expect(res.status).toBe(402);
+    const accepts = decodePaymentRequiredHeader(res.headers["payment-required"]!).accepts;
+    // upstream 2 * 20000 + 1000 = 41000; price = max(49200, 44000)
+    expect(accepts.map((a) => [a.network, a.amount, a.extra?.paymentFlow])).toEqual([["hedera:mainnet", "49200", "upfront"]]);
+  });
+
   it("offers testnet and mainnet for a free model", async () => {
     const accepts = await offers(await build(), "nvidia/nemotron-3-super-120b");
     const byNet = Object.fromEntries(accepts.map((a) => [a.network, a]));

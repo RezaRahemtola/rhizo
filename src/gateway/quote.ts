@@ -2,19 +2,19 @@ import { createHash } from "node:crypto";
 import type { Env } from "../config.js";
 import { HttpError } from "./errors.js";
 import type { ModelSpec } from "./models.js";
-import { priceAtomic, quoteAtomic, type ChatBody } from "./pricing.js";
+import { priceAtomic, quoteAtomic, type GatewayBody } from "./pricing.js";
 
 /** Price of a request on a network. Metered models are priced from the upstream, whatever the network. */
-export type Quote = ((body: ChatBody, model: ModelSpec, env: Env) => Promise<bigint>) & {
+export type Quote = ((body: GatewayBody, model: ModelSpec, env: Env) => Promise<bigint>) & {
   /** Drops a cached quote, e.g. after the upstream asked more than it. */
-  invalidate?: (body: ChatBody, model: ModelSpec) => void;
+  invalidate?: (body: GatewayBody, model: ModelSpec) => void;
   /** The cached quote, if any, without probing. */
-  peek?: (body: ChatBody, model: ModelSpec) => bigint | undefined;
+  peek?: (body: GatewayBody, model: ModelSpec) => bigint | undefined;
 };
 
 export type QuoterDeps = {
   /** The upstream's maximum for this body, in atomic USDC. */
-  probe: (model: ModelSpec, body: ChatBody) => Promise<bigint>;
+  probe: (model: ModelSpec, body: GatewayBody) => Promise<bigint>;
   ttlMs?: number;
   now?: () => number;
   /** Probes allowed at once; cache misses beyond it get 429 without probing. */
@@ -31,7 +31,7 @@ export function createQuoter(deps: QuoterDeps): Quote {
   const maxInFlight = deps.maxInFlight ?? 4;
   const cache = new Map<string, { atomic: bigint; expires: number }>();
   let inFlight = 0;
-  const keyOf = (body: ChatBody, model: ModelSpec) =>
+  const keyOf = (body: GatewayBody, model: ModelSpec) =>
     createHash("sha256").update(`${model.upstream}\n${model.upstreamId}\n${JSON.stringify(body)}`).digest("hex");
 
   const quote: Quote = async (body, model, env) => {

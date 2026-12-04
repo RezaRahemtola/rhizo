@@ -120,3 +120,78 @@ describe("callUpstream (metered)", () => {
     expect(up.schemes).toEqual([]);
   });
 });
+
+describe("image models upstream", () => {
+  const cogview = MODELS.find((m) => m.id === "zai/cogview-4")!;
+  const zimage = MODELS.find((m) => m.id === "alibaba/z-image-turbo")!;
+  const img = { model: cogview.id, prompt: "an apple", n: 2, size: "512x512", response_format: "b64_json" as const };
+  const payCfg = { ...cfg, agentKey: `0x${"11".repeat(32)}` as `0x${string}`, baseRpcUrl: "http://127.0.0.1:1" };
+  const offer = (scheme: string, amount: string) =>
+    accept(scheme, amount, { payTo: "0x000000000000000000000000000000000000dEaD", extra: { name: "USD Coin", version: "2", facilitatorAddress: "0x000000000000000000000000000000000000dEaD" } });
+  const settleHeader = (tx: string) => ({ "PAYMENT-RESPONSE": Buffer.from(JSON.stringify({ success: true, transaction: tx, network: BASE_NETWORK, payer: "0x0" })).toString("base64") });
+
+  it("posts to the images route without response_format, and without size for LibertAI", () => {
+    expect(upstreamRequest(cfg, cogview, img)).toEqual({
+      url: "https://br.test/api/v1/images/generations",
+      body: JSON.stringify({ model: "zai/cogview-4", prompt: "an apple", n: 2, size: "512x512" }),
+    });
+    expect(upstreamRequest(cfg, zimage, { ...img, model: zimage.id, size: "1024x1024" })).toEqual({
+      url: "https://lt.test/v1/images/generations",
+      body: JSON.stringify({ model: "z-image-turbo", prompt: "an apple", n: 2 }),
+    });
+  });
+
+  it("probes the exact amount only, ignoring upto", async () => {
+    const fetchImpl = vi.fn(async () => reply402([offer("upto", "100"), offer("exact", "31000")]));
+    expect(await probeUpstreamPrice(cfg, cogview, img, fetchImpl as unknown as typeof fetch)).toBe(31000n);
+  });
+
+  function asyncJob(polls: Array<() => Response>) {
+    const seen: Array<{ url: string; sig: string | null }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const r = new Request(input, init);
+      const sig = r.headers.get("PAYMENT-SIGNATURE");
+      seen.push({ url: r.url, sig });
+      if (r.method === "POST" && !sig) return reply402([offer("exact", "31000")]);
+      if (r.method === "POST") return Response.json({ id: "j1", status: "queued", model: "zai/cogview-4", poll_url: "/api/v1/images/generations/j1" }, { status: 202 });
+      return polls.shift()!();
+    });
+    return { fetchImpl: fetchImpl as unknown as typeof fetch, seen };
+  }
+
+  it("polls a 202 job with the POST's payment header and reports the settlement of the completed job", async () => {
+    const done = { id: "j1", status: "completed", model: "zai/cogview-4", data: [{ url: "https://br.test/a.jpg" }, { url: "https://br.test/b.jpg" }] };
+    const up = asyncJob([
+      () => Response.json({ status: "in_progress" }, { status: 202 }),
+      () => new Response("busy", { status: 503 }),
+      () => Response.json(done, { headers: settleHeader("0xjob") }),
+    ]);
+    const out = await callUpstream(payCfg, cogview, img, { timeoutMs: 5000, maxPaymentAtomic: 40000n, fetchImpl: up.fetchImpl, pollMs: 1 });
+    expect(out.status).toBe(200);
+    expect(out.json).toEqual(done);
+    expect(out.payment).toMatchObject({ scheme: "exact", authorizedAtomic: 31000n, settledAtomic: 31000n, transaction: "0xjob" });
+    const polls = up.seen.slice(2);
+    expect(polls.map((p) => p.url)).toEqual(Array(3).fill("https://br.test/api/v1/images/generations/j1"));
+    expect(new Set(polls.map((p) => p.sig))).toEqual(new Set([up.seen[1]!.sig]));
+  });
+
+  it("reports an explicitly failed job as an unbilled failure", async () => {
+    const up = asyncJob([() => Response.json({ status: "failed", error: "nsfw" })]);
+    const out = await callUpstream(payCfg, cogview, img, { timeoutMs: 5000, maxPaymentAtomic: 40000n, fetchImpl: up.fetchImpl, pollMs: 1 });
+    expect(out.status).toBe(502);
+    expect(out.payment?.settledAtomic).toBeUndefined();
+  });
+
+  it("throws with the signed payment when the job's outcome is unknown", async () => {
+    const up = asyncJob([() => new Response("{}", { status: 403 })]);
+    const err = await callUpstream(payCfg, cogview, img, { timeoutMs: 5000, maxPaymentAtomic: 40000n, fetchImpl: up.fetchImpl, pollMs: 1 }).catch((e) => e);
+    expect(err.signedPayment).toMatchObject({ scheme: "exact", authorizedAtomic: 31000n });
+  });
+
+  it("throws a timeout with the signed payment when the job outlives the deadline", async () => {
+    const up = asyncJob(Array.from({ length: 1000 }, () => () => Response.json({ status: "in_progress" }, { status: 202 })));
+    const err = await callUpstream(payCfg, cogview, img, { timeoutMs: 200, maxPaymentAtomic: 40000n, fetchImpl: up.fetchImpl, pollMs: 20 }).catch((e) => e);
+    expect(err.name).toBe("TimeoutError");
+    expect(err.signedPayment?.authorizedAtomic).toBe(31000n);
+  });
+});

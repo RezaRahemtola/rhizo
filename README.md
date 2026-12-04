@@ -59,6 +59,23 @@ The same flow is in `scripts/pay.ts`:
 CLIENT_ACCOUNT=0.0.x CLIENT_PRIVATE_KEY=<hex ECDSA key> RHIZO_URL=https://api.rhizo.reza.dev pnpm tsx scripts/pay.ts  # ASSET=HBAR to pay in HBAR, MAX_TOKENS=n to cap the reply
 ```
 
+## Images
+
+`POST /v1/images/generations` generates images on mainnet, in the OpenAI images format: `model`, `prompt` (up to 4000 characters), `n` (1 to 4), `size` (one of the model's sizes, default `1024x1024`) and `response_format` (`url` or `b64_json`). Other parameters, unknown sizes, chat models on this route and image models on the chat route get HTTP 400 before any payment. Image models are listed in `/v1/models` with `architecture.output_modalities: ["image"]`, `pricing.per_image` (one image at the default size) and `rhizo.price_by_size`.
+
+Payment works like the metered chat models: the 402 asks price(c), where c is the upstream quote (n times the per-image price plus the upstream request fee). The price is final on success; a failed generation is refunded minus the $0.003 fixed fee unless the upstream still billed it. Slow models answer in up to a few minutes. BlockRun images come back as public `https://blockrun.ai/api/media/...` URLs with no documented expiry: download what you keep, or ask for `b64_json` and Rhizo fetches and encodes the image. LibertAI models return `b64_json` only.
+
+With the OpenAI SDK and the paying `pay` fetch from the quickstart (on a mainnet account):
+
+```ts
+import fs from "node:fs";
+import OpenAI from "openai";
+
+const openai = new OpenAI({ baseURL: "https://api.rhizo.reza.dev/v1", apiKey: "x402", fetch: pay });
+const img = await openai.images.generate({ model: "zai/cogview-4", prompt: "a red apple on a wooden table", response_format: "b64_json" });
+fs.writeFileSync("apple.jpg", Buffer.from(img.data![0]!.b64_json!, "base64"));
+```
+
 ## Configuration
 
 Copy `.env.example` to `.env`.

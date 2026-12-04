@@ -8,7 +8,7 @@ import { loadConfig } from "../../src/config.js";
 import { SaleReplayError, type SaleFinal } from "../../src/db/sales.js";
 import { createApp, REFUND_AMOUNT_HEADER, REFUND_TX_HEADER, type SaleHooks } from "../../src/gateway/app.js";
 import { HttpError } from "../../src/gateway/errors.js";
-import { maxUpstreamFor, priceAtomic } from "../../src/gateway/pricing.js";
+import { maxUpstreamFor, priceAtomic, type ChatBody } from "../../src/gateway/pricing.js";
 import { createQuoter, type Quote, type QuoterDeps } from "../../src/gateway/quote.js";
 import type { UpstreamFn } from "../../src/gateway/upstream.js";
 import { rememberUpfrontSettlement } from "../../src/gateway/x402.js";
@@ -369,7 +369,7 @@ describe("metered models billed on max_tokens (upstream exact)", () => {
     expect(GPT_PRICE).toBe(5010n);
     const res = await post(app, gpt, GPT_PRICE).expect(200);
     const sent = upstream.mock.calls[0]!;
-    expect(sent[1].max_tokens).toBe(4096);
+    expect((sent[1] as ChatBody).max_tokens).toBe(4096);
     expect(probe.mock.calls[0]![1]).toEqual(sent[1]);
     expect(sent[2].maxPaymentAtomic).toBe(maxUpstreamFor(GPT_PRICE));
     expect(sent[2].maxPaymentAtomic! >= QUOTE).toBe(true);

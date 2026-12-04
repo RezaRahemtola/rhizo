@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { syncPaidModels } from "../../src/gateway/catalog-sync.js";
+import { syncImageModels, syncPaidModels } from "../../src/gateway/catalog-sync.js";
 import { MODELS, type ModelSpec } from "../../src/gateway/models.js";
 
 const cfg = { blockrunApiBase: "https://br.test/api", libertaiApiBase: "https://lt.test" };
@@ -45,5 +45,42 @@ describe("syncPaidModels", () => {
     expect(models.find((m) => m.upstreamId === "glm-5.3-flash")!.inPrice).toBe(before);
     expect(models.find((m) => m.id === "anthropic/claude-haiku-4.5")!.outPrice).toBeCloseTo(5.5e-6, 15);
     expect(err).toHaveBeenCalled();
+  });
+});
+
+describe("syncImageModels", () => {
+  const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u === "https://lt.test/v1/models") {
+      return Response.json({ data: [{ id: "z-image-turbo", pricing: { request: "0.006" }, architecture: { output_modalities: ["image"] } }] });
+    }
+    if (u === "https://br.test/api/v1/images/models") {
+      return Response.json({
+        data: [
+          {
+            id: "openai/gpt-image-1",
+            pricing: { sizes: [{ width: 1024, height: 1024, price: 0.025 }, { width: 1536, height: 1024, price: 0.05 }, { width: 2048, height: 2048, price: 0.09 }] },
+          },
+        ],
+      });
+    }
+    return new Response("nope", { status: 404 });
+  }) as unknown as typeof fetch;
+
+  it("updates per-image prices of accepted sizes only, without touching the shared catalog", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const models = copy();
+    const out = await syncImageModels(cfg, fetchImpl, models);
+    expect(out.every((m) => m.kind === "image")).toBe(true);
+    const gpt = models.find((m) => m.id === "openai/gpt-image-1")!;
+    expect(gpt.image!.sizes).toEqual({ "1024x1024": 0.025, "1536x1024": 0.05, "1024x1536": 0.04 });
+    expect(models.find((m) => m.upstreamId === "z-image-turbo")!.image!.sizes).toEqual({ "1024x1024": 0.006 });
+    expect(MODELS.find((m) => m.id === "openai/gpt-image-1")!.image!.sizes["1024x1024"]).toBe(0.02);
+  });
+
+  it("leaves image models out of the per-token sync", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const out = await syncPaidModels(cfg, lists(), copy());
+    expect(out.some((m) => m.kind === "image")).toBe(false);
   });
 });

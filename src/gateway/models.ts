@@ -1,9 +1,29 @@
 import type { Env } from "../config.js";
 import { HBAR_MARGIN_BPS } from "./hbar.js";
 
+export type ModelKind = "chat" | "image";
+export type ImageFormat = "url" | "b64_json";
+
+/** Upstream prices of an image model, USD. */
+export type ImageSpec = {
+  /** Per image, by size; the keys are the accepted sizes. */
+  sizes: Record<string, number>;
+  defaultSize: string;
+  /** Per request, whatever `n`. */
+  requestFee: number;
+  /** Formats Rhizo can return; the first is the default. */
+  formats: ImageFormat[];
+  /** Upstream accepts `size` (LibertAI's is unverified, so it is not sent). */
+  sendsSize: boolean;
+};
+
 // Prices are USD per token as the upstream bills them.
 export type ModelSpec = {
   id: string;
+  /** Absent means chat. */
+  kind?: ModelKind;
+  /** Present exactly when kind is "image". */
+  image?: ImageSpec;
   name: string;
   upstream: "blockrun" | "libertai";
   upstreamId: string;
@@ -37,6 +57,18 @@ export const FIXED_FEE_ATOMIC = 3000n;
 /** Price of one request to a flat (free upstream) model, per network. */
 export const FLAT_PRICE_ATOMIC: Record<Env, bigint> = { testnet: 2000n, mainnet: 3000n };
 
+/** ceil(upstream * markup). */
+export function markupAtomic(upstreamAtomic: bigint): bigint {
+  return (upstreamAtomic * MARKUP_NUM + MARKUP_DEN - 1n) / MARKUP_DEN;
+}
+
+/** Customer price for an upstream amount: the markup, but at least the fixed fee on top. */
+export function priceAtomic(upstreamAtomic: bigint): bigint {
+  const marked = markupAtomic(upstreamAtomic);
+  const fixed = upstreamAtomic + FIXED_FEE_ATOMIC;
+  return marked > fixed ? marked : fixed;
+}
+
 const usdString = (atomic: bigint) => (Number(atomic) / 1e6).toString();
 
 const NO_TOOL_PARAMS = ["max_tokens", "temperature", "top_p", "stop"];
@@ -68,6 +100,56 @@ function paid(
 ): ModelSpec {
   return { id, name, upstream, upstreamId, billing: "metered", upstreamBilling: "usage", networks: ["mainnet"], ...spec };
 }
+
+export const MAX_IMAGES = 4;
+export const MAX_PROMPT_CHARS = 4000;
+const IMAGE_PARAMS = ["prompt", "n", "size", "response_format"];
+
+const BLOCKRUN_IMAGE_FEE = 0.001;
+
+/** Sizes of a model that accepts 1024x1024 only. */
+const square = (usd: number): Record<string, number> => ({ "1024x1024": usd });
+
+function image(
+  upstream: ModelSpec["upstream"],
+  id: string,
+  upstreamId: string,
+  name: string,
+  spec: Omit<ImageSpec, "defaultSize" | "requestFee" | "formats" | "sendsSize"> & Partial<ImageSpec> & { description: string; slow?: boolean },
+): ModelSpec {
+  const { description, slow, ...img } = spec;
+  return {
+    id,
+    name,
+    kind: "image",
+    upstream,
+    upstreamId,
+    billing: "metered",
+    contextLength: 0,
+    maxOutput: 0,
+    networks: ["mainnet"],
+    inputModalities: ["text"],
+    supportedParameters: IMAGE_PARAMS,
+    description,
+    ...(slow ? { slow } : {}),
+    image: {
+      defaultSize: "1024x1024",
+      requestFee: upstream === "blockrun" ? BLOCKRUN_IMAGE_FEE : 0,
+      formats: upstream === "blockrun" ? ["url", "b64_json"] : ["b64_json"],
+      sendsSize: upstream === "blockrun",
+      ...img,
+    },
+  };
+}
+
+export const usdToAtomic = (usd: number): bigint => BigInt(Math.round(usd * 1e6));
+
+/** Upstream cost of `n` images of `size`, atomic USDC: what the upstream's 402 asks. */
+export function imageCostAtomic(spec: ImageSpec, size: string, n: number): bigint {
+  return usdToAtomic(spec.sizes[size] ?? 0) * BigInt(n) + usdToAtomic(spec.requestFee);
+}
+
+export const kindOf = (m: Pick<ModelSpec, "kind">): ModelKind => m.kind ?? "chat";
 
 export function billedOnMaxTokens(m: Pick<ModelSpec, "billing" | "upstreamBilling">): boolean {
   return m.billing === "metered" && m.upstreamBilling === "max_tokens";
@@ -965,6 +1047,66 @@ export const MODELS: ModelSpec[] = [
     supportedParameters: [...BASE_PARAMS, "reasoning"],
     description: "Mistral's flagship. Multimodal reasoning model for coding and agentic work. 512K context, image input.",
   }),
+  image("blockrun", "openai/gpt-image-1", "openai/gpt-image-1", "GPT Image 1", {
+    sizes: { "1024x1024": 0.02, "1536x1024": 0.04, "1024x1536": 0.04 },
+    description: "OpenAI's native image generation from GPT-4o.",
+    slow: true,
+  }),
+  image("blockrun", "openai/gpt-image-2", "openai/gpt-image-2", "GPT Image 2", {
+    sizes: { "1024x1024": 0.06, "1536x1024": 0.12, "1024x1536": 0.12 },
+    description: "OpenAI's GPT Image 2, with multilingual text rendering and character consistency.",
+  }),
+  image("blockrun", "google/nano-banana", "google/nano-banana", "Nano Banana", {
+    sizes: square(0.05),
+    description: "Google's Gemini 2.5 Flash image generation, fast and efficient.",
+  }),
+  image("blockrun", "google/nano-banana-2", "google/nano-banana-2", "Nano Banana 2", {
+    sizes: square(0.09),
+    description: "Google's Gemini 3.1 Flash image generation. Returns a wide image (about 1408x768).",
+  }),
+  image("blockrun", "google/nano-banana-2-lite", "google/nano-banana-2-lite", "Nano Banana 2 Lite", {
+    sizes: square(0.05),
+    description: "Google's lowest-cost Gemini 3.1 Flash Lite image generation. Returns a wide image (about 1408x768).",
+  }),
+  image("blockrun", "google/nano-banana-2.1", "google/nano-banana-2.1", "Nano Banana 2.1", {
+    sizes: square(0.07),
+    description: "Google's Nano Banana 2.1, a Flash-tier image model with thinking. Returns a wide image (about 1376x768).",
+  }),
+  image("blockrun", "xai/grok-imagine-image", "xai/grok-imagine-image", "Grok Imagine", {
+    sizes: square(0.02),
+    description: "xAI's fast Grok Imagine image generation. The output aspect ratio may differ from the size asked.",
+  }),
+  image("blockrun", "xai/grok-imagine-image-2.0", "xai/grok-imagine-image-2.0", "Grok Imagine 2.0", {
+    sizes: square(0.04),
+    description: "xAI's Grok Imagine 2.0 at low quality. The output aspect ratio may differ from the size asked.",
+  }),
+  image("blockrun", "xai/grok-imagine-image-pro", "xai/grok-imagine-image-pro", "Grok Imagine Pro", {
+    sizes: square(0.06),
+    description: "xAI's Grok Imagine 2.0 at medium quality, with finer detail.",
+    slow: true,
+  }),
+  image("blockrun", "bytedance/seedream-5-pro", "bytedance/seedream-5-pro", "Seedream 5.0 Pro", {
+    sizes: {
+      "1024x1024": 0.045,
+      "1280x720": 0.045,
+      "2048x1024": 0.045,
+      "2048x2048": 0.09,
+      "2304x1728": 0.09,
+      "1728x2304": 0.09,
+      "2848x1600": 0.09,
+      "1600x2848": 0.09,
+    },
+    description: "ByteDance's flagship image model, up to 4K-class resolution.",
+    slow: true,
+  }),
+  image("blockrun", "zai/cogview-4", "zai/cogview-4", "CogView-4", {
+    sizes: { "512x512": 0.015, "768x768": 0.015, "1024x1024": 0.015, "768x1344": 0.015, "1344x768": 0.015, "1440x1440": 0.02 },
+    description: "Zhipu AI's CogView-4, up to 1440x1440.",
+  }),
+  image("libertai", "alibaba/z-image-turbo", "z-image-turbo", "Z-Image Turbo", {
+    sizes: square(0.005),
+    description: "Alibaba Tongyi's open Z-Image Turbo, fast and cheap. Returns base64 PNG only.",
+  }),
 ];
 
 const DATE_SUFFIX = /^-\d{4}-?\d{2}-?\d{2}$/;
@@ -990,6 +1132,7 @@ function perToken(usd: number): string {
 // `rhizo.upstream_billing: "max_tokens"` means the price counts max_tokens in full and is not refunded.
 export function toOpenRouterModel(m: ModelSpec, networks: readonly Env[] = m.networks): Record<string, unknown> {
   const listed = m.networks.filter((n) => networks.includes(n));
+  if (m.image) return toOpenRouterImageModel(m, m.image, listed);
   const byNetwork = Object.fromEntries(listed.map((n) => [n, usdString(FLAT_PRICE_ATOMIC[n])]));
   const pricing =
     m.billing === "flat"
@@ -1017,6 +1160,7 @@ export function toOpenRouterModel(m: ModelSpec, networks: readonly Env[] = m.net
     pricing,
     // Extension field, not part of the OpenRouter schema.
     rhizo: {
+      kind: "chat",
       networks: listed,
       // Prices are USD. HBAR offers convert them at the mirror node HBAR/USD rate plus hbar_margin.
       payment_assets: ["USDC", "HBAR"],
@@ -1024,6 +1168,35 @@ export function toOpenRouterModel(m: ModelSpec, networks: readonly Env[] = m.net
       ...(m.billing === "flat"
         ? { request_by_network: byNetwork }
         : { min_fee: usdString(FIXED_FEE_ATOMIC), upstream_billing: m.upstreamBilling ?? "usage" }),
+      ...(m.slow ? { slow: true } : {}),
+    },
+  };
+}
+
+// `pricing.per_image` is Rhizo's price of one image at the default size (n=1); `rhizo.price_by_size`
+// has the price of one image per accepted size. n images cost price(n * per-image cost + request fee).
+function toOpenRouterImageModel(m: ModelSpec, img: ImageSpec, listed: Env[]): Record<string, unknown> {
+  const one = (size: string) => usdString(priceAtomic(imageCostAtomic(img, size, 1)));
+  return {
+    id: m.id,
+    object: "model",
+    name: m.name,
+    context_length: 0,
+    description: m.description,
+    architecture: { modality: "text->image", input_modalities: ["text"], output_modalities: ["image"] },
+    supported_parameters: m.supportedParameters,
+    pricing: { per_image: one(img.defaultSize) },
+    rhizo: {
+      kind: "image",
+      networks: listed,
+      payment_assets: ["USDC", "HBAR"],
+      hbar_margin: (Number(HBAR_MARGIN_BPS) / 10_000).toString(),
+      min_fee: usdString(FIXED_FEE_ATOMIC),
+      sizes: Object.keys(img.sizes),
+      default_size: img.defaultSize,
+      price_by_size: Object.fromEntries(Object.keys(img.sizes).map((s) => [s, one(s)])),
+      max_n: MAX_IMAGES,
+      response_formats: img.formats,
       ...(m.slow ? { slow: true } : {}),
     },
   };

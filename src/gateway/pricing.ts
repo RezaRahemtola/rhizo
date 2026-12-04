@@ -2,7 +2,10 @@ import { getEncoding } from "js-tiktoken";
 import { z } from "zod";
 import type { Env } from "../config.js";
 import { HttpError } from "./errors.js";
-import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP_DEN, MARKUP_NUM, billedOnMaxTokens, findModel, type ModelSpec } from "./models.js";
+import { catalogImageCostAtomic, type ImageBody } from "./images.js";
+import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP_DEN, MARKUP_NUM, billedOnMaxTokens, findModel, kindOf, priceAtomic, type ModelSpec } from "./models.js";
+
+export { markupAtomic, priceAtomic } from "./models.js";
 
 export type ChatBody = {
   model: string;
@@ -11,6 +14,9 @@ export type ChatBody = {
   stream?: boolean;
   [k: string]: unknown;
 };
+
+/** A validated request body of either route. */
+export type GatewayBody = ChatBody | ImageBody;
 
 export type Usage = {
   prompt_tokens: number;
@@ -54,6 +60,7 @@ export function normalizeBody(raw: unknown, networks: Env | readonly Env[]): { b
   if (data.stream) throw new HttpError(400, "streaming not supported yet");
   const model = findModel(data.model, networks);
   if (!model) throw new HttpError(400, `unknown model: ${data.model}`);
+  if (kindOf(model) !== "chat") throw new HttpError(400, `model ${model.id} is an image model, use POST /v1/images/generations`);
   if (!model.inputModalities.includes("image") && hasImageParts(data.messages)) {
     throw new HttpError(400, `model ${model.id} does not accept image input`);
   }
@@ -66,18 +73,6 @@ export function normalizeBody(raw: unknown, networks: Env | readonly Env[]): { b
     ? Math.min(data.max_tokens ?? MAX_TOKENS_BILLED_DEFAULT, model.maxOutput)
     : Math.max(MIN_MAX_TOKENS, Math.min(data.max_tokens ?? DEFAULT_MAX_TOKENS, model.maxOutput, CAP_MAX_TOKENS));
   return { body: { ...data, max_tokens }, model };
-}
-
-/** ceil(upstream * markup). */
-export function markupAtomic(upstreamAtomic: bigint): bigint {
-  return (upstreamAtomic * MARKUP_NUM + MARKUP_DEN - 1n) / MARKUP_DEN;
-}
-
-/** Customer price for an upstream amount: the markup, but at least the fixed fee on top. */
-export function priceAtomic(upstreamAtomic: bigint): bigint {
-  const marked = markupAtomic(upstreamAtomic);
-  const fixed = upstreamAtomic + FIXED_FEE_ATOMIC;
-  return marked > fixed ? marked : fixed;
 }
 
 /** Most the upstream may take so that priceAtomic(it) stays within what the customer paid. */
@@ -111,8 +106,10 @@ function countTokens(text: string): number {
   return encoder.encode(text).length;
 }
 
-export function quoteAtomic(body: ChatBody, model: ModelSpec, env: Env): bigint {
+export function quoteAtomic(body: GatewayBody, model: ModelSpec, env: Env): bigint {
   if (model.billing === "flat") return FLAT_PRICE_ATOMIC[env];
+  if (kindOf(model) === "image") return priceAtomic(catalogImageCostAtomic(body as ImageBody, model));
+  body = body as ChatBody;
   const inTokens = countTokens(JSON.stringify(body));
   const cost = inTokens * (model.inPrice ?? 0) + (body.max_tokens ?? DEFAULT_MAX_TOKENS) * (model.outPrice ?? 0);
   return unitsToRhizoAtomic(Math.round(cost * 1e5));

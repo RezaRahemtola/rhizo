@@ -1,5 +1,5 @@
 import type { Config } from "../config.js";
-import { MODELS, type ModelSpec } from "./models.js";
+import { MODELS, kindOf, type ModelSpec } from "./models.js";
 
 type Prices = Pick<ModelSpec, "inPrice" | "outPrice" | "cachedPrice">;
 type Cfg = Pick<Config, "blockrunApiBase" | "libertaiApiBase">;
@@ -37,6 +37,33 @@ function blockrunPrices(json: any): Map<string, Prices> {
   return out;
 }
 
+type SizePrices = Map<string, Record<string, number>>;
+
+// BlockRun's image list has USD per image by size; the per-request fee is not in it.
+function blockrunImagePrices(json: any): SizePrices {
+  const out: SizePrices = new Map();
+  for (const m of json?.data ?? []) {
+    if (typeof m?.id !== "string" || !Array.isArray(m?.pricing?.sizes)) continue;
+    const sizes: Record<string, number> = {};
+    for (const s of m.pricing.sizes) {
+      const price = num(s?.price);
+      if (Number.isInteger(s?.width) && Number.isInteger(s?.height) && price !== undefined) sizes[`${s.width}x${s.height}`] = price;
+    }
+    out.set(m.id, sizes);
+  }
+  return out;
+}
+
+// LibertAI prices an image model per request, which is per image.
+function libertaiImagePrices(json: any): SizePrices {
+  const out: SizePrices = new Map();
+  for (const m of json?.data ?? []) {
+    const price = num(m?.pricing?.request);
+    if (typeof m?.id === "string" && price !== undefined && m?.architecture?.output_modalities?.includes("image")) out.set(m.id, { "*": price });
+  }
+  return out;
+}
+
 async function load(url: string, fetchImpl: typeof fetch): Promise<unknown> {
   const res = await fetchImpl(url, { signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(`${url} returned ${res.status}`);
@@ -53,7 +80,7 @@ export async function syncPaidModels(cfg: Cfg, fetchImpl: typeof fetch = fetch, 
     libertai: { url: `${cfg.libertaiApiBase}/v1/models`, parse: libertaiPrices },
     blockrun: { url: `${cfg.blockrunApiBase}/v1/models`, parse: blockrunPrices },
   } as const;
-  const metered = models.filter((m) => m.billing === "metered");
+  const metered = models.filter((m) => m.billing === "metered" && kindOf(m) === "chat");
   for (const upstream of ["libertai", "blockrun"] as const) {
     const mine = metered.filter((m) => m.upstream === upstream);
     if (mine.length === 0) continue;
@@ -78,8 +105,44 @@ export async function syncPaidModels(cfg: Cfg, fetchImpl: typeof fetch = fetch, 
   return metered;
 }
 
+/**
+ * Refreshes the per-image prices of the image models. Only the sizes already accepted are updated
+ * (a new upstream size stays refused until it is verified); the object is replaced, never mutated.
+ */
+export async function syncImageModels(cfg: Cfg, fetchImpl: typeof fetch = fetch, models: ModelSpec[] = MODELS): Promise<ModelSpec[]> {
+  const sources = {
+    libertai: { url: `${cfg.libertaiApiBase}/v1/models`, parse: libertaiImagePrices },
+    blockrun: { url: `${cfg.blockrunApiBase}/v1/images/models`, parse: blockrunImagePrices },
+  } as const;
+  const images = models.filter((m) => kindOf(m) === "image" && m.image);
+  for (const upstream of ["libertai", "blockrun"] as const) {
+    const mine = images.filter((m) => m.upstream === upstream);
+    if (mine.length === 0) continue;
+    let prices: SizePrices;
+    try {
+      prices = sources[upstream].parse(await load(sources[upstream].url, fetchImpl));
+    } catch (err) {
+      console.error(`[catalog] ${upstream} image price sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
+      continue;
+    }
+    for (const m of mine) {
+      const p = prices.get(m.upstreamId);
+      if (!p) {
+        console.warn(`[catalog] ${upstream} no longer lists ${m.upstreamId}`);
+        continue;
+      }
+      const sizes = Object.fromEntries(Object.entries(m.image!.sizes).map(([size, old]) => [size, p[size] ?? p["*"] ?? old]));
+      m.image = { ...m.image!, sizes };
+    }
+  }
+  return images;
+}
+
 export function startCatalogSync(cfg: Cfg, intervalMs = CATALOG_SYNC_MS): () => void {
-  const run = () => void syncPaidModels(cfg).catch(() => {});
+  const run = () => {
+    void syncPaidModels(cfg).catch(() => {});
+    void syncImageModels(cfg).catch(() => {});
+  };
   run();
   const timer = setInterval(run, intervalMs);
   timer.unref();

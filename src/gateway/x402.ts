@@ -5,10 +5,11 @@ import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import type { RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
 import { createHollowChecker, hollowAccountMessage } from "./hollow.js";
-import { normalizeBody, type ChatBody } from "./pricing.js";
+import { normalizeImageBody } from "./images.js";
+import { normalizeBody, type GatewayBody } from "./pricing.js";
 import { catalogQuote, type Quote } from "./quote.js";
 import { HBAR_ASSET, usdToTinybars, type HbarRateSource } from "./hbar.js";
-import type { ModelSpec } from "./models.js";
+import { findModel, kindOf, type ModelSpec } from "./models.js";
 
 export type PaidAsset = "USDC" | "HBAR";
 
@@ -91,7 +92,14 @@ export function signedPayment(paymentSignatureHeader: string | undefined): Signe
 }
 
 // res.locals keys set by the validation middleware in app.ts.
-export type GatewayLocals = { body: ChatBody; model: ModelSpec; requestId: string };
+export type GatewayLocals = { body: GatewayBody; model: ModelSpec; requestId: string };
+
+/** Normalizes a body of either route; the route itself was checked against the model's kind by app.ts. */
+export function normalizeAnyBody(raw: unknown, networks: Env | readonly Env[]): { body: GatewayBody; model: ModelSpec } {
+  const id = (raw as { model?: unknown } | null)?.model;
+  const model = typeof id === "string" ? findModel(id, networks) : undefined;
+  return model && kindOf(model) === "image" ? normalizeImageBody(raw, networks) : normalizeBody(raw, networks);
+}
 
 export function networksWithAccount(cfg: Config): Env[] {
   return cfg.enabledNetworks.filter((n) => cfg.hedera[n]?.account);
@@ -193,7 +201,7 @@ async function buildDispatchUnsafe(
         ...(flow === "upfront" ? { extra: { paymentFlow: "upfront" } } : {}),
         price: async (ctx: { adapter: { getBody?(): unknown } }) => {
           // The body was already validated and quoted by app.ts; normalizing again is idempotent.
-          const { body, model } = normalizeBody(ctx.adapter.getBody?.(), n);
+          const { body, model } = normalizeAnyBody(ctx.adapter.getBody?.(), n);
           const usd = await quote(body, model, n);
           if (asset === "USDC") return { amount: usd.toString(), asset: USDC_ID[n] };
           // peek never fetches: the 402 and the paid retry convert at the same cached rate, so the
@@ -207,7 +215,10 @@ async function buildDispatchUnsafe(
     bySet.set(
       `${flow}:${assets.join("+")}:${set.join(",")}`,
       paymentMiddleware(
-        { "POST /v1/chat/completions": { accepts, description: "OpenAI-compatible chat completion", mimeType: "application/json" } },
+        {
+          "POST /v1/chat/completions": { accepts, description: "OpenAI-compatible chat completion", mimeType: "application/json" },
+          "POST /v1/images/generations": { accepts, description: "OpenAI-compatible image generation", mimeType: "application/json" },
+        },
         server,
         undefined,
         undefined,
