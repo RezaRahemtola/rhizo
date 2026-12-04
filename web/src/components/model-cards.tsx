@@ -20,7 +20,7 @@ export function ModelCardList({ models, env, className }: { models: Model[]; env
             </div>
             <div className="flex items-baseline justify-between gap-3 text-sm">
               <span className="font-mono tabular">{p.main}</span>
-              <span className="text-xs text-muted-foreground">{typeOf(m) === "image" ? "image" : `${tokens(m.context_length)} context`}</span>
+              <span className="text-xs text-muted-foreground">{typeOf(m) === "chat" ? `${tokens(m.context_length)} context` : typeOf(m)}</span>
             </div>
             <span className="-mt-1 text-xs text-muted-foreground">{p.unit}</span>
             <span className="inline-flex min-w-0 items-center gap-1 font-mono text-xs text-muted-foreground">

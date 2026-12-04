@@ -10,6 +10,7 @@ export function modelPrice(m: Model, env: Env): { main: string; unit: string } {
     const varies = sizes.some((p) => p !== Number(m.pricing.per_image));
     return { main: usd(Number(m.pricing.per_image)), unit: varies ? `per image at ${m.rhizo?.default_size ?? "1024x1024"}` : "per image" };
   }
+  if (m.pricing.per_1k_chars !== undefined) return { main: usd(Number(m.pricing.per_1k_chars)), unit: "per 1k chars" };
   if (m.pricing.request !== undefined) {
     const onEnv = m.rhizo?.request_by_network?.[env] ?? m.pricing.request;
     return { main: usd(Number(onEnv)), unit: `per request on ${env}` };
@@ -26,6 +27,7 @@ export const MAX_TOKENS_NOTE =
 function capabilityBadges(m: Model): Array<{ label: string; muted?: boolean }> {
   const out: Array<{ label: string; muted?: boolean }> = [];
   if (typeOf(m) === "image") out.push({ label: "Image generation" });
+  if (typeOf(m) === "speech") out.push({ label: "Text to speech" });
   if (m.architecture?.input_modalities?.includes("image")) out.push({ label: "Vision" });
   if (m.supported_parameters?.includes("tools")) out.push({ label: "Tools" });
   if (m.supported_parameters?.includes("reasoning")) out.push({ label: "Reasoning" });

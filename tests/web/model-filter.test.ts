@@ -86,4 +86,22 @@ describe("model filters", () => {
     expect(sortModels(filterModels(all, { env: "mainnet", types: ["image"] }), "price", "desc").map((m) => m.id)).toEqual(["openai/gpt-image-1", "zai/cogview-4"]);
     expect(featuredModels(all, "mainnet", ["zai/cogview-4"], 6).every((m) => typeOf(m) === "chat")).toBe(true);
   });
+
+  it("types audio-output models as speech, priced per 1k characters", () => {
+    const speech = (id: string, per1k: string): ModelLike => ({
+      id,
+      name: id,
+      context_length: 0,
+      architecture: { input_modalities: ["text"], output_modalities: ["audio"] },
+      rhizo: { networks: ["mainnet"] },
+      pricing: { per_1k_chars: per1k },
+    });
+    const all = [...MODELS, speech("elevenlabs/v3", "0.0972"), speech("elevenlabs/flash-v2.5", "0.0492")];
+    expect(all.slice(-2).map(typeOf)).toEqual(["speech", "speech"]);
+    expect(billingOf(all.at(-1)!)).toBe("per_char");
+    expect(providerLabel("elevenlabs")).toBe("ElevenLabs");
+    const sorted = sortModels(filterModels(all, { env: "mainnet", types: ["speech"] }), "price", "asc").map((m) => m.id);
+    expect(sorted).toEqual(["elevenlabs/flash-v2.5", "elevenlabs/v3"]);
+    expect(featuredModels(all, "mainnet", ["elevenlabs/v3"], 6).every((m) => typeOf(m) === "chat")).toBe(true);
+  });
 });

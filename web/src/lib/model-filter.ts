@@ -9,13 +9,13 @@ export type ModelLike = {
   architecture?: { input_modalities?: string[]; output_modalities?: string[] };
   supported_parameters?: string[];
   rhizo?: { networks?: Network[]; upstream_billing?: "usage" | "max_tokens" };
-  pricing: { request?: string; prompt?: string; completion?: string; per_image?: string };
+  pricing: { request?: string; prompt?: string; completion?: string; per_image?: string; per_1k_chars?: string };
 };
 
-export type ModelType = "chat" | "image";
+export type ModelType = "chat" | "image" | "speech";
 
 export type Capability = "vision" | "tools" | "reasoning";
-export type BillingKind = "free" | "usage" | "max_tokens" | "per_image";
+export type BillingKind = "free" | "usage" | "max_tokens" | "per_image" | "per_char";
 export type SortKey = "name" | "price" | "context";
 export type SortDir = "asc" | "desc";
 
@@ -35,6 +35,8 @@ export const PROVIDER_LABELS: Record<string, string> = {
   tencent: "Tencent",
   poolside: "Poolside",
   bytedance: "ByteDance",
+  elevenlabs: "ElevenLabs",
+  hexgrad: "Hexgrad",
   alibaba: "Alibaba",
 };
 
@@ -56,12 +58,14 @@ export function capabilitiesOf(m: ModelLike): Capability[] {
 }
 
 export function typeOf(m: ModelLike): ModelType {
-  return m.architecture?.output_modalities?.includes("image") ? "image" : "chat";
+  const out = m.architecture?.output_modalities;
+  return out?.includes("image") ? "image" : out?.includes("audio") ? "speech" : "chat";
 }
 
 /** `free`: flat price per request, the upstream costs nothing. */
 export function billingOf(m: ModelLike): BillingKind {
   if (typeOf(m) === "image") return "per_image";
+  if (typeOf(m) === "speech") return "per_char";
   if (m.pricing.request !== undefined) return "free";
   return m.rhizo?.upstream_billing === "max_tokens" ? "max_tokens" : "usage";
 }
@@ -99,9 +103,10 @@ export function filterModels<M extends ModelLike>(models: readonly M[], f: Model
   });
 }
 
-/** USD per 1M input plus output tokens, or USD per image; flat models rank below every metered one. */
+/** USD per 1M input plus output tokens, per image or per 1k characters; flat models rank below every metered one. */
 export function priceRank(m: ModelLike): number {
   if (m.pricing.per_image !== undefined) return Number(m.pricing.per_image);
+  if (m.pricing.per_1k_chars !== undefined) return Number(m.pricing.per_1k_chars);
   if (m.pricing.request !== undefined) return -1;
   return (Number(m.pricing.prompt ?? 0) + Number(m.pricing.completion ?? 0)) * 1e6;
 }

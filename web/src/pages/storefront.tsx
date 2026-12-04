@@ -155,8 +155,9 @@ function HowItWorks() {
 }
 
 function modelCounts(models: ModelLike[]): string {
-  const images = models.filter((m) => typeOf(m) === "image").length;
-  return images > 0 ? `${models.length - images} chat, ${images} image` : String(models.length);
+  const count = (t: ReturnType<typeof typeOf>) => models.filter((m) => typeOf(m) === t).length;
+  const media = (["image", "speech"] as const).filter((t) => count(t) > 0);
+  return media.length > 0 ? [`${count("chat")} chat`, ...media.map((t) => `${count(t)} ${t}`)].join(", ") : String(models.length);
 }
 
 function Models() {

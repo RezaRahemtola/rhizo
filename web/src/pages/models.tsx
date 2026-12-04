@@ -34,6 +34,7 @@ import { cn } from "@/lib/utils";
 const TYPES: Array<{ key: ModelType; label: string }> = [
   { key: "chat", label: "Chat" },
   { key: "image", label: "Image" },
+  { key: "speech", label: "Speech" },
 ];
 
 const CAPABILITIES: Array<{ key: Capability; label: string }> = [
@@ -210,7 +211,7 @@ export function ModelsPage() {
         </ExternalLink>
       </div>
 
-      <dl className="mt-6 grid grid-cols-1 gap-3 text-sm md:grid-cols-2 lg:grid-cols-4">
+      <dl className="mt-6 grid grid-cols-1 gap-3 text-sm md:grid-cols-2 lg:grid-cols-3">
         <div className="rounded-lg border bg-card p-4">
           <dt className="font-medium">Free (flat fee)</dt>
           <dd className="mt-1 text-pretty text-muted-foreground">The upstream is free. You pay one flat fee per request.</dd>
@@ -229,6 +230,12 @@ export function ModelsPage() {
           <dt className="font-medium">Per image</dt>
           <dd className="mt-1 text-pretty text-muted-foreground">
             Image models, on POST /v1/images/generations. The price is set upfront for n images and is final once they are generated.
+          </dd>
+        </div>
+        <div className="rounded-lg border bg-card p-4">
+          <dt className="font-medium">Per character</dt>
+          <dd className="mt-1 text-pretty text-muted-foreground">
+            Speech models, on POST /v1/audio/speech. The price follows the input length, with a minimum per request, and is final once the audio is ready.
           </dd>
         </div>
       </dl>
@@ -333,7 +340,7 @@ export function ModelsPage() {
                 <TableBody>
                   {shown.map((m) => {
                     const p = modelPrice(m, env);
-                    const image = typeOf(m) === "image";
+                    const media = typeOf(m) !== "chat";
                     return (
                       <TableRow key={m.id}>
                         <TableCell className="py-2.5 pl-5 whitespace-normal">
@@ -351,9 +358,9 @@ export function ModelsPage() {
                           )}
                           <CapabilityBadges model={m} className="mt-1" />
                         </TableCell>
-                        <TableCell className="text-right font-mono tabular">{image ? "–" : tokens(m.context_length)}</TableCell>
+                        <TableCell className="text-right font-mono tabular">{media ? "–" : tokens(m.context_length)}</TableCell>
                         <TableCell className="hidden text-right font-mono tabular lg:table-cell">
-                          {!image && m.top_provider ? tokens(m.top_provider.max_completion_tokens) : "–"}
+                          {!media && m.top_provider ? tokens(m.top_provider.max_completion_tokens) : "–"}
                         </TableCell>
                         <TableCell className="pr-5 text-right">
                           <span className="font-mono whitespace-nowrap tabular">{p.main}</span>

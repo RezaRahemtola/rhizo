@@ -160,7 +160,7 @@ export type Model = {
   architecture?: { input_modalities?: string[]; output_modalities?: string[] };
   supported_parameters?: string[];
   rhizo?: {
-    kind?: "chat" | "image";
+    kind?: "chat" | "image" | "speech";
     slow?: boolean;
     networks?: Env[];
     request_by_network?: Partial<Record<Env, string>>;
@@ -171,7 +171,7 @@ export type Model = {
     price_by_size?: Record<string, string>;
   };
   top_provider?: { context_length: number; max_completion_tokens: number };
-  pricing: { request?: string; prompt?: string; completion?: string; input_cache_read?: string; per_image?: string };
+  pricing: { request?: string; prompt?: string; completion?: string; input_cache_read?: string; per_image?: string; per_1k_chars?: string };
 };
 
 async function getJson<T>(url: string): Promise<T> {
