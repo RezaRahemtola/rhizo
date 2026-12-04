@@ -10,7 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api, httpsOnly, type LedgerEntry } from "@/lib/api";
-import { CHAIN_LABEL, dateTime, KIND_LABEL, relTime, shortId, usd } from "@/lib/format";
+import { CHAIN_LABEL, dateTime, KIND_LABEL, plainAmount, relTime, shortTx, usd } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
 import { useTopicMessages } from "@/lib/queries";
 import { cn } from "@/lib/utils";
@@ -49,17 +49,49 @@ function HcsCell({ row, onChain }: { row: LedgerEntry; onChain: boolean | undefi
   );
 }
 
-// A sale's amount column shows paid minus refund; this lists paid, refund, upstream cost and margin.
+// A sale's amount column shows the net margin; this lists paid, refund, upstream cost and margin.
 function SaleBreakdown({ row }: { row: LedgerEntry }) {
   const n = (v: string | null | undefined) => Number(v ?? 0);
   // A null cost or margin means unknown (a sale cut off mid-request), not zero.
   const known = (v: string | null | undefined) => (v == null ? "unknown" : usd(Number(v)));
   return (
-    <span className="block text-xs font-normal text-muted-foreground">
-      paid {usd(n(row.amount))}
-      {n(row.refundAmount) > 0 && <> · refund {usd(n(row.refundAmount))}</>}
-      {(row.upstreamCost == null || n(row.upstreamCost) > 0) && <> · upstream {known(row.upstreamCost)}</>} · net {known(row.margin)}
+    <span className="ml-auto flex max-w-64 flex-wrap justify-end gap-x-1.5 text-xs font-normal text-muted-foreground">
+      <span className="whitespace-nowrap">paid {usd(n(row.amount))}</span>
+      {n(row.refundAmount) > 0 && <span className="whitespace-nowrap">· refund {usd(n(row.refundAmount))}</span>}
+      {(row.upstreamCost == null || n(row.upstreamCost) > 0) && <span className="whitespace-nowrap">· upstream {known(row.upstreamCost)}</span>}
+      <span className="whitespace-nowrap">· net {known(row.margin)}</span>
     </span>
+  );
+}
+
+function AmountCell({ row: r }: { row: LedgerEntry }) {
+  if (r.saleStatus) {
+    const net = r.margin == null ? null : Number(r.margin);
+    return (
+      <TableCell className={cn("text-right font-mono tabular", net != null && (net > 0 ? "text-positive" : net < 0 && "text-negative"))}>
+        <span title={`paid ${r.amount} ${r.asset}`}>{net == null ? "unknown" : usd(net, true)}</span>
+        <SaleBreakdown row={r} />
+      </TableCell>
+    );
+  }
+  const native = !["USDC", "USDT", "USD"].includes(r.asset);
+  return (
+    <TableCell className={cn("text-right font-mono tabular", r.usdValue > 0 ? "text-positive" : r.usdValue < 0 && "text-negative")}>
+      {native ? (
+        <>
+          <span title={`${r.amount} ${r.asset}`}>
+            {r.usdValue < 0 ? "−" : r.usdValue > 0 ? "+" : ""}
+            {plainAmount(r.amount)} {r.asset}
+          </span>
+          <span className="block text-xs font-normal text-muted-foreground">≈ {usd(Math.abs(r.usdValue))}</span>
+        </>
+      ) : (
+        <>
+          <span title={`${r.amount} ${r.asset}`}>{usd(r.usdValue, true)}</span>
+          <span className="ml-1 text-xs text-muted-foreground">{r.asset}</span>
+        </>
+      )}
+    </TableCell>
   );
 }
 
@@ -69,16 +101,16 @@ function SaleLinks({ row }: { row: LedgerEntry }) {
   const computed = !up && Number(row.upstreamCost ?? 0) > 0;
   if (!up && !refund && !computed) return null;
   return (
-    <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+    <span className="mt-0.5 flex flex-col whitespace-nowrap text-xs text-muted-foreground">
       {up && (
         <ExternalLink href={up} className="font-mono" title={row.upstreamTx ?? undefined}>
-          upstream {shortId(row.upstreamTx ?? "", 8, 4)}
+          upstream {shortTx(row.upstreamTx ?? "")}
         </ExternalLink>
       )}
       {computed && <span>upstream computed, link pending</span>}
       {refund && (
         <ExternalLink href={refund} className="font-mono" title={row.refundTx ?? undefined}>
-          refund {shortId(row.refundTx ?? "", 8, 4)}
+          refund {shortTx(row.refundTx ?? "")}
         </ExternalLink>
       )}
     </span>
@@ -189,21 +221,19 @@ export function LedgerTable() {
                     )}
                     {r.model && <span className="block font-mono text-xs text-muted-foreground">{r.model}</span>}
                   </TableCell>
-                  <TableCell className={cn("text-right font-mono tabular", r.usdValue > 0 ? "text-positive" : r.usdValue < 0 && "text-negative")}>
-                    <span title={`${r.amount} ${r.asset}`}>{usd(r.usdValue, true)}</span>
-                    <span className="ml-1 text-xs text-muted-foreground">{r.asset}</span>
-                    {r.saleStatus && <SaleBreakdown row={r} />}
-                  </TableCell>
+                  <AmountCell row={r} />
                   <TableCell>{CHAIN_LABEL[r.chain] ?? r.chain}</TableCell>
-                  <TableCell className="font-mono text-xs">{r.counterparty ?? <span className="text-muted-foreground">-</span>}</TableCell>
-                  <TableCell>
+                  <TableCell className="font-mono text-xs whitespace-nowrap">
+                    {r.counterparty ? <span title={r.counterparty}>{shortTx(r.counterparty)}</span> : <span className="text-muted-foreground">-</span>}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
                     {httpsOnly(r.explorerUrl) ? (
                       <ExternalLink href={httpsOnly(r.explorerUrl)} className="font-mono text-xs" title={r.txId ?? undefined}>
-                        {shortId(r.txId ?? "view", 14, 6)}
+                        {r.txId ? shortTx(r.txId) : "view"}
                       </ExternalLink>
                     ) : r.txId ? (
                       <span className="font-mono text-xs" title={r.txId}>
-                        {shortId(r.txId, 14, 6)}
+                        {shortTx(r.txId)}
                       </span>
                     ) : (
                       <span className="text-xs text-muted-foreground">{r.linkStatus === "pending" ? "pending" : "-"}</span>

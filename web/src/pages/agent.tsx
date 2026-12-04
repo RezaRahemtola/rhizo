@@ -32,6 +32,8 @@ function Cell(props: ComponentProps<typeof Stat>) {
   );
 }
 
+const capital = (d: { capitalInUsd: number; capitalOutUsd: number }) => Math.round((d.capitalInUsd - d.capitalOutUsd) * 1e6) / 1e6;
+
 function Overview() {
   const s = useSummary();
   const d = s.data;
@@ -54,7 +56,7 @@ function Overview() {
       </Card>
       <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Cell label="External revenue" loading={s.isPending} value={d && usd(d.revenueUsd)} title={d && usdExact(d.revenueUsd)} hint={d && plural(d.paidRequests, "paid request")} />
-        <Cell label="Costs" loading={s.isPending} value={d && usd(d.costsUsd)} title={d && usdExact(d.costsUsd)} hint="upstream, fees" />
+        <Cell label="Costs" loading={s.isPending} value={d && usd(d.costsUsd)} title={d && usdExact(d.costsUsd)} hint="customers only · owner costs in Owner usage" />
         {gas !== null && <Cell label="Gas (Hedera)" loading={s.isPending} value={usd(gas)} title={usdExact(gas)} hint="network fees paid, mainnet" />}
         <Cell label="Trading" loading={s.isPending} tone={toneOf(d?.tradingPnlUsd)} value={d && usd(d.tradingPnlUsd, true)} title={d && usdExact(d.tradingPnlUsd, true)} hint="prediction markets" />
         <Cell label="Hedera txs" loading={s.isPending} value={d && int(d.hederaTxCount)} hint="payments + HCS messages" />
@@ -65,7 +67,7 @@ function Overview() {
           title={d && usdExact(d.ownerRevenueUsd)}
           hint={d && `${plural(d.ownerRequests, "request")} paid · cost ${usd(d.ownerCostUsd)} · net ${usd(d.ownerNetUsd, true)}`}
         />
-        <Cell label="Capital provided" loading={s.isPending} value={d && usd(d.capitalInUsd - d.capitalOutUsd)} title={d && usdExact(d.capitalInUsd - d.capitalOutUsd)} hint="owner funding, not revenue" />
+        <Cell label="Capital provided" loading={s.isPending} value={d && usd(capital(d))} title={d && usdExact(capital(d))} hint="owner funding, not revenue" />
       </dl>
     </div>
   );

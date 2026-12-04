@@ -1,12 +1,13 @@
 import type { Env } from "./api";
 
 const usdFmt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 });
+const usdCents = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const usdFine = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 });
 const usdFull = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 8 });
 const intFmt = new Intl.NumberFormat("en-US");
 const compactFmt = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
-// At most 4 decimals from one cent up; sub-cent values keep up to 6 so a $0.002 payment never renders as $0.00.
+// 2 decimals from $1 up, at most 4 from one cent up; sub-cent values keep up to 6 so a $0.002 payment never renders as $0.00.
 function signedUsd(v: number, signed: boolean, f: Intl.NumberFormat): string {
   const s = f.format(Math.abs(v));
   if (v < 0 && Number(s.replace(/[^0-9.]/g, "")) !== 0) return `−${s}`;
@@ -14,7 +15,8 @@ function signedUsd(v: number, signed: boolean, f: Intl.NumberFormat): string {
 }
 
 export function usd(v: number, signed = false): string {
-  return signedUsd(v, signed, Math.abs(v) < 0.01 ? usdFine : usdFmt);
+  const a = Math.abs(v);
+  return signedUsd(v, signed, a >= 1 ? usdCents : a < 0.01 ? usdFine : usdFmt);
 }
 
 // Full-precision form for title attributes.
@@ -80,5 +82,18 @@ export const KIND_LABEL: Record<string, string> = {
   capital_in: "Capital in",
   capital_out: "Capital out",
 };
+
+// Hedera ids keep the payer account and the nanos tail: 0.0.105…@…6542. Hashes keep 0xd021…fea7.
+export function shortTx(id: string): string {
+  const at = id.indexOf("@");
+  if (at > 0) return `${id.slice(0, Math.min(at, 7))}…@…${id.slice(-4)}`;
+  return shortId(id, 6, 4);
+}
+
+// A decimal amount string without sign or trailing zeros.
+export function plainAmount(amount: string): string {
+  const abs = amount.replace(/^-/, "");
+  return abs.includes(".") ? abs.replace(/0+$/, "").replace(/\.$/, "") : abs;
+}
 
 export const CHAIN_LABEL: Record<string, string> = { hedera: "Hedera", base: "Base", hyperliquid: "Hyperliquid" };
