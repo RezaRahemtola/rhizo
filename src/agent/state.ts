@@ -1,5 +1,6 @@
 import type { BridgeQuote } from "../treasury/bridge.js";
 import type { NodeInfo } from "../treasury/mirror.js";
+import type { StakingFacts } from "../treasury/staking.js";
 
 export type AgentState = {
   at: string;
@@ -22,6 +23,8 @@ export type AgentState = {
     deviation: number | null;
   };
   staking: { stakedNodeId: number | null; pendingRewardHbar: number; declineReward: boolean; stakePeriodStart: string | null } | null;
+  /** Computed staking facts for the prompt; null when the account read failed. */
+  stakingFacts: StakingFacts | null;
   nodes: NodeInfo[];
   bestNodeId: number | null;
   bridge: BridgeQuote | null;

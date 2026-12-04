@@ -20,9 +20,9 @@ function deps(over: Partial<ObserveDeps> = {}): ObserveDeps {
     account: "0.0.1",
     readAccount: async () => ({ account: "0.0.1", evmAddress: "0x00000000000000000000000000000000000000aa", hbar: 40, usdcAtomic: 12_500_000n, stakedNodeId: 3, pendingRewardHbar: 0.5, declineReward: false, stakePeriodStart: null }),
     readNodes: async () => [
-      { nodeId: 3, description: "a", rewardRateStart: 4000, stakeHbar: 5, maxStakeHbar: 10 },
-      { nodeId: 7, description: "b", rewardRateStart: 4961, stakeHbar: 9, maxStakeHbar: 10 },
-      { nodeId: 8, description: "c", rewardRateStart: 4961, stakeHbar: 4, maxStakeHbar: 10 },
+      { nodeId: 3, description: "a", rewardRateStart: 4000, stakeHbar: 5, minStakeHbar: 0, maxStakeHbar: 10 },
+      { nodeId: 7, description: "b", rewardRateStart: 4961, stakeHbar: 9, minStakeHbar: 0, maxStakeHbar: 10 },
+      { nodeId: 8, description: "c", rewardRateStart: 4961, stakeHbar: 4, minStakeHbar: 0, maxStakeHbar: 10 },
     ],
     readPool: async () => ({ sqrtPriceX96: SQRT, liquidity: 1n }),
     chainlink: async () => ({ price: 0.0474, updatedAt: NOW / 1000 - 600 }),

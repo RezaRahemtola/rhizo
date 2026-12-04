@@ -11,9 +11,10 @@ export function state(over: Partial<AgentState> = {}): AgentState {
     baseRunwayDays: 8.3,
     prices: { chainlinkHbarUsd: 0.05, chainlinkUpdatedAt: "2026-12-04T11:00:00.000Z", saucerHbarUsd: 0.0501, deviation: 0.002 },
     staking: { stakedNodeId: null, pendingRewardHbar: 0, declineReward: false, stakePeriodStart: null },
+    stakingFacts: null,
     nodes: [
-      { nodeId: 3, description: "a", rewardRateStart: 4961, stakeHbar: 1, maxStakeHbar: 2 },
-      { nodeId: 5, description: "b", rewardRateStart: 4404, stakeHbar: 1, maxStakeHbar: 2 },
+      { nodeId: 3, description: "a", rewardRateStart: 4961, stakeHbar: 1, minStakeHbar: 0, maxStakeHbar: 2 },
+      { nodeId: 5, description: "b", rewardRateStart: 4404, stakeHbar: 1, minStakeHbar: 0, maxStakeHbar: 2 },
     ],
     bestNodeId: 3,
     bridge: { amountUsdc: 10, feeHbar: 61.3, feeUsd: 3.07, feeShare: 0.312, at: "2026-12-04T12:00:00.000Z" },

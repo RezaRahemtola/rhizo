@@ -1,7 +1,8 @@
 import type { Db } from "../db/index.js";
 import { bridgeEconomics, type BridgeQuote } from "../treasury/bridge.js";
 import type { ChainlinkReader } from "../treasury/chainlink.js";
-import { bestNode, type AccountInfo, type NodeInfo } from "../treasury/mirror.js";
+import { bestNode, type AccountInfo, type NodeInfo, type RewardPayout, type StakeNetwork } from "../treasury/mirror.js";
+import { stakingFacts } from "../treasury/staking.js";
 import { midHbarUsd, type PoolState } from "../treasury/saucerswap.js";
 import type { AgentState } from "./state.js";
 
@@ -12,6 +13,10 @@ export type ObserveDeps = {
   account: string;
   readAccount: () => Promise<AccountInfo>;
   readNodes: () => Promise<NodeInfo[]>;
+  readStakeNetwork?: () => Promise<StakeNetwork>;
+  readLastReward?: () => Promise<RewardPayout | null>;
+  /** Fee in HBAR of the account's latest staking change; null when none. */
+  readStakeChangeFee?: () => Promise<number | null>;
   readPool: () => Promise<PoolState>;
   chainlink: ChainlinkReader;
   readBase?: () => Promise<{ usdc: string | null; eth: string | null }>;
@@ -76,12 +81,15 @@ export function decisionCounters(db: Db, nowMs: number): AgentState["counters"] 
 export async function observe(deps: ObserveDeps): Promise<AgentState> {
   const now = (deps.now ?? Date.now)();
   const errors: string[] = [];
-  const [acct, nodes, pool, cl, base] = await Promise.all([
+  const [acct, nodes, pool, cl, base, network, lastReward, changeFee] = await Promise.all([
     settle("hedera account", deps.readAccount(), errors),
     settle("node list", deps.readNodes(), errors),
     settle("saucerswap pool", deps.readPool(), errors),
     settle("chainlink HBAR/USD", deps.chainlink("HBAR/USD"), errors),
     settle("base balance", deps.readBase?.(), errors),
+    settle("stake network", deps.readStakeNetwork?.(), errors),
+    settle("staking rewards", deps.readLastReward?.(), errors),
+    settle("staking change fee", deps.readStakeChangeFee?.(), errors),
   ]);
 
   const chainlinkHbarUsd = cl?.price ?? null;
@@ -128,6 +136,7 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
     staking: acct
       ? { stakedNodeId: acct.stakedNodeId, pendingRewardHbar: acct.pendingRewardHbar, declineReward: acct.declineReward, stakePeriodStart: acct.stakePeriodStart }
       : null,
+    stakingFacts: acct ? stakingFacts({ account: acct, nodes, network, lastReward, changeFeeHbar: changeFee, hbarUsd: chainlinkHbarUsd, now }) : null,
     nodes: nodes ?? [],
     bestNodeId: nodes ? (bestNode(nodes)?.nodeId ?? null) : null,
     bridge,

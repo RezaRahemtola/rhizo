@@ -66,9 +66,13 @@ export async function readAccount(account: string, usdcToken: string, deps: Mirr
 export type NodeInfo = {
   nodeId: number;
   description: string;
-  /** Tinybars paid per HBAR staked per day, from the start of the current period. */
+  /** Tinybars earned per whole HBAR staked in the last staking period (one day). */
   rewardRateStart: number;
+  /** Consensus weight at the start of the staking period. */
   stakeHbar: number;
+  /** 0 when the mirror reports none. Below it a node has no consensus weight and earns nothing. */
+  minStakeHbar: number;
+  /** 0 when the mirror reports none. */
   maxStakeHbar: number;
 };
 
@@ -83,6 +87,7 @@ export async function readNodes(deps: MirrorDeps = {}): Promise<NodeInfo[]> {
         description: String(n.description ?? "").slice(0, 60),
         rewardRateStart: Number(n.reward_rate_start ?? 0),
         stakeHbar: Number(n.stake ?? 0) / 1e8,
+        minStakeHbar: Number(n.min_stake ?? 0) / 1e8,
         maxStakeHbar: Number(n.max_stake ?? 0) / 1e8,
       });
     }
@@ -91,7 +96,43 @@ export async function readNodes(deps: MirrorDeps = {}): Promise<NodeInfo[]> {
   return out;
 }
 
-/** Highest reward rate; ties go to the node with the least stake. */
+/** Nodes that currently earn: at or above min stake and not over max stake. */
+export function earningNodes(nodes: NodeInfo[]): NodeInfo[] {
+  return nodes.filter((n) => !(n.stakeHbar < n.minStakeHbar) && !(n.maxStakeHbar > 0 && n.stakeHbar > n.maxStakeHbar));
+}
+
+/** Highest reward rate among earning nodes (all nodes when none earns); ties go to the node with the least stake. */
 export function bestNode(nodes: NodeInfo[]): NodeInfo | undefined {
-  return [...nodes].sort((a, b) => b.rewardRateStart - a.rewardRateStart || a.stakeHbar - b.stakeHbar)[0];
+  const pool = earningNodes(nodes);
+  return [...(pool.length ? pool : nodes)].sort((a, b) => b.rewardRateStart - a.rewardRateStart || a.stakeHbar - b.stakeHbar)[0];
+}
+
+export type StakeNetwork = {
+  /** Tinybars per whole HBAR per day at the network maximum. */
+  maxRewardRatePerHbar: number;
+  periodFrom: string;
+  periodTo: string;
+};
+
+const tsIso = (t: unknown) => new Date(Number(String(t).split(".")[0]) * 1000).toISOString();
+
+export async function readStakeNetwork(deps: MirrorDeps = {}): Promise<StakeNetwork> {
+  const b = await mirrorGet("/api/v1/network/stake", deps);
+  return { maxRewardRatePerHbar: Number(b.max_staking_reward_rate_per_hbar), periodFrom: tsIso(b.staking_period?.from), periodTo: tsIso(b.staking_period?.to) };
+}
+
+export type RewardPayout = { at: string; hbar: number };
+
+/** Most recent staking reward payout to the account; null when it never received one. */
+export async function readLastReward(account: string, deps: MirrorDeps = {}): Promise<RewardPayout | null> {
+  const b = await mirrorGet(`/api/v1/accounts/${account}/rewards?limit=1&order=desc`, deps);
+  const r = b?.rewards?.[0];
+  return r ? { at: tsIso(r.timestamp), hbar: Number(r.amount) / 1e8 } : null;
+}
+
+/** Fee in HBAR of the account's most recent paid CRYPTOUPDATEACCOUNT (a staking change); null when none. */
+export async function readStakeChangeFeeHbar(account: string, deps: MirrorDeps = {}): Promise<number | null> {
+  const b = await mirrorGet(`/api/v1/transactions?account.id=${account}&transactiontype=CRYPTOUPDATEACCOUNT&order=desc&limit=10`, deps);
+  const paid = (b?.transactions ?? []).find((t: any) => t.result === "SUCCESS" && Number(t.charged_tx_fee) > 0);
+  return paid ? Number(paid.charged_tx_fee) / 1e8 : null;
 }

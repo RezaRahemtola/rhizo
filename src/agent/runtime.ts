@@ -5,7 +5,7 @@ import type { GasSource } from "../dashboard/gas.js";
 import { hederaClient } from "../hcs/client.js";
 import { quoteBridgeFeeTinybar } from "../treasury/bridge.js";
 import { createChainlinkReader, hederaEvmClient } from "../treasury/chainlink.js";
-import { readAccount, readNodes } from "../treasury/mirror.js";
+import { readAccount, readLastReward, readNodes, readStakeChangeFeeHbar, readStakeNetwork } from "../treasury/mirror.js";
 import { readPool, SAUCER } from "../treasury/saucerswap.js";
 import { DEFAULT_LIMITS, type Limits } from "./guards.js";
 import { gatewayInference } from "./inference.js";
@@ -50,6 +50,9 @@ export function createAgentRuntime(
       account,
       readAccount: () => readAccount(account, SAUCER.usdc),
       readNodes: () => readNodes(),
+      readStakeNetwork: () => readStakeNetwork(),
+      readLastReward: () => readLastReward(account),
+      readStakeChangeFee: () => readStakeChangeFeeHbar(account),
       readPool: () => readPool(),
       chainlink,
       readBase: opts.baseBalance ? () => opts.baseBalance!.get() : undefined,
