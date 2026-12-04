@@ -37,7 +37,9 @@ export function GasInfo({
   };
   const open = hover || pinned;
   const details = useGasDetails(env, open);
-  const categories = (details.data?.categories ?? []).filter((c) => !excludeSetup || !SETUP_CATEGORIES.has(c.key));
+  const all = details.data?.categories ?? [];
+  const categories = all.filter((c) => c.key !== "owner" && (!excludeSetup || !SETUP_CATEGORIES.has(c.key)));
+  const owner = all.find((c) => c.key === "owner");
   return (
     <Popover
       open={open}
@@ -91,6 +93,15 @@ export function GasInfo({
             {usdExact(usdTotal)}
           </span>
         </p>
+        {owner && (
+          <p className="mt-1.5 grid grid-cols-[1fr_auto_auto] items-baseline gap-x-3 font-mono tabular-nums text-muted-foreground">
+            <span className="font-sans">
+              Owner usage <span>×{owner.count}</span>, outside the P&amp;L
+            </span>
+            <span>{fmtHbar(owner.feeHbar)} ℏ</span>
+            <span className="w-16 text-right">{usd(owner.feeUsd)}</span>
+          </p>
+        )}
         {account && (
           <ExternalLink href={hashscan.account(env, account)} className="mt-2 font-mono">
             {account} on HashScan

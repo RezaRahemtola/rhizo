@@ -109,9 +109,9 @@ function Hero() {
               <Stat
                 label="Net P&L"
                 loading={s.isPending}
-                tone={toneOf(s.data?.netUsd)}
-                value={s.data && usd(s.data.netUsd, true)}
-                hint="revenue minus costs"
+                tone={toneOf(s.data?.netAfterGasUsd ?? s.data?.netUsd)}
+                value={s.data && usd(s.data.netAfterGasUsd ?? s.data.netUsd, true)}
+                hint="net profit after all expenses"
               />
               <Stat
                 label="Hedera txs"

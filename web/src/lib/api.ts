@@ -27,6 +27,7 @@ export type GasItem = {
   feeHbar: string;
   feeUsd: number;
   explorerUrl: string;
+  owner?: boolean;
 };
 
 export type GasCategory = {
@@ -90,6 +91,9 @@ export type Summary = {
   operatingGasUsd?: number | null;
   operatingGasHbar?: string | null;
   netAfterOperatingGasUsd?: number | null;
+  /** Gas caused by owner usage; excluded from gasUsd and the net, included in ownerCostUsd. */
+  ownerGasUsd?: number | null;
+  ownerGasHbar?: string | null;
   capitalInUsd: number;
   capitalOutUsd: number;
   /** Net capital per chain and asset, non-zero only. */

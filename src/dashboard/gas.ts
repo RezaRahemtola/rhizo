@@ -25,6 +25,8 @@ export type GasTrackerDeps = {
   decisionsTopic?: string;
   /** Executed stake_hbar transactions (SDK-form id to node id); their account updates are operating gas, not setup. */
   stakeTxs?: () => Map<string, number>;
+  /** Transaction ids (any spelling) caused by owner usage: owner sale refunds and the HCS messages of owner rows. Their fees leave the totals. */
+  ownerTxs?: () => Set<string> | Promise<Set<string>>;
 };
 
 /** What the dashboard routes read from a tracker. */
@@ -54,10 +56,12 @@ export type GasItem = {
   explorerUrl: string;
   /** One-time account/topic setup rather than operating gas. */
   setup: boolean;
+  /** Caused by owner usage; excluded from every total and category except the "owner" one. */
+  owner: boolean;
 };
 
 export type GasCategory = {
-  key: "hcs_messages" | "hcs_topics" | "transfers" | "treasury" | "staking" | "account_setup" | "other";
+  key: "hcs_messages" | "hcs_topics" | "transfers" | "treasury" | "staking" | "account_setup" | "other" | "owner";
   label: string;
   count: number;
   /** Decimal HBAR, 8 decimals. */
@@ -66,12 +70,16 @@ export type GasCategory = {
 };
 
 export type GasDetails = {
+  /** Totals exclude owner-attributed gas. */
   totalHbar: string;
   totalUsd: number;
   setupHbar: string;
   setupUsd: number;
   operatingHbar: string;
   operatingUsd: number;
+  /** Fees of owner-attributed transactions, outside every other total. */
+  ownerHbar: string;
+  ownerUsd: number;
   /** All agent-paid transactions seen, including any beyond `items`. */
   count: number;
   /** Totals per fee category over every transaction seen (not capped), in display order; empty categories are omitted. */
@@ -94,6 +102,7 @@ const CATEGORIES: { key: GasCategory["key"]; label: string }[] = [
   { key: "staking", label: "Staking" },
   { key: "account_setup", label: "Account setup" },
   { key: "other", label: "Other" },
+  { key: "owner", label: "Owner usage" },
 ];
 
 function categoryOf(name: string, setup: string | undefined, staking: boolean): GasCategory["key"] {
@@ -122,7 +131,13 @@ const LABELS: Record<string, string> = {
 };
 
 // Mirror ids look like 0.0.5-1700000000-123456789; the SDK form is 0.0.5@1700000000.123456789.
-const sdkTxId = (id: string): string => id.replace(/^([^-]+)-(\d+)-(\d+)$/, "$1@$2.$3");
+// Nanos are padded to 9 digits and a `?scheduled` suffix is dropped, so every spelling of one id compares equal.
+export const sdkTxId = (id: string): string =>
+  id
+    .trim()
+    .replace(/\?.*$/, "")
+    .replace(/^([^-@]+)-(\d+)-(\d+)$/, "$1@$2.$3")
+    .replace(/^([^@]+)@(\d+)\.(\d+)$/, (_, acc: string, sec: string, nanos: string) => `${acc}@${sec}.${nanos.padStart(9, "0")}`);
 
 const formatHbar = (tinybars: bigint): string => `${tinybars / 100_000_000n}.${String(tinybars % 100_000_000n).padStart(8, "0")}`;
 
@@ -136,7 +151,7 @@ type MirrorTx = {
   transfers?: Transfer[];
   token_transfers?: unknown[];
 };
-type RawItem = { id: string; ts: string; name: string; fee: bigint; /** Setup label; undefined for operating gas. */ setup?: string; /** Label of an agent staking action. */ staking?: string };
+type RawItem = { id: string; ts: string; name: string; fee: bigint; /** Setup label; undefined for operating gas. */ setup?: string; /** Label of an agent staking action. */ staking?: string; owner?: boolean };
 
 // The one-tinybar transfer to 0.0.98 that activates a fresh account: no token movement, no other non-fee credit.
 function isActivation(tx: MirrorTx): boolean {
@@ -179,6 +194,7 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
 
   let tinybars = 0n;
   let setupBars = 0n;
+  let ownerBars = 0n;
   let lastTs: string | undefined;
   // The mirror can return empty pages that still link onwards; a capped refresh resumes from here.
   let resume: string | undefined;
@@ -198,12 +214,34 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
     return res.json();
   };
 
+  const bump = (key: GasCategory["key"], dCount: number, dBars: bigint) => {
+    const t = catTotals.get(key) ?? { count: 0, bars: 0n };
+    catTotals.set(key, { count: t.count + dCount, bars: t.bars + dBars });
+  };
+
+  // Moves listed transactions that are newly owner-attributed out of the operating totals. Ownership can
+  // appear after a fee was first counted (the row is published, or resolved, later).
+  const reassign = (owned: Set<string>) => {
+    for (const it of raw) {
+      if (it.owner || !owned.has(sdkTxId(it.id))) continue;
+      it.owner = true;
+      tinybars -= it.fee;
+      ownerBars += it.fee;
+      if (it.setup) setupBars -= it.fee;
+      if (it.fee > 0n) {
+        bump(categoryOf(it.name, it.setup, !!it.staking), -1, -it.fee);
+        bump("owner", 1, it.fee);
+      }
+    }
+  };
+
   const refreshOnce = async () => {
     const rate = (await getJson(`${rateBase}/api/v1/network/exchangerate`))?.current_rate;
     const cents = Number(rate?.cent_equivalent);
     const hbars = Number(rate?.hbar_equivalent);
     if (!(cents > 0) || !(hbars > 0)) throw new Error("mirror node exchange rate is missing");
-    const stakes = deps.stakeTxs?.() ?? new Map<string, number>();
+    const stakes = new Map([...(deps.stakeTxs?.() ?? new Map<string, number>())].map(([id, node]) => [sdkTxId(id), node]));
+    const owned = new Set([...((await deps.ownerTxs?.()) ?? [])].map(sdkTxId));
     const since = lastTs ? `&timestamp=gt:${lastTs}` : "";
     let url: string | undefined = resume ?? `${base}/api/v1/transactions?account.id=${deps.account}&limit=100&order=asc${since}`;
     for (let page = 0; url && page < maxPages; page++) {
@@ -237,6 +275,7 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
       raw.push(...pageItems);
       if (raw.length > MAX_ITEMS) raw = raw.slice(-MAX_ITEMS);
       lastTs = pageTs;
+      reassign(owned);
       const next = body?.links?.next;
       url = typeof next === "string" && next ? (next.startsWith("http") ? next : `${base}${next}`) : undefined;
       resume = url;
@@ -252,11 +291,13 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
       setupUsd: toUsd(setupBars),
       operatingHbar: formatHbar(tinybars - setupBars),
       operatingUsd: toUsd(tinybars - setupBars),
+      ownerHbar: formatHbar(ownerBars),
+      ownerUsd: toUsd(ownerBars),
       count,
       truncated: count > raw.length,
       categories: CATEGORIES.flatMap(({ key, label }) => {
         const t = catTotals.get(key);
-        return t ? [{ key, label, count: t.count, feeHbar: formatHbar(t.bars), feeUsd: toUsd(t.bars) }] : [];
+        return t && t.count > 0 ? [{ key, label, count: t.count, feeHbar: formatHbar(t.bars), feeUsd: toUsd(t.bars) }] : [];
       }),
       items: raw
         .map((r) => ({
@@ -268,6 +309,7 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
           feeUsd: toUsd(r.fee),
           explorerUrl: `https://hashscan.io/${network}/transaction/${r.ts}`,
           setup: !!r.setup,
+          owner: !!r.owner,
         }))
         .reverse(),
     };

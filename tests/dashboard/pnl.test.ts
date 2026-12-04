@@ -12,7 +12,7 @@ import { createApp } from "../../src/gateway/app.js";
 const cfg = loadConfig({ AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`, HEDERA_TESTNET_ACCOUNT: "0.0.1234", HCS_TESTNET_LEDGER_TOPIC: "0.0.700", HCS_TESTNET_DECISIONS_TOPIC: "0.0.701" });
 const stubPayment: RequestHandler = (_req, res) => void res.status(402).json({});
 
-const item = (sec: number, usd: number, setup: boolean): GasItem => ({
+const item = (sec: number, usd: number, setup: boolean, owner = false): GasItem => ({
   txId: `0.0.1234@${sec}.1`,
   consensusTimestamp: new Date(sec * 1000).toISOString(),
   type: setup ? "CONSENSUSCREATETOPIC" : "CONSENSUSSUBMITMESSAGE",
@@ -21,11 +21,13 @@ const item = (sec: number, usd: number, setup: boolean): GasItem => ({
   feeUsd: usd,
   explorerUrl: "https://hashscan.io/x",
   setup,
+  owner,
 });
 
 function gasDetails(items: GasItem[], extra = 0): GasDetails {
-  const sum = (setup: boolean) => items.filter((i) => i.setup === setup).reduce((a, i) => a + i.feeUsd, 0) + (setup ? 0 : extra);
-  return { totalHbar: "0", totalUsd: sum(true) + sum(false), setupHbar: "0", setupUsd: sum(true), operatingHbar: "0", operatingUsd: sum(false), count: items.length, categories: [], items, truncated: extra > 0 };
+  const sum = (setup: boolean) => items.filter((i) => !i.owner && i.setup === setup).reduce((a, i) => a + i.feeUsd, 0) + (setup ? 0 : extra);
+  const ownerUsd = items.filter((i) => i.owner).reduce((a, i) => a + i.feeUsd, 0);
+  return { totalHbar: "0", totalUsd: sum(true) + sum(false), setupHbar: "0", setupUsd: sum(true), operatingHbar: "0", operatingUsd: sum(false), ownerHbar: "0", ownerUsd, count: items.length, categories: [], items, truncated: extra > 0 };
 }
 
 let db: Db;
@@ -71,6 +73,21 @@ describe("GET /api/pnl", () => {
     expect(withSetup.points.map((p: { kind: string }) => p.kind)).toEqual(["setup_cost", "sale", "gas", "agent_inference_cost", "trade_close", "gas", "swap"]);
     expect(without.points.some((p: { kind: string }) => p.kind === "setup_cost")).toBe(false);
     expect(withSetup.capped).toBe(false);
+  });
+
+  it("leaves owner-attributed gas out of the series and the net, and puts it in owner cost", async () => {
+    const withOwner = [...items, item(1_700_000_220, 0.002, false, true)];
+    const app = build(withOwner);
+    const sum = (await request(app).get("/api/summary?env=testnet")).body;
+    const body = (await request(app).get("/api/pnl?env=testnet")).body;
+    const base = (await request(build(items)).get("/api/summary?env=testnet")).body;
+    expect(sum.netAfterGasUsd).toBeCloseTo(base.netAfterGasUsd, 6);
+    expect(sum.gasUsd).toBeCloseTo(base.gasUsd, 6);
+    expect(sum.ownerGasUsd).toBeCloseTo(0.002, 6);
+    expect(sum.ownerCostUsd).toBeCloseTo(base.ownerCostUsd + 0.002, 6);
+    expect(sum.ownerNetUsd).toBeCloseTo(base.ownerNetUsd - 0.002, 6);
+    expect(body.finalUsd).toBeCloseTo(sum.netAfterGasUsd, 6);
+    expect(body.points.filter((p: { kind: string }) => p.kind === "gas")).toHaveLength(2);
   });
 
   it("excludes owner sales and capital", async () => {

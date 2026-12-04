@@ -84,6 +84,7 @@ export function pnlSeries(db: Db, env: Env, gas: GasDetails | undefined, include
   let itemized = 0;
   let itemizedSetup = 0;
   (gas?.items ?? []).forEach((it, i) => {
+    if (it.owner) return;
     const fee = Number(it.feeHbar) > 0 ? it.feeUsd : 0;
     if (it.setup) itemizedSetup += fee;
     else itemized += fee;

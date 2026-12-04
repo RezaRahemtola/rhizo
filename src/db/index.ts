@@ -15,6 +15,8 @@ export function openDb(path: string): Db {
   db.exec(SCHEMA);
   addColumnIfMissing(db, "ledger_entries", "hcs_error", "TEXT");
   addColumnIfMissing(db, "decisions", "hcs_error", "TEXT");
+  // SDK-form id of the TopicMessageSubmit transaction that published the row.
+  addColumnIfMissing(db, "ledger_entries", "hcs_tx", "TEXT");
   for (const col of ["model", "escalation", "first_model", "first_reasoning"]) addColumnIfMissing(db, "decisions", col, "TEXT");
   // 1 when ts is the on-chain time of tx_id, NULL when it is the insert time.
   addColumnIfMissing(db, "ledger_entries", "ts_onchain", "INTEGER");

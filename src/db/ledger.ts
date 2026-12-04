@@ -135,8 +135,9 @@ export function insertEntry(db: Db, e: LedgerEntryInput): number {
 }
 
 // Table names are interpolated into SQL: the union type is the only guard, never pass user input.
-export function setHcsSeq(db: Db, table: "ledger_entries" | "decisions", id: number, topic: string, seq: number): void {
+export function setHcsSeq(db: Db, table: "ledger_entries" | "decisions", id: number, topic: string, seq: number, txId?: string): void {
   db.prepare(`UPDATE ${table} SET hcs_topic = ?, hcs_seq = ? WHERE id = ?`).run(topic, seq, id);
+  if (txId && table === "ledger_entries") db.prepare(`UPDATE ledger_entries SET hcs_tx = ? WHERE id = ?`).run(txId, id);
 }
 
 export function setHcsError(db: Db, table: "ledger_entries" | "decisions", id: number, error: string): void {

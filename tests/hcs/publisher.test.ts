@@ -170,3 +170,13 @@ describe("robustness", () => {
     expect(getDecision(db, id)!.hcsSeq).toBe(61);
   });
 });
+
+describe("submit transaction id", () => {
+  it("stores hcs_tx when submit reports it", async () => {
+    const id = insertEntry(db, entry);
+    const submit = async () => ({ seq: 1, txId: "0.0.9@5.000000001" });
+    stop = startPublisher({ db, submit, topics, intervalMs: 5000 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect((db.prepare(`SELECT hcs_tx FROM ledger_entries WHERE id = ?`).get(id) as { hcs_tx: string }).hcs_tx).toBe("0.0.9@5.000000001");
+  });
+});

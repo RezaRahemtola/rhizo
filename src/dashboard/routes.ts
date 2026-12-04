@@ -142,8 +142,14 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: GasByEnv, baseBalance
       const gasHbar = gas?.[env]?.currentHbar() ?? null;
       const d = gas?.[env]?.details?.();
       const operatingGasUsd = d ? d.operatingUsd : null;
+      const ownerGasUsd = d ? d.ownerUsd : null;
+      const ownerCostUsd = round6(s.ownerCostUsd + (ownerGasUsd ?? 0));
       return {
         ...s,
+        ownerGasUsd,
+        ownerGasHbar: d ? d.ownerHbar : null,
+        ownerCostUsd,
+        ownerNetUsd: round6(s.ownerRevenueUsd - ownerCostUsd),
         capitalBreakdown: capitalBreakdown(db, env),
         gasUsd,
         gasHbar,

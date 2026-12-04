@@ -53,6 +53,8 @@ describe("dashboard api", () => {
       operatingGasUsd: null,
       operatingGasHbar: null,
       netAfterOperatingGasUsd: null,
+      ownerGasUsd: null,
+      ownerGasHbar: null,
       capitalInUsd: 0,
       capitalOutUsd: 0,
       capitalBreakdown: [],

@@ -8,8 +8,8 @@ export type Topics = Partial<Record<Env, { ledgerTopic: string; decisionsTopic: 
 
 export type PublisherDeps = {
   db: Db;
-  /** Submits one message and resolves to its topic sequence number. */
-  submit: (topic: string, msg: string) => Promise<number>;
+  /** Submits one message and resolves to its topic sequence number, with the submit transaction id when known. */
+  submit: (topic: string, msg: string) => Promise<number | { seq: number; txId?: string }>;
   topics: Topics;
   intervalMs: number;
   /** Defaults to 30 s. A timeout counts as a failed attempt. */
@@ -80,8 +80,9 @@ async function publishRow(deps: PublisherDeps, table: Table, row: LedgerRow | De
   const key = `${table}:${row.id}`;
   const failures = failureCounts.get(deps) ?? failureCounts.set(deps, new Map()).get(deps)!;
   try {
-    const seq = await withTimeout(deps.submit(topic, msg), deps.submitTimeoutMs ?? 30_000);
-    setHcsSeq(deps.db, table, row.id, topic, seq);
+    const res = await withTimeout(deps.submit(topic, msg), deps.submitTimeoutMs ?? 30_000);
+    const seq = typeof res === "number" ? res : res.seq;
+    setHcsSeq(deps.db, table, row.id, topic, seq, typeof res === "number" ? undefined : res.txId);
     failures.delete(key);
     return seq;
   } catch (err) {

@@ -1,10 +1,12 @@
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
-import { createGasTracker } from "../../src/dashboard/gas.js";
+import { createGasTracker, sdkTxId } from "../../src/dashboard/gas.js";
+import { ownerTxIds } from "../../src/dashboard/owner-gas.js";
+import { beginSale, finalizeSale } from "../../src/db/sales.js";
 import { insertDecision, updateDecisionOutcome } from "../../src/db/decisions.js";
 import { openDb } from "../../src/db/index.js";
-import { insertEntry } from "../../src/db/ledger.js";
+import { insertEntry, setHcsSeq } from "../../src/db/ledger.js";
 import { createApp } from "../../src/gateway/app.js";
 
 const ACCOUNT = "0.0.10975873";
@@ -205,6 +207,7 @@ describe("/api/gas", () => {
       feeUsd: 0.12,
       explorerUrl: "https://hashscan.io/mainnet/transaction/1700000000.000000001",
       setup: true,
+      owner: false,
     });
     const sum = body.items.reduce((a: number, i: { feeUsd: number }) => a + i.feeUsd, 0);
     expect(Math.round(sum * 1e6) / 1e6).toBe(body.totalUsd);
@@ -299,8 +302,9 @@ describe("setup gas in /api/summary and /api/entries", () => {
     feeUsd: 0.06,
     explorerUrl: `https://hashscan.io/mainnet/transaction/${sec}.000000000`,
     setup,
+    owner: false,
   });
-  const details = { totalHbar: "2.00000000", totalUsd: 0.24, setupHbar: "1.00000000", setupUsd: 0.12, operatingHbar: "1.00000000", operatingUsd: 0.12, count: 4, truncated: false, categories: [], items: [item(40, false), item(30, true), item(20, true), item(10, false)] };
+  const details = { totalHbar: "2.00000000", totalUsd: 0.24, setupHbar: "1.00000000", setupUsd: 0.12, operatingHbar: "1.00000000", operatingUsd: 0.12, ownerHbar: "0", ownerUsd: 0, count: 4, truncated: false, categories: [], items: [item(40, false), item(30, true), item(20, true), item(10, false)] };
   const testnetDetails = { ...details, items: details.items.map((i) => ({ ...i, explorerUrl: i.explorerUrl.replace("/mainnet/", "/testnet/") })) };
   const build = (db = openDb(":memory:")) =>
     createApp({ cfg, db, upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { mainnet: { current: () => 0.24, currentHbar: () => "2.00000000", details: () => details }, testnet: { current: () => 0.24, currentHbar: () => "2.00000000", details: () => testnetDetails } } });
@@ -353,8 +357,9 @@ describe("staking rows in /api/entries", () => {
     feeUsd: 0.0005,
     explorerUrl: `https://hashscan.io/mainnet/transaction/${sec}.000000000`,
     setup,
+    owner: false,
   });
-  const details = { totalHbar: "0", totalUsd: 0, setupHbar: "0", setupUsd: 0, operatingHbar: "0", operatingUsd: 0, count: 3, truncated: false, categories: [], items: [gasItem(30, "Staking (node 3)", false), gasItem(20, "Account update", true), gasItem(10, "Staking (node 5)", false)] };
+  const details = { totalHbar: "0", totalUsd: 0, setupHbar: "0", setupUsd: 0, operatingHbar: "0", operatingUsd: 0, ownerHbar: "0", ownerUsd: 0, count: 3, truncated: false, categories: [], items: [gasItem(30, "Staking (node 3)", false), gasItem(20, "Account update", true), gasItem(10, "Staking (node 5)", false)] };
 
   it("returns a staking row per executed stake decision, linked to it, ordered and paged with the rest", async () => {
     const db = openDb(":memory:");
@@ -396,5 +401,85 @@ describe("testnet gas tracker", () => {
     expect(urls).toContain("https://testnet.mirrornode.hedera.com/api/v1/transactions");
     expect(gas.current()).toBe(0.12);
     expect(gas.details()!.items[0]!.explorerUrl).toBe("https://hashscan.io/testnet/transaction/1700000000.000000001");
+  });
+});
+
+describe("owner-attributed gas", () => {
+  const named = (name: string, fee: number, ts: string) => ({ ...tx(ACCOUNT, fee, ts), name });
+
+  it("moves owner transactions out of the totals into the owner category, whatever the id spelling", async () => {
+    const { fetchImpl } = mirror([
+      () => ({
+        transactions: [named("CONSENSUSSUBMITMESSAGE", 100_000_000, "1.000000001"), named("CONSENSUSSUBMITMESSAGE", 200_000_000, "2.000000001"), named("CRYPTOTRANSFER", 300_000_000, "3.000000001")],
+        links: { next: null },
+      }),
+    ]);
+    const gas = createGasTracker({ account: ACCOUNT, mirrorBase: BASE, fetchImpl, ownerTxs: () => new Set([`${ACCOUNT}-2-000000001`, `${ACCOUNT}@3.1`]) });
+    await gas.refresh();
+    const d = gas.details()!;
+    expect(gas.currentHbar()).toBe("1.00000000");
+    expect(d).toMatchObject({ totalHbar: "1.00000000", operatingHbar: "1.00000000", ownerHbar: "5.00000000", count: 3 });
+    expect(d.items.map((i) => i.owner)).toEqual([true, true, false]);
+    expect(d.categories.map((c) => [c.key, c.count, c.feeHbar])).toEqual([
+      ["hcs_messages", 1, "1.00000000"],
+      ["owner", 2, "5.00000000"],
+    ]);
+  });
+
+  it("reassigns a fee counted earlier once its row is attributed", async () => {
+    let now = 0;
+    let owned = new Set<string>();
+    const { fetchImpl } = mirror([
+      () => ({ transactions: [named("CONSENSUSSUBMITMESSAGE", 100_000_000, "1.000000001")], links: { next: null } }),
+      () => ({ transactions: [], links: { next: null } }),
+    ]);
+    const gas = createGasTracker({ account: ACCOUNT, mirrorBase: BASE, fetchImpl, ttlMs: 1, now: () => now, ownerTxs: () => owned });
+    await gas.refresh();
+    expect(gas.details()!.totalHbar).toBe("1.00000000");
+    owned = new Set([`${ACCOUNT}@1.000000001`]);
+    now = 10;
+    await gas.refresh();
+    expect(gas.details()).toMatchObject({ totalHbar: "0.00000000", ownerHbar: "1.00000000" });
+  });
+
+  it("normalizes mirror, SDK and unpadded transaction ids to one form", () => {
+    expect(sdkTxId("0.0.5-1700000000-123456789")).toBe("0.0.5@1700000000.123456789");
+    expect(sdkTxId("0.0.5@1700000000.123456789")).toBe("0.0.5@1700000000.123456789");
+    expect(sdkTxId("0.0.5@1700000000.42")).toBe("0.0.5@1700000000.000000042");
+    expect(sdkTxId("0.0.5-1700000000-000000042?scheduled")).toBe("0.0.5@1700000000.000000042");
+  });
+});
+
+describe("owner transaction ids", () => {
+  const cfgDb = () => openDb(":memory:");
+  const base = { env: "testnet" as const, chain: "hedera", asset: "USDC", amount: "0.001", usdValue: 0.001 };
+
+  it("collects refund transfers and HCS submit ids of owner rows only, resolving and caching missing ones", async () => {
+    const db = cfgDb();
+    const own = beginSale(db, { env: "testnet", payer: "0.0.77", paidAtomic: 5000n, customerTx: "0.0.1@2.1", requestId: "b", model: "m", provider: "p", owner: true });
+    finalizeSale(db, own, { upstreamCostAtomic: 0n, refundAtomic: 5000n, refundTx: "0.0.9-3-1" });
+    setHcsSeq(db, "ledger_entries", own, "0.0.700", 4);
+    const ext = beginSale(db, { env: "testnet", payer: "0.0.5", paidAtomic: 5000n, customerTx: "0.0.1@3.1", requestId: "c", model: "m", provider: "p", owner: false });
+    finalizeSale(db, ext, { upstreamCostAtomic: 0n, refundAtomic: 5000n, refundTx: "0.0.9@4.1" });
+    setHcsSeq(db, "ledger_entries", ext, "0.0.700", 5, "0.0.9@5.000000001");
+    const rev = insertEntry(db, { ...base, kind: "owner_revenue" });
+    setHcsSeq(db, "ledger_entries", rev, "0.0.700", 6, "0.0.9@6.000000001");
+    const { fetchImpl, seen } = mirror([() => ({ chunk_info: { initial_transaction_id: { account_id: "0.0.9", transaction_valid_start: "7.000000001" } } })]);
+    const ids = await ownerTxIds(db, "testnet", { mirrorBase: BASE, fetchImpl });
+    expect([...ids].sort()).toEqual(["0.0.9@3.000000001", "0.0.9@6.000000001", "0.0.9@7.000000001"].sort());
+    expect(seen).toEqual(["/api/v1/topics/0.0.700/messages/4"]);
+    await ownerTxIds(db, "testnet", { mirrorBase: BASE, fetchImpl });
+    expect(seen).toHaveLength(1);
+  });
+
+  it("falls back to the transaction at the message timestamp when there is no chunk info", async () => {
+    const db = cfgDb();
+    const rev = insertEntry(db, { ...base, kind: "owner_revenue" });
+    setHcsSeq(db, "ledger_entries", rev, "0.0.700", 1);
+    const { fetchImpl } = mirror([
+      () => ({ consensus_timestamp: "8.000000002", chunk_info: null }),
+      () => ({ transactions: [{ transaction_id: "0.0.9-8-000000001", name: "CONSENSUSSUBMITMESSAGE" }] }),
+    ]);
+    expect([...(await ownerTxIds(db, "testnet", { mirrorBase: BASE, fetchImpl }))]).toEqual(["0.0.9@8.000000001"]);
   });
 });

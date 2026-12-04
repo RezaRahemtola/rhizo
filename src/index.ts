@@ -12,6 +12,7 @@ import { baseAccount } from "./base/wallet.js";
 import { createBaseBalanceReader } from "./base/balance.js";
 import { startUpstreamLinker } from "./base/upstream-linker.js";
 import { createGasTracker, type GasByEnv } from "./dashboard/gas.js";
+import { ownerTxIds } from "./dashboard/owner-gas.js";
 import { createHederaSubmit } from "./hcs/client.js";
 import { publishDecisionNow, startPublisher } from "./hcs/publisher.js";
 import { createAgentRuntime } from "./agent/runtime.js";
@@ -46,7 +47,7 @@ const gas: GasByEnv = {};
 for (const env of cfg.enabledNetworks) {
   const account = cfg.hedera[env]?.account;
   if (!account) continue;
-  const tracker = createGasTracker({ account, network: env, ledgerTopic: cfg.hcs[env]?.ledgerTopic, decisionsTopic: cfg.hcs[env]?.decisionsTopic, stakeTxs: () => executedStakeTxs(db, env) });
+  const tracker = createGasTracker({ account, network: env, ledgerTopic: cfg.hcs[env]?.ledgerTopic, decisionsTopic: cfg.hcs[env]?.decisionsTopic, stakeTxs: () => executedStakeTxs(db, env), ownerTxs: () => ownerTxIds(db, env) });
   gas[env] = tracker;
   void tracker.refresh();
 }

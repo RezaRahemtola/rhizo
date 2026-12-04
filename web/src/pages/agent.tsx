@@ -91,7 +91,7 @@ function Overview({ includeSetup }: { includeSetup: boolean }) {
           loading={s.isPending}
           value={d && usd(d.ownerRevenueUsd)}
           title={d && usdExact(d.ownerRevenueUsd)}
-          hint={d && `${plural(d.ownerRequests, "request")} paid · cost ${usd(d.ownerCostUsd)} · net ${usd(d.ownerNetUsd, true)}`}
+          hint={d && `${plural(d.ownerRequests, "request")} paid · cost ${usd(d.ownerCostUsd)}${d.ownerGasUsd ? ` (gas ${usd(d.ownerGasUsd)})` : ""} · net ${usd(d.ownerNetUsd, true)}`}
         />
         <Cell
           label="Capital provided"
