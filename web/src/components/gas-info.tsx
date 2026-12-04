@@ -14,7 +14,22 @@ function fmtHbar(v: string): string {
 }
 
 // Opens on mouse hover and on click or tap (touch has no hover); a click pins it open.
-export function GasInfo({ hbar, usdTotal, env, account }: { hbar: string; usdTotal: number; env: Env; account?: string }) {
+// One-time setup fees sit entirely in these categories.
+const SETUP_CATEGORIES = new Set(["hcs_topics", "account_setup"]);
+
+export function GasInfo({
+  hbar,
+  usdTotal,
+  env,
+  account,
+  excludeSetup = false,
+}: {
+  hbar: string;
+  usdTotal: number;
+  env: Env;
+  account?: string;
+  excludeSetup?: boolean;
+}) {
   const [hover, setHover] = useState(false);
   const [pinned, setPinned] = useState(false);
   const mouse = (fn: () => void) => (e: React.PointerEvent) => {
@@ -22,7 +37,7 @@ export function GasInfo({ hbar, usdTotal, env, account }: { hbar: string; usdTot
   };
   const open = hover || pinned;
   const details = useGasDetails(env, open);
-  const categories = details.data?.categories ?? [];
+  const categories = (details.data?.categories ?? []).filter((c) => !excludeSetup || !SETUP_CATEGORIES.has(c.key));
   return (
     <Popover
       open={open}

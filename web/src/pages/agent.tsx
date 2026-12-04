@@ -68,7 +68,7 @@ function Overview({ includeSetup }: { includeSetup: boolean }) {
             value={
               <>
                 {usd(gas)}
-                {gasHbar && <GasInfo hbar={gasHbar} usdTotal={gas} env={env} account={network?.account} />}
+                {gasHbar && <GasInfo hbar={gasHbar} usdTotal={gas} env={env} account={network?.account} excludeSetup={excl} />}
               </>
             }
             hint={excl ? `excl. setup ${usd(d!.setupGasUsd ?? 0)}` : "network fees paid, mainnet"}
