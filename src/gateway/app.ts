@@ -17,19 +17,23 @@ import { catalogQuote, type Quote } from "./quote.js";
 import { createRateLimiter } from "./ratelimit.js";
 import type { RefundSender } from "./refunds.js";
 import { UPSTREAM_TIMEOUT_MS, type UpstreamFn, type UpstreamResult } from "./upstream.js";
+import { refundTinybars } from "./hbar.js";
 import {
   flowFor,
   modelNetworks,
   networksWithAccount,
-  signedAmount,
+  signedPayment,
   takeUpfrontSettlement,
   type GatewayLocals,
+  type SignedPayment,
   type SettledPayment,
   type UpfrontSettlement,
 } from "./x402.js";
 
 export const REFUND_TX_HEADER = "X-Rhizo-Refund-Tx";
+/** In the paid asset's smallest unit: atomic USDC, or tinybars for HBAR. */
 export const REFUND_AMOUNT_HEADER = "X-Rhizo-Refund-Amount";
+export const REFUND_ASSET_HEADER = "X-Rhizo-Refund-Asset";
 
 // Persistence hooks for request rows; omitted in tests that do not need them.
 export type RequestRecorder = {
@@ -152,7 +156,8 @@ export function createApp(deps: AppDeps): Express {
   const quote = deps.quote ?? catalogQuote;
   const takeSettlement = deps.takeSettlement ?? takeUpfrontSettlement;
   const probeLimit = createRateLimiter(deps.unpaidMeteredPerMinute ?? 20, 60_000);
-  type Locals = GatewayLocals & { amountAtomic: bigint };
+  // amountAtomic is the USD price (atomic USDC) whatever the asset paid.
+  type Locals = GatewayLocals & { amountAtomic: bigint; paid?: SignedPayment };
 
   const validate: RequestHandler = async (req, res, next) => {
     const { body, model } = normalizeBody(req.body, validationNetworks);
@@ -188,6 +193,8 @@ export function createApp(deps: AppDeps): Express {
           payer: settled.payer ?? "",
           txId: settled.transaction,
           amountAtomic: locals.amountAtomic,
+          asset: locals.paid?.asset ?? "USDC",
+          nativeAtomic: locals.paid?.nativeAtomic ?? locals.amountAtomic,
           requestId: locals.requestId,
           model: locals.model.id,
           provider: locals.model.upstream,
@@ -248,7 +255,10 @@ export function createApp(deps: AppDeps): Express {
     const { body, model, requestId } = locals;
     const signature = req.header("payment-signature");
     const network = paidNetwork(signature) ?? modelNetworks(cfg, model)[0] ?? "testnet";
-    if (flowFor(model) === "authorization") locals.amountAtomic = signedAmount(signature) ?? (await quote(body, model, network));
+    if (flowFor(model) === "authorization") {
+      locals.paid = signedPayment(signature);
+      locals.amountAtomic = locals.paid?.usdAtomic ?? (await quote(body, model, network));
+    }
     const amountAtomic = locals.amountAtomic;
     record(() =>
       deps.requests?.start({ id: requestId, env: network, model: model.id, provider: model.upstream, priceAtomic: amountAtomic }),
@@ -290,13 +300,19 @@ export function createApp(deps: AppDeps): Express {
       openAiError(res, 503, "paid models are unavailable", "service_unavailable");
       return;
     }
-    const paid = signedAmount(signature) ?? settled.amountAtomic;
+    // Everything below is in USD (atomic USDC); an HBAR payment converts back to tinybars only for
+    // the refund, at the ratio it was paid at, so the customer's USD outcome matches a USDC payment.
+    const signed = signedPayment(signature) ?? { asset: "USDC", nativeAtomic: settled.amountAtomic, usdAtomic: settled.amountAtomic };
+    const hbar = signed.asset === "HBAR";
+    const paid = signed.usdAtomic;
+    const toNative = (usd: bigint) => (hbar ? refundTinybars(usd, paid, signed.nativeAtomic) : usd);
     let saleId: number;
     try {
       saleId = deps.sales.begin({
         env: settled.network,
         payer: settled.payer,
         paidAtomic: paid,
+        ...(hbar ? { asset: "HBAR" as const, paidNativeAtomic: signed.nativeAtomic } : {}),
         customerTx: settled.txId,
         requestId,
         model: model.id,
@@ -324,18 +340,21 @@ export function createApp(deps: AppDeps): Express {
     // Failures keep only the fixed fee; an upstream cost already incurred stays recorded on the sale.
     const spend = outcome.spend ?? { costAtomic: 0n };
     const { refundAtomic } = outcome.ok ? settleAmounts(paid, spend.costAtomic) : failureAmounts(paid);
+    const refundNative = toNative(refundAtomic);
     let refundTx: string | undefined;
     let owed = false;
-    if (refundAtomic > 0n) {
+    if (refundNative > 0n) {
       try {
         if (!deps.sendRefund) throw new Error("no refund sender configured");
-        refundTx = await deps.sendRefund(settled.network, settled.payer, refundAtomic);
+        refundTx = hbar
+          ? await deps.sendRefund(settled.network, settled.payer, refundNative, "HBAR")
+          : await deps.sendRefund(settled.network, settled.payer, refundNative);
       } catch (err) {
         owed = true;
         const txId = (err as { txId?: unknown } | null)?.txId;
         refundTx = typeof txId === "string" ? txId : undefined;
         console.error(
-          `[refund] ${settled.network} request=${requestId} to=${settled.payer} amount=${refundAtomic} failed (owed, tx ${refundTx ?? "none"}): ${err instanceof Error ? err.message : "unknown error"}`,
+          `[refund] ${settled.network} request=${requestId} to=${settled.payer} amount=${refundNative} ${signed.asset} failed (owed, tx ${refundTx ?? "none"}): ${err instanceof Error ? err.message : "unknown error"}`,
         );
       }
     }
@@ -344,6 +363,7 @@ export function createApp(deps: AppDeps): Express {
         upstreamCostAtomic: spend.costAtomic,
         upstreamTx: spend.tx,
         refundAtomic,
+        ...(hbar ? { refundNativeAtomic: refundNative } : {}),
         refundTx,
         owed,
         ...(spend.scheme ? { upstreamScheme: spend.scheme } : {}),
@@ -353,7 +373,10 @@ export function createApp(deps: AppDeps): Express {
         `[sale] request=${requestId} finalizing sale ${saleId} (customer tx ${settled.txId}, payer ${settled.payer}, paid ${paid}) failed: ${err instanceof Error ? err.message : "unknown error"}; outcome: upstream cost ${spend.costAtomic} tx ${spend.tx ?? "none"}, refund ${refundAtomic} tx ${refundTx ?? "none"}${owed ? " OWED" : ""}`,
       );
     }
-    if (refundAtomic > 0n) res.setHeader(REFUND_AMOUNT_HEADER, refundAtomic.toString());
+    if (refundNative > 0n) {
+      res.setHeader(REFUND_AMOUNT_HEADER, refundNative.toString());
+      res.setHeader(REFUND_ASSET_HEADER, signed.asset);
+    }
     if (refundTx && !owed) res.setHeader(REFUND_TX_HEADER, refundTx);
     reply(outcome);
   });

@@ -34,6 +34,8 @@ export type SaleFields = {
   refundExplorerUrl: string | null;
   margin: string | null;
   saleStatus: "pending" | "final" | "refund_owed" | null;
+  /** USD value of the payment; amount is in the paid asset (see db/sales.ts). */
+  paidUsd: string | null;
 };
 
 export type LedgerEntryInput = {
@@ -183,6 +185,7 @@ function toLedgerRow(r: any): LedgerRow {
     refundExplorerUrl: r.refund_explorer_url ?? null,
     margin: r.margin ?? null,
     saleStatus: r.sale_status ?? null,
+    paidUsd: r.paid_usd ?? null,
   };
 }
 

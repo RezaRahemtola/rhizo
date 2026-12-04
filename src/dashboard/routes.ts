@@ -89,6 +89,7 @@ function setupRow(it: GasItem, env: Env, id: number): SetupRow {
     refundExplorerUrl: null,
     margin: null,
     saleStatus: null,
+    paidUsd: null,
   };
 }
 

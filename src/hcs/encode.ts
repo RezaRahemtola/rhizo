@@ -40,7 +40,7 @@ function correctionRef(note: string | null): string | undefined {
   return note?.match(/\(was (\d+\.\d+\.\d+#\d+)\)/)?.[1];
 }
 
-// One message per paid request: customer payment, upstream cost (Base tx, or "computed" when the
+// One message per paid request: customer payment (with its asset and USD value when not USDC), upstream cost (Base tx, or "computed" when the
 // cost comes from usage and is not linked yet), refund and margin.
 // A sale cut off mid-request has no known cost: `uc` and `net` are omitted and `why` says so.
 function encodeSale(row: LedgerRow): string {
@@ -52,6 +52,9 @@ function encodeSale(row: LedgerRow): string {
     id: row.id,
     env: row.env,
     paid: row.amount,
+    // USDC sales omit both: paid and rf are USD. Otherwise paid and rf are in `asset` and usd is the paid USD value.
+    asset: row.asset === "USDC" ? undefined : row.asset,
+    usd: row.asset === "USDC" ? undefined : row.paidUsd,
     tx: row.txId,
     payer: row.counterparty,
     model: row.model,

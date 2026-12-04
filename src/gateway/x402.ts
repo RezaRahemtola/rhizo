@@ -7,13 +7,20 @@ import type { Config, Env } from "../config.js";
 import { createHollowChecker, hollowAccountMessage } from "./hollow.js";
 import { normalizeBody, type ChatBody } from "./pricing.js";
 import { catalogQuote, type Quote } from "./quote.js";
+import { HBAR_ASSET, usdToTinybars, type HbarRateSource } from "./hbar.js";
 import type { ModelSpec } from "./models.js";
+
+export type PaidAsset = "USDC" | "HBAR";
 
 export type SettledPayment = {
   network: Env;
   payer: string;
   txId: string;
+  /** USD value in atomic USDC; for HBAR, the USD price its tinybar amount was converted from. */
   amountAtomic: bigint;
+  asset: PaidAsset;
+  /** Amount in the paid asset's smallest unit (tinybars for HBAR). */
+  nativeAtomic: bigint;
   requestId: string;
   model: string;
   provider: string;
@@ -59,12 +66,25 @@ export function takeUpfrontSettlement(paymentSignatureHeader: string | undefined
   return s;
 }
 
-/** Amount the client signed for, from its PAYMENT-SIGNATURE header. */
-export function signedAmount(paymentSignatureHeader: string | undefined): bigint | undefined {
+/** Extra field of an HBAR offer: the USD price (atomic USDC) its tinybar amount was converted from. */
+export const USD_EXTRA = "usdAtomic";
+
+export type SignedPayment = { asset: PaidAsset; nativeAtomic: bigint; usdAtomic: bigint };
+
+/**
+ * What the client signed for, from its PAYMENT-SIGNATURE header. Trustworthy only after the payment
+ * middleware matched it against an offer (the match covers the USD extra of HBAR offers).
+ */
+export function signedPayment(paymentSignatureHeader: string | undefined): SignedPayment | undefined {
   if (!paymentSignatureHeader) return undefined;
   try {
-    const amount = decodePaymentSignatureHeader(paymentSignatureHeader).accepted?.amount;
-    return typeof amount === "string" && /^\d+$/.test(amount) ? BigInt(amount) : undefined;
+    const accepted = decodePaymentSignatureHeader(paymentSignatureHeader).accepted;
+    const amount = accepted?.amount;
+    if (typeof amount !== "string" || !/^\d+$/.test(amount)) return undefined;
+    if (accepted.asset !== HBAR_ASSET) return { asset: "USDC", nativeAtomic: BigInt(amount), usdAtomic: BigInt(amount) };
+    const usd = accepted.extra?.[USD_EXTRA];
+    if (typeof usd !== "string" || !/^\d+$/.test(usd)) return undefined;
+    return { asset: "HBAR", nativeAtomic: BigInt(amount), usdAtomic: BigInt(usd) };
   } catch {
     return undefined;
   }
@@ -136,6 +156,7 @@ async function buildDispatchUnsafe(
   configured: Env[],
   facilitators: Partial<Record<Env, FacilitatorClient>>,
   quote: Quote,
+  hbarRate: HbarRateSource | undefined,
 ): Promise<Dispatch> {
   const server = new x402ResourceServer(
     configured.map((n) => facilitators[n] ?? new HTTPFacilitatorClient({ url: FACILITATOR_URL[n] })),
@@ -161,20 +182,30 @@ async function buildDispatchUnsafe(
   const available = configured.filter((n) => server.getSupportedKind(2, CAIP2[n], "exact") !== undefined);
 
   const bySet = new Map<string, RequestHandler>();
-  for (const set of subsets(available)) for (const flow of ["authorization", "upfront"] as const) {
-    const accepts = set.map((n) => ({
-      scheme: "exact",
-      network: CAIP2[n],
-      payTo: cfg.hedera[n]!.account,
-      ...(flow === "upfront" ? { extra: { paymentFlow: "upfront" } } : {}),
-      price: async (ctx: { adapter: { getBody?(): unknown } }) => {
-        // The body was already validated and quoted by app.ts; normalizing again is idempotent.
-        const { body, model } = normalizeBody(ctx.adapter.getBody?.(), n);
-        return { amount: (await quote(body, model, n)).toString(), asset: USDC_ID[n] };
-      },
-    }));
+  const variants: PaidAsset[][] = hbarRate ? [["USDC"], ["USDC", "HBAR"]] : [["USDC"]];
+  for (const set of subsets(available)) for (const flow of ["authorization", "upfront"] as const) for (const assets of variants) {
+    // USDC offers come first: a default x402 client takes the first offer it supports, so HBAR is opt-in.
+    const accepts = assets.flatMap((asset) =>
+      set.map((n) => ({
+        scheme: "exact",
+        network: CAIP2[n],
+        payTo: cfg.hedera[n]!.account,
+        ...(flow === "upfront" ? { extra: { paymentFlow: "upfront" } } : {}),
+        price: async (ctx: { adapter: { getBody?(): unknown } }) => {
+          // The body was already validated and quoted by app.ts; normalizing again is idempotent.
+          const { body, model } = normalizeBody(ctx.adapter.getBody?.(), n);
+          const usd = await quote(body, model, n);
+          if (asset === "USDC") return { amount: usd.toString(), asset: USDC_ID[n] };
+          // peek never fetches: the 402 and the paid retry convert at the same cached rate, so the
+          // signed amount matches the offer. The dispatcher only picks this variant with a fresh rate.
+          const rate = hbarRate!.peek();
+          if (!rate) throw new Error("HBAR rate unavailable");
+          return { amount: usdToTinybars(usd, rate).toString(), asset: HBAR_ASSET, extra: { [USD_EXTRA]: usd.toString() } };
+        },
+      })),
+    );
     bySet.set(
-      `${flow}:${set.join(",")}`,
+      `${flow}:${assets.join("+")}:${set.join(",")}`,
       paymentMiddleware(
         { "POST /v1/chat/completions": { accepts, description: "OpenAI-compatible chat completion", mimeType: "application/json" } },
         server,
@@ -193,9 +224,10 @@ async function buildDispatch(
   configured: Env[],
   facilitators: Partial<Record<Env, FacilitatorClient>>,
   quote: Quote,
+  hbarRate: HbarRateSource | undefined,
 ): Promise<Dispatch> {
   try {
-    return await buildDispatchUnsafe(cfg, configured, facilitators, quote);
+    return await buildDispatchUnsafe(cfg, configured, facilitators, quote, hbarRate);
   } catch (err) {
     console.error(`[x402] building payment middleware failed: ${err instanceof Error ? err.message : "unknown error"}`);
     return { available: [], bySet: new Map() };
@@ -208,11 +240,13 @@ export async function buildPaymentMiddleware(
   cfg: Config,
   facilitators: Partial<Record<Env, FacilitatorClient>> = {},
   quote: Quote = catalogQuote,
+  /** Enables HBAR offers next to USDC while the rate is available. */
+  hbarRate?: HbarRateSource,
 ): Promise<RequestHandler & { stop: () => void }> {
   const configured = networksWithAccount(cfg).sort((a, b) => NETWORK_ORDER.indexOf(a) - NETWORK_ORDER.indexOf(b));
   if (configured.length === 0) throw new Error("no enabled network has a Hedera account configured");
 
-  let current = await buildDispatch(cfg, configured, facilitators, quote);
+  let current = await buildDispatch(cfg, configured, facilitators, quote, hbarRate);
   for (const n of configured.filter((c) => !current.available.includes(c))) {
     console.error(`[x402] ${CAIP2[n]} unavailable via ${FACILITATOR_URL[n]}; retrying every ${FACILITATOR_RETRY_MS / 1000}s`);
   }
@@ -222,7 +256,7 @@ export async function buildPaymentMiddleware(
   const schedule = () => {
     if (stopped || current.available.length === configured.length) return;
     timer = setTimeout(async () => {
-      const fresh = await buildDispatch(cfg, configured, facilitators, quote);
+      const fresh = await buildDispatch(cfg, configured, facilitators, quote, hbarRate);
       if (
         fresh.available.length > current.available.length &&
         current.available.every((n) => fresh.available.includes(n))
@@ -236,11 +270,13 @@ export async function buildPaymentMiddleware(
   };
   schedule();
 
-  const handler: RequestHandler = (req, res, next) => {
+  const handler: RequestHandler = async (req, res, next) => {
     const { available, bySet } = current;
     const model = (res.locals as Partial<GatewayLocals>).model;
     const set = available.filter((n) => !model || model.networks.includes(n));
-    const mw = bySet.get(`${model ? flowFor(model) : "authorization"}:${set.join(",")}`);
+    // Without a fresh rate only USDC is offered, never a stale HBAR price.
+    const assets = hbarRate && (await hbarRate.get()) ? "USDC+HBAR" : "USDC";
+    const mw = bySet.get(`${model ? flowFor(model) : "authorization"}:${assets}:${set.join(",")}`);
     if (!mw) {
       res.status(503).json({ error: { message: "no payment network available for this model", type: "service_unavailable" } });
       return;

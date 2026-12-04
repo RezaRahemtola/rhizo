@@ -1,13 +1,13 @@
-import { AccountId, Client, TransferTransaction } from "@hiero-ledger/sdk";
+import { AccountId, Client, Hbar, TransferTransaction } from "@hiero-ledger/sdk";
 import type { Config, Env } from "../config.js";
 import { hederaClient } from "../hcs/client.js";
-import { USDC_ID } from "./x402.js";
+import { USDC_ID, type PaidAsset } from "./x402.js";
 
 /**
  * Returns the transaction id. Errors thrown after the transaction id was fixed carry it as `txId`:
  * the transfer may still have gone through, so a retry must check that receipt first.
  */
-export type RefundSender = (env: Env, to: string, amountAtomic: bigint) => Promise<string>;
+export type RefundSender = (env: Env, to: string, amountAtomic: bigint, asset?: PaidAsset) => Promise<string>;
 
 type Submittable<C> = {
   transactionId: { toString(): string } | null;
@@ -35,10 +35,13 @@ export async function executeTransfer<C>(tx: Submittable<C>, client: C): Promise
   }
 }
 
-/** USDC transfers from the network's payTo account; one Hedera client per network, created on first use. */
+/**
+ * USDC (atomic) or HBAR (tinybars) transfers from the network's payTo account; one Hedera client per
+ * network, created on first use.
+ */
 export function createRefundSender(cfg: Pick<Config, "hedera" | "agentKey">): { send: RefundSender; close: () => void } {
   const clients = new Map<Env, Client>();
-  const send: RefundSender = async (env, to, amountAtomic) => {
+  const send: RefundSender = async (env, to, amountAtomic, asset = "USDC") => {
     const from = cfg.hedera[env]?.account;
     if (!from) throw new Error(`no hedera account for ${env}`);
     if (!/^\d+\.\d+\.\d+$/.test(to)) throw new Error(`refund recipient is not a Hedera account id: ${to}`);
@@ -47,12 +50,17 @@ export function createRefundSender(cfg: Pick<Config, "hedera" | "agentKey">): { 
       client = hederaClient(env, from, cfg.agentKey);
       clients.set(env, client);
     }
+    if (amountAtomic <= 0n) throw new Error(`refund amount must be positive: ${amountAtomic}`);
     const amount = Number(amountAtomic);
-    const tx = new TransferTransaction()
-      .addTokenTransfer(USDC_ID[env], AccountId.fromString(from), -amount)
-      .addTokenTransfer(USDC_ID[env], AccountId.fromString(to), amount)
-      .freezeWith(client);
-    return executeTransfer(tx, client);
+    const tx =
+      asset === "HBAR"
+        ? new TransferTransaction()
+            .addHbarTransfer(AccountId.fromString(from), Hbar.fromTinybars((-amountAtomic).toString()))
+            .addHbarTransfer(AccountId.fromString(to), Hbar.fromTinybars(amountAtomic.toString()))
+        : new TransferTransaction()
+            .addTokenTransfer(USDC_ID[env], AccountId.fromString(from), -amount)
+            .addTokenTransfer(USDC_ID[env], AccountId.fromString(to), amount);
+    return executeTransfer(tx.freezeWith(client), client);
   };
   return { send, close: () => clients.forEach((c) => c.close()) };
 }

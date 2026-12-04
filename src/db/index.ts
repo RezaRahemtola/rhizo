@@ -30,6 +30,7 @@ export function openDb(path: string): Db {
     "refund_explorer_url",
     "margin",
     "sale_status",
+    "paid_usd",
   ]) {
     addColumnIfMissing(db, "ledger_entries", col, "TEXT");
   }

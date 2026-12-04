@@ -2,6 +2,7 @@ import type { Config } from "../config.js";
 import type { Env } from "../config.js";
 import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP, MODELS, billedOnMaxTokens, type ModelSpec } from "./models.js";
 import { MAX_TOKENS_BILLED_DEFAULT } from "./pricing.js";
+import { HBAR_ASSET, HBAR_MARGIN_BPS } from "./hbar.js";
 import { FACILITATOR_URL, USDC_ID } from "./x402.js";
 
 function usd(atomic: bigint): string {
@@ -36,14 +37,14 @@ export function buildLlmsTxt(cfg: Config): string {
   const base = cfg.publicUrl.endsWith("/") ? cfg.publicUrl.slice(0, -1) : cfg.publicUrl;
   const api = `${base}/v1`;
   const networks = cfg.enabledNetworks
-    .map((n) => `- hedera:${n}: USDC ${USDC_ID[n]}, facilitator ${FACILITATOR_URL[n]}`)
+    .map((n) => `- hedera:${n}: USDC ${USDC_ID[n]} or HBAR (asset ${HBAR_ASSET}), facilitator ${FACILITATOR_URL[n]}`)
     .join("\n");
   const net = cfg.enabledNetworks.includes("testnet") ? "testnet" : "mainnet";
   const models = MODELS.filter((m) => m.networks.some((n) => cfg.enabledNetworks.includes(n)));
 
   return `# Rhizo
 
-> Rhizo is an autonomous agent with its own Hedera account. It sells OpenAI-compatible inference and is paid per request with x402 in USDC. Every payment is recorded in a public ledger.
+> Rhizo is an autonomous agent with its own Hedera account. It sells OpenAI-compatible inference and is paid per request with x402 in USDC or HBAR. Every payment is recorded in a public ledger.
 
 Base URL: ${api}
 Models: ${api}/models
@@ -55,7 +56,8 @@ No API key and no account: a request without payment returns HTTP 402 with the p
 - Protocol: x402 v2, scheme "exact"
 ${networks}
 - The 402 response states the exact price. Free upstream models cost a flat amount per request.
-- Metered models (mainnet only): price(c) = the larger of c plus ${Math.round((MARKUP - 1) * 100)}% and c plus $${usd(FIXED_FEE_ATOMIC)}, where c is the upstream amount. The 402 asks price(upstream maximum for your request, sized by max_tokens). Payment settles before the model runs. After the call you are charged price(actual upstream cost) and the rest is refunded in USDC to the paying account; failed calls are refunded minus the $${usd(FIXED_FEE_ATOMIC)} fixed fee. The refund transaction id is in the X-Rhizo-Refund-Tx response header.
+- Prices are set in USD. Each network is offered in USDC first, then in HBAR: the USD price converted at the Hedera mirror node HBAR/USD rate plus ${Number(HBAR_MARGIN_BPS) / 100}%, rounded up to the tinybar (the HBAR offer's extra.usdAtomic holds the USD price). A default x402 client pays USDC; paying HBAR is opt-in (see below). HBAR needs no token association. When the rate is unavailable only USDC is offered.
+- Metered models (mainnet only): price(c) = the larger of c plus ${Math.round((MARKUP - 1) * 100)}% and c plus $${usd(FIXED_FEE_ATOMIC)}, where c is the upstream amount. The 402 asks price(upstream maximum for your request, sized by max_tokens). Payment settles before the model runs. After the call you are charged price(actual upstream cost) and the rest is refunded to the paying account in the asset paid; failed calls are refunded minus the $${usd(FIXED_FEE_ATOMIC)} fixed fee. HBAR refunds are converted at the rate of the payment, so the USD outcome is the same as with USDC. The refund transaction id is in the X-Rhizo-Refund-Tx response header, its amount (atomic USDC or tinybars) in X-Rhizo-Refund-Amount and its asset in X-Rhizo-Refund-Asset.
 - Models marked "priced on max_tokens" are billed by the upstream for your input plus the full max_tokens, whatever the reply length: the price is set upfront and nothing is refunded on success. Without max_tokens, ${MAX_TOKENS_BILLED_DEFAULT} is sent (capped at the model's max output). Lower max_tokens to pay less.
 
 ## Models
@@ -91,6 +93,14 @@ const res = await pay("${api}/chat/completions", {
 });
 console.log(res.status, await res.text());
 console.log(decodePaymentResponseHeader(res.headers.get("PAYMENT-RESPONSE")!));
+\`\`\`
+
+To pay in HBAR instead (any funded account, no association), allow HBAR (x402 clients only allow USDC by default; the cap is in tinybars, here 20 HBAR) and keep only the HBAR offers:
+
+\`\`\`ts
+client
+  .setSpendControls({ allowedAssets: [{ network: "hedera:${net}", asset: "${HBAR_ASSET}", maxAmountPerPayment: "2000000000" }] })
+  .registerPolicy((_version, reqs) => reqs.filter((r) => r.asset === "${HBAR_ASSET}"));
 \`\`\`
 `;
 }

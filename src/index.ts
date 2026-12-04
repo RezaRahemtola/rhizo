@@ -15,6 +15,7 @@ import { startPublisher } from "./hcs/publisher.js";
 import { createApp } from "./gateway/app.js";
 import { startCatalogSync } from "./gateway/catalog-sync.js";
 import { createQuoter } from "./gateway/quote.js";
+import { createHbarRateSource } from "./gateway/hbar.js";
 import { createRefundSender } from "./gateway/refunds.js";
 import { callUpstream, probeUpstreamPrice } from "./gateway/upstream.js";
 import { buildPaymentMiddleware } from "./gateway/x402.js";
@@ -30,7 +31,7 @@ void backfillCapitalRows({ db, baseRpcUrl: cfg.baseRpcUrl }).catch(() => {});
 // Nothing is in flight at boot: any pending sale was cut off by a crash or restart.
 for (const s of markPendingSalesOwed(db)) {
   console.error(
-    `[sale] INTERRUPTED sale id=${s.id} ${s.env} customer tx ${s.txId} payer ${s.payer} paid ${s.amount} USDC at ${s.ts}: marked refund_owed, cost unknown. Check the agent account for a refund to ${s.payer} after ${s.ts} before paying it.`,
+    `[sale] INTERRUPTED sale id=${s.id} ${s.env} customer tx ${s.txId} payer ${s.payer} paid ${s.amount} ${s.asset} at ${s.ts}: marked refund_owed, cost unknown. Check the agent account for a refund to ${s.payer} after ${s.ts} before paying it.`,
   );
 }
 const quote = createQuoter({ probe: (model, body) => probeUpstreamPrice(cfg, model, body) });
@@ -41,7 +42,7 @@ const gas = mainnetAccount ? createGasTracker({ account: mainnetAccount, ledgerT
 void gas?.refresh();
 const baseWallet = cfg.enabledNetworks.includes("mainnet") ? baseAccount(cfg) : undefined;
 const baseBalance = baseWallet && createBaseBalanceReader({ address: baseWallet.address, publicClient: baseWallet.publicClient });
-const payment = await buildPaymentMiddleware(cfg, {}, quote);
+const payment = await buildPaymentMiddleware(cfg, {}, quote, createHbarRateSource());
 const app = createApp({
   cfg,
   db,
@@ -71,6 +72,7 @@ const app = createApp({
       env: e.network,
       payer: e.payer,
       paidAtomic: e.amountAtomic,
+      ...(e.asset === "HBAR" ? { asset: "HBAR" as const, paidNativeAtomic: e.nativeAtomic } : {}),
       customerTx: e.txId,
       requestId: e.requestId,
       model: e.model,
@@ -78,7 +80,7 @@ const app = createApp({
       owner: isOwner(cfg.ownerAddresses, e.payer),
     });
     updateRequest(db, e.requestId, { payer: e.payer, settleTx: e.txId });
-    console.log(`[settled] ${e.network} request=${e.requestId} payer=${e.payer} tx=${e.txId} amount=${e.amountAtomic}`);
+    console.log(`[settled] ${e.network} request=${e.requestId} payer=${e.payer} tx=${e.txId} amount=${e.nativeAtomic} ${e.asset}`);
   },
 });
 

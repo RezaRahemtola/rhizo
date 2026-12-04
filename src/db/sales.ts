@@ -2,6 +2,7 @@ import type { Env } from "../config.js";
 import { basescanTx, hashscanTx } from "../explorer.js";
 import { OWNER_PAYMENT_NOTE } from "./capital.js";
 import type { Db } from "./index.js";
+import { formatHbar } from "../gateway/hbar.js";
 import { formatUsdc } from "./ledger.js";
 
 /**
@@ -9,13 +10,20 @@ import { formatUsdc } from "./ledger.js";
  * payment, the upstream cost, the refund and the margin. Metered sales are inserted `pending` before
  * the upstream call and finalized after the refund; only non-pending sales are published to HCS.
  * Columns: amount = paid, usd_value = paid - refund, tx_id = customer payment, counterparty = payer.
+ * amount and refund_amount are in the paid asset (USDC or HBAR); paid_usd, usd_value, upstream_cost and
+ * margin are USD. An HBAR payment is valued at the USD price it was converted from (its locked rate).
  */
 export type SaleStatus = "pending" | "final" | "refund_owed";
 
 export type SaleStart = {
   env: Env;
   payer: string;
+  /** USD value, atomic USDC. */
   paidAtomic: bigint;
+  /** Defaults to USDC. */
+  asset?: "USDC" | "HBAR";
+  /** Tinybars; required for HBAR. */
+  paidNativeAtomic?: bigint;
   customerTx: string;
   requestId: string;
   model: string;
@@ -27,7 +35,10 @@ export type SaleFinal = {
   upstreamCostAtomic: bigint;
   /** Base transaction of the upstream payment; absent when the cost is computed (link pending). */
   upstreamTx?: string;
+  /** USD, atomic USDC. */
   refundAtomic: bigint;
+  /** Tinybars actually refunded; required for HBAR sales. */
+  refundNativeAtomic?: bigint;
   refundTx?: string;
   /** The refund transfer failed; the amount is owed (refundTx, when set, may still have landed). */
   owed?: boolean;
@@ -46,23 +57,33 @@ export class SaleReplayError extends Error {
 
 const LEGACY_PAYMENT_KINDS = "('revenue', 'owner_revenue', 'sale', 'owner_sale')";
 
+function nativeAmounts(s: SaleStart): { asset: "USDC" | "HBAR"; format: (n: bigint) => string; paid: bigint } {
+  if (s.asset !== "HBAR") return { asset: "USDC", format: formatUsdc, paid: s.paidAtomic };
+  if (s.paidNativeAtomic === undefined) throw new Error("HBAR sale without its tinybar amount");
+  return { asset: "HBAR", format: formatHbar, paid: s.paidNativeAtomic };
+}
+
 function insertSale(db: Db, s: SaleStart, status: SaleStatus, final?: SaleFinal): number {
+  const native = nativeAmounts(s);
   const refund = final?.refundAtomic ?? s.paidAtomic;
+  const refundNative = native.asset === "USDC" ? refund : (final?.refundNativeAtomic ?? (final ? 0n : native.paid));
   const cost = final?.upstreamCostAtomic ?? 0n;
   const r = db
     .prepare(
       `INSERT INTO ledger_entries
-         (ts, env, kind, chain, asset, amount, usd_value, counterparty, tx_id, explorer_url, link_status, request_id, note,
+         (ts, env, kind, chain, asset, amount, paid_usd, usd_value, counterparty, tx_id, explorer_url, link_status, request_id, note,
           model, upstream_provider, upstream_cost, upstream_tx, upstream_explorer_url, upstream_link,
           refund_amount, refund_tx, refund_explorer_url, margin, sale_status)
-       VALUES (@ts, @env, @kind, 'hedera', 'USDC', @amount, @usdValue, @payer, @tx, @explorer, @link, @requestId, @note,
+       VALUES (@ts, @env, @kind, 'hedera', @asset, @amount, @paidUsd, @usdValue, @payer, @tx, @explorer, @link, @requestId, @note,
           @model, @provider, @cost, @upTx, @upUrl, @upLink, @refund, @refundTx, @refundUrl, @margin, @status)`,
     )
     .run({
       ts: new Date().toISOString(),
       env: s.env,
       kind: s.owner ? "owner_sale" : "sale",
-      amount: formatUsdc(s.paidAtomic),
+      asset: native.asset,
+      amount: native.format(native.paid),
+      paidUsd: formatUsdc(s.paidAtomic),
       usdValue: Number(formatUsdc(s.paidAtomic - refund)),
       payer: s.payer,
       tx: s.customerTx,
@@ -76,7 +97,7 @@ function insertSale(db: Db, s: SaleStart, status: SaleStatus, final?: SaleFinal)
       upTx: final?.upstreamTx ?? null,
       upUrl: final?.upstreamTx ? basescanTx(final.upstreamTx) : null,
       upLink: cost === 0n ? null : final?.upstreamTx ? "linked" : "pending",
-      refund: formatUsdc(refund),
+      refund: native.format(refundNative),
       refundTx: final?.refundTx ?? null,
       refundUrl: final?.refundTx ? hashscanTx(s.env, final.refundTx) : null,
       margin: formatUsdc(s.paidAtomic - refund - cost),
@@ -99,9 +120,14 @@ export function beginSale(db: Db, s: SaleStart): number {
 }
 
 export function finalizeSale(db: Db, id: number, f: SaleFinal): void {
-  const row = db.prepare(`SELECT env, amount FROM ledger_entries WHERE id = ?`).get(id) as { env: Env; amount: string } | undefined;
+  const row = db.prepare(`SELECT env, asset, amount, paid_usd FROM ledger_entries WHERE id = ?`).get(id) as
+    | { env: Env; asset: string; amount: string; paid_usd: string | null }
+    | undefined;
   if (!row) throw new Error(`sale ${id} not found`);
-  const paid = BigInt(row.amount.replace(".", ""));
+  const hbar = row.asset === "HBAR";
+  if (hbar && (row.paid_usd === null || f.refundNativeAtomic === undefined)) throw new Error(`HBAR sale ${id} needs paid_usd and refundNativeAtomic`);
+  const paid = BigInt((row.paid_usd ?? row.amount).replace(".", ""));
+  const refundShown = hbar ? formatHbar(f.refundNativeAtomic!) : formatUsdc(f.refundAtomic);
   const linked = f.upstreamCostAtomic === 0n || f.upstreamTx !== undefined;
   const note = f.upstreamScheme ? upstreamSchemeNote(f.upstreamScheme) : null;
   db.prepare(
@@ -116,7 +142,7 @@ export function finalizeSale(db: Db, id: number, f: SaleFinal): void {
     f.upstreamTx ?? null,
     f.upstreamTx ? basescanTx(f.upstreamTx) : null,
     f.upstreamCostAtomic === 0n ? null : linked ? "linked" : "pending",
-    formatUsdc(f.refundAtomic),
+    refundShown,
     f.refundTx ?? null,
     f.refundTx ? hashscanTx(row.env, f.refundTx) : null,
     formatUsdc(paid - f.refundAtomic - f.upstreamCostAtomic),
@@ -133,7 +159,7 @@ export function recordFlatSale(db: Db, s: SaleStart): number {
   return insertSale(db, s, "final", { upstreamCostAtomic: 0n, refundAtomic: 0n });
 }
 
-export type StaleSale = { id: number; ts: string; env: Env; txId: string; payer: string; amount: string };
+export type StaleSale = { id: number; ts: string; env: Env; txId: string; payer: string; asset: string; amount: string };
 
 export const COST_UNKNOWN_NOTE = "cost unknown";
 
@@ -146,7 +172,7 @@ export function markPendingSalesOwed(db: Db): StaleSale[] {
   return db.transaction(() => {
     const rows = db
       .prepare(
-        `SELECT id, ts, env, tx_id AS txId, counterparty AS payer, amount FROM ledger_entries
+        `SELECT id, ts, env, tx_id AS txId, counterparty AS payer, asset, amount FROM ledger_entries
          WHERE kind IN ('sale', 'owner_sale') AND sale_status = 'pending'`,
       )
       .all() as StaleSale[];

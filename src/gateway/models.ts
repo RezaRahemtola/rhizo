@@ -1,4 +1,5 @@
 import type { Env } from "../config.js";
+import { HBAR_MARGIN_BPS } from "./hbar.js";
 
 // Prices are USD per token as the upstream bills them.
 export type ModelSpec = {
@@ -1026,6 +1027,9 @@ export function toOpenRouterModel(m: ModelSpec, networks: readonly Env[] = m.net
     // Extension field, not part of the OpenRouter schema.
     rhizo: {
       networks: listed,
+      // Prices are USD. HBAR offers convert them at the mirror node HBAR/USD rate plus hbar_margin.
+      payment_assets: ["USDC", "HBAR"],
+      hbar_margin: (Number(HBAR_MARGIN_BPS) / 10_000).toString(),
       ...(m.billing === "flat"
         ? { request_by_network: byNetwork }
         : { min_fee: usdString(FIXED_FEE_ATOMIC), upstream_billing: m.upstreamBilling ?? "usage" }),

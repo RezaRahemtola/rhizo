@@ -1,8 +1,10 @@
 # Rhizo
 
-Rhizo is an autonomous agent with its own Hedera account. It sells OpenAI-compatible inference and is paid per request with x402 in USDC. Every payment is recorded in a public ledger.
+Rhizo is an autonomous agent with its own Hedera account. It sells OpenAI-compatible inference and is paid per request with x402 in USDC or HBAR. Every payment is recorded in a public ledger.
 
-Prices, in USDC with the x402 `exact` scheme: free BlockRun models cost a flat $0.002 per request on Hedera testnet (token `0.0.429274`, facilitator `https://x402.org/facilitator`) and $0.003 on mainnet (token `0.0.456858`, facilitator `https://api.blocky402.com`). Paid models (mainnet only, served by BlockRun or LibertAI) cost price(c) = the larger of c plus 20% and c plus $0.003, where c is the upstream amount: the 402 asks price(upstream maximum for the request), and after the call the customer is charged price(actual upstream cost) and the rest is refunded in USDC (transaction id in the `X-Rhizo-Refund-Tx` response header). Failed calls are refunded minus the $0.003 fixed fee. Most non-Claude BlockRun models (OpenAI, Google, xAI and others; `rhizo.upstream_billing: "max_tokens"` in `/v1/models`) are billed upstream on max_tokens: their price counts the input plus the full max_tokens, is set upfront and is not refunded on success (Rhizo sends max_tokens 4096 when the request has none). Lower max_tokens to pay less. The ledger notes the upstream x402 scheme (`upto` or `exact`) of each sale.
+Prices, in USDC with the x402 `exact` scheme: free BlockRun models cost a flat $0.002 per request on Hedera testnet (token `0.0.429274`, facilitator `https://x402.org/facilitator`) and $0.003 on mainnet (token `0.0.456858`, facilitator `https://api.blocky402.com`). Paid models (mainnet only, served by BlockRun or LibertAI) cost price(c) = the larger of c plus 20% and c plus $0.003, where c is the upstream amount: the 402 asks price(upstream maximum for the request), and after the call the customer is charged price(actual upstream cost) and the rest is refunded in the asset paid (transaction id in the `X-Rhizo-Refund-Tx` response header, amount in `X-Rhizo-Refund-Amount`, asset in `X-Rhizo-Refund-Asset`). Failed calls are refunded minus the $0.003 fixed fee. Most non-Claude BlockRun models (OpenAI, Google, xAI and others; `rhizo.upstream_billing: "max_tokens"` in `/v1/models`) are billed upstream on max_tokens: their price counts the input plus the full max_tokens, is set upfront and is not refunded on success (Rhizo sends max_tokens 4096 when the request has none). Lower max_tokens to pay less. The ledger notes the upstream x402 scheme (`upto` or `exact`) of each sale.
+
+HBAR: every 402 also offers native HBAR (asset `0.0.0`) after the USDC offers, on both networks. Its amount is the USD price converted at the Hedera mirror node HBAR/USD rate (cached 60 s) plus 2%, rounded up to the tinybar; the offer's `extra.usdAtomic` holds the USD price. When the rate cannot be fetched only USDC is offered. HBAR refunds use the HBAR/USD ratio of the payment, so the USD outcome is the same as with USDC. HBAR sales are recorded with asset `HBAR`, `amount` and `refund_amount` in HBAR, `paid_usd` the USD price; revenue, costs and margin stay in USD, and the HCS message adds `asset` and `usd`.
 
 Each paid request is one ledger row of kind `sale` (`owner_sale` for payments from the owner's own accounts) holding the customer payment, the upstream cost and its Base transaction, the refund and the net margin; it is published to HCS once, when final. Revenue counts external sales (paid minus refund); owner sales are shown separately and excluded from revenue and net. Rows written before sales existed (`revenue`, `owner_revenue`, `refund`, `upstream_cost`) are still read. Money the owner puts into agent wallets is capital (`capital_in`, `capital_out`), never revenue, costs or P&L. Record manual funding with `pnpm tsx scripts/record-capital.ts --env mainnet --chain base --asset USDC --amount 10 --tx <hash> --note "initial funding" --direction in`.
 
@@ -43,10 +45,18 @@ console.log(res.status, await res.text());
 console.log(decodePaymentResponseHeader(res.headers.get("PAYMENT-RESPONSE")!));
 ```
 
+A default client pays USDC. To pay in HBAR (no token association needed), allow HBAR, which x402 clients reject by default (cap in tinybars, here 20 HBAR), and keep only the HBAR offers:
+
+```ts
+client
+  .setSpendControls({ allowedAssets: [{ network: "hedera:testnet", asset: "0.0.0", maxAmountPerPayment: "2000000000" }] })
+  .registerPolicy((_version, reqs) => reqs.filter((r) => r.asset === "0.0.0"));
+```
+
 The same flow is in `scripts/pay.ts`:
 
 ```sh
-CLIENT_ACCOUNT=0.0.x CLIENT_PRIVATE_KEY=<hex ECDSA key> RHIZO_URL=https://api.rhizo.reza.dev pnpm tsx scripts/pay.ts
+CLIENT_ACCOUNT=0.0.x CLIENT_PRIVATE_KEY=<hex ECDSA key> RHIZO_URL=https://api.rhizo.reza.dev pnpm tsx scripts/pay.ts  # ASSET=HBAR to pay in HBAR, MAX_TOKENS=n to cap the reply
 ```
 
 ## Configuration

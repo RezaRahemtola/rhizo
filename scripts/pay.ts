@@ -10,6 +10,12 @@ const network = process.env.NETWORK === "mainnet" ? "hedera:mainnet" : "hedera:t
 
 const signer = createClientHederaSigner(id, PrivateKey.fromStringECDSA(key), { network });
 const client = new x402Client().register(network, new ExactHederaScheme(signer));
+// ASSET=HBAR pays in HBAR; the default takes the first offer, USDC.
+if (process.env.ASSET === "HBAR") {
+  client
+    .setSpendControls({ allowedAssets: [{ network, asset: "0.0.0", maxAmountPerPayment: "2000000000" }] })
+    .registerPolicy((_v, reqs) => reqs.filter((r) => r.asset === "0.0.0"));
+}
 const pay = wrapFetchWithPayment(fetch, client);
 
 const res = await pay(`${url}/v1/chat/completions`, {
@@ -18,6 +24,7 @@ const res = await pay(`${url}/v1/chat/completions`, {
   body: JSON.stringify({
     model: process.env.MODEL ?? "nvidia/nemotron-3-super-120b",
     messages: [{ role: "user", content: process.env.PROMPT ?? "Say hi in 5 words." }],
+    ...(process.env.MAX_TOKENS ? { max_tokens: Number(process.env.MAX_TOKENS) } : {}),
   }),
 });
 
@@ -32,7 +39,7 @@ const header = res.headers.get("PAYMENT-RESPONSE");
 const settled = header ? decodePaymentResponseHeader(header) : null;
 console.log("PAYMENT-RESPONSE:", settled);
 const refundTx = res.headers.get("X-Rhizo-Refund-Tx");
-if (refundTx) console.log(`refund: ${res.headers.get("X-Rhizo-Refund-Amount")} atomic, tx ${refundTx}`);
+if (refundTx) console.log(`refund: ${res.headers.get("X-Rhizo-Refund-Amount")} ${res.headers.get("X-Rhizo-Refund-Asset") === "HBAR" ? "tinybars" : "atomic USDC"}, tx ${refundTx}`);
 if (settled?.transaction) {
   const [acct, ts] = settled.transaction.split("@");
   console.log(`hashscan: https://hashscan.io/${network.slice(7)}/transaction/${acct}-${ts?.replace(".", "-")}`);

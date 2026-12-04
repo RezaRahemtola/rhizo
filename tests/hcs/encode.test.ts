@@ -32,6 +32,7 @@ const ledger: LedgerRow = {
   refundExplorerUrl: null,
   margin: null,
   saleStatus: null,
+  paidUsd: null,
 };
 
 const decision: DecisionRow = {
