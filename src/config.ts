@@ -19,7 +19,8 @@ export type Config = {
   agentModel: string;
   /** Paid model the agent escalates to; only it may propose swaps that run. */
   agentEscalationModel: string;
-  agent: { enabled: boolean; dryRun: boolean; intervalMs: number; maxSteps: number };
+  /** `networks`: where an agent runs when `enabled`; `dryRun` applies to all of them. */
+  agent: { enabled: boolean; networks: Env[]; dryRun: boolean; intervalMs: number; maxSteps: number };
   saucerswapApiKey?: string;
   /** HCS-14 UAID of the agent, published in /.well-known/agent.json. */
   agentUaid?: string;
@@ -59,6 +60,7 @@ const schema = z.object({
   AGENT_MODEL: withDefault("nvidia/nemotron-3-super-120b"),
   AGENT_ESCALATION_MODEL: withDefault("deepseek/deepseek-reasoner"),
   AGENT_ENABLED: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["true", "false"]).default("false")),
+  AGENT_NETWORKS: z.preprocess((v) => (v === "" ? undefined : v), networkList.default(["mainnet"])),
   AGENT_DRY_RUN: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["true", "false"]).default("true")),
   AGENT_INTERVAL_MS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().min(60_000).default(4 * 3600_000)),
   AGENT_MAX_STEPS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().min(1).max(10).default(3)),
@@ -109,7 +111,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     baseRpcUrl: e.BASE_RPC_URL,
     agentModel: e.AGENT_MODEL,
     agentEscalationModel: e.AGENT_ESCALATION_MODEL,
-    agent: { enabled: e.AGENT_ENABLED === "true", dryRun: e.AGENT_DRY_RUN !== "false", intervalMs: e.AGENT_INTERVAL_MS, maxSteps: e.AGENT_MAX_STEPS },
+    agent: { enabled: e.AGENT_ENABLED === "true", networks: [...new Set(e.AGENT_NETWORKS)], dryRun: e.AGENT_DRY_RUN !== "false", intervalMs: e.AGENT_INTERVAL_MS, maxSteps: e.AGENT_MAX_STEPS },
     saucerswapApiKey: e.SAUCERSWAP_API_KEY,
     agentUaid: e.AGENT_UAID,
     ownerAddresses: e.OWNER_ADDRESSES.split(",").map((a) => a.trim()).filter(Boolean),

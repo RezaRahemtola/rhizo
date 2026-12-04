@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Env } from "../config.js";
 
 export type Action =
   | { type: "stake_hbar"; nodeId: number; reason: string }
@@ -72,6 +73,11 @@ export const TOOL_DEFS: ToolDef[] = [
     parameters: { type: "object", properties: { reason: reasonProp }, required: ["reason"] },
   },
 ];
+
+/** Testnet has no SaucerSwap pool for its USDC and no bridge: the agent only stakes there. */
+export const STAKING_TOOL_DEFS: ToolDef[] = TOOL_DEFS.filter((t) => t.name === "stake_hbar" || t.name === "hold");
+
+export const toolsFor = (env: Env): ToolDef[] => (env === "mainnet" ? TOOL_DEFS : STAKING_TOOL_DEFS);
 
 /** Offered to the free first pass only; never an action. */
 export const ESCALATE_TOOL: ToolDef = {

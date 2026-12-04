@@ -24,6 +24,7 @@ function deps(actions: Action[] | Error, over: Partial<LoopDeps> = {}): LoopDeps
   let seq = 0;
   return {
     db,
+    env: "mainnet",
     observe: async () => state(),
     decide: async () => {
       if (actions instanceof Error) throw actions;
@@ -264,8 +265,8 @@ describe("runCycle", () => {
       const since = new Date(NOW - 6 * 3600_000).toISOString();
       const t = scripted([[b], [b]], {
         observe: async () => {
-          const inFlight = bridgedSince(db, since);
-          return state({ hedera: { hbar: 200, usdc: 830 }, baseRunwayDays: 1, bridgeInFlightUsdc: inFlight, counters: decisionCounters(db, NOW) });
+          const inFlight = bridgedSince(db, "mainnet", since);
+          return state({ hedera: { hbar: 200, usdc: 830 }, baseRunwayDays: 1, bridgeInFlightUsdc: inFlight, counters: decisionCounters(db, "mainnet", NOW) });
         },
         execute: async (a, ctx) => {
           calls.push(`execute:${ctx.decisionId}:${a.type}`);

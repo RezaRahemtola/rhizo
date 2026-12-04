@@ -15,6 +15,7 @@ export function fees(hbar: Partial<Record<"swap_hbar_to_usdc" | "swap_usdc_to_hb
 export function state(over: Partial<AgentState> = {}): AgentState {
   return {
     at: "2026-12-04T12:00:00.000Z",
+    env: "mainnet",
     account: "0.0.10976418",
     hedera: { hbar: 100, usdc: 30 },
     base: { usdc: 5, eth: 0.001 },

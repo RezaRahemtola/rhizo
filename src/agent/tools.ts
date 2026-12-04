@@ -6,6 +6,7 @@ import {
   type Client,
 } from "@hiero-ledger/sdk";
 import { hexToBytes, bytesToHex, hexToBigInt } from "viem";
+import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { recordGasUsed } from "../db/gas.js";
 import { formatUsdc, insertEntry } from "../db/ledger.js";
@@ -64,6 +65,7 @@ export function sdkOps(client: Client, account: string): HederaOps {
 
 export type TreasuryDeps = {
   db: Db;
+  env: Env;
   ops: HederaOps;
   account: string;
   chainlink: ChainlinkReader;
@@ -87,17 +89,17 @@ const GAS_HEADROOM = 1.2;
 
 const msg = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0]! : String(e)).slice(0, 200);
 
-/** Mainnet bridges in the ledger since the start of the current UTC day. */
-function bridgesToday(db: Db, now = Date.now()): number {
+/** Bridges of `env` in the ledger since the start of the current UTC day. */
+function bridgesToday(db: Db, env: Env, now = Date.now()): number {
   const dayStart = new Date(now);
   dayStart.setUTCHours(0, 0, 0, 0);
-  return (db.prepare(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = 'mainnet' AND kind = 'bridge' AND ts >= ?`).get(dayStart.toISOString()) as { n: number }).n;
+  return (db.prepare(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND kind = 'bridge' AND ts >= ?`).get(env, dayStart.toISOString()) as { n: number }).n;
 }
 
 export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
   const log = deps.log ?? ((l: string) => console.log(`[agent] ${l}`));
   const quote = deps.quote ?? ((dir, amt) => quoteExactIn(dir, amt, deps.mirror));
-  const env = "mainnet" as const;
+  const env = deps.env;
 
   async function gasFor(sim: { from: string; to: string; data: string; value: number }): Promise<number> {
     try {
@@ -207,7 +209,7 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
       deps.bridgeLiquidity?.(),
     ]);
     if (acct.usdcAtomic < amount) throw new Error(`only ${formatUsdc(acct.usdcAtomic)} USDC on the account`);
-    const sent = bridgesToday(deps.db);
+    const sent = bridgesToday(deps.db, env);
     if (sent >= deps.limits.maxBridgesPerDay) throw new Error(`${sent} bridge already ran today, max ${deps.limits.maxBridgesPerDay} per UTC day`);
     if (liquidity !== undefined && liquidity < amount) throw new Error(`the Base side of the bridge holds only ${formatUsdc(liquidity)} USDC`);
     const fee = await deps.quoteBridgeFee(amount, receiver);

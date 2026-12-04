@@ -1,3 +1,4 @@
+import type { Env } from "../config.js";
 import type { ActionFees } from "./fees.js";
 import type { BridgeQuote } from "../treasury/bridge.js";
 import type { NodeInfo } from "../treasury/mirror.js";
@@ -5,6 +6,7 @@ import type { StakingFacts } from "../treasury/staking.js";
 
 export type AgentState = {
   at: string;
+  env: Env;
   account: string;
   /** Null when the mirror read failed. */
   hedera: { hbar: number; usdc: number } | null;

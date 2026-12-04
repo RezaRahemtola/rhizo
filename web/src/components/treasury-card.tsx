@@ -28,35 +28,71 @@ export function TreasuryCard() {
   const s = t?.state;
   const staked = s?.staking?.stakedNodeId;
   const nodeName = (id: number) => s?.nodes.find((n) => n.nodeId === id)?.description;
+  const stakingOnly = env === "testnet";
+  const f = s?.stakingFacts;
 
   return (
     <Card className="gap-4">
       <CardHeader>
         <CardTitle>Treasury</CardTitle>
         <CardDescription>
-          What the agent watches to manage its own money: staking, HBAR price on SaucerSwap and Chainlink, Base runway and the bridge.
+          {stakingOnly
+            ? "On testnet the agent only stakes: it watches the node reward rates and its staking status."
+            : "What the agent watches to manage its own money: staking, HBAR price on SaucerSwap and Chainlink, Base runway and the bridge."}
           {t && (
             <>
               {" "}
               Agent loop: {t.agent.enabled ? (t.agent.dryRun ? "dry run" : "live") : "off"}, every {Math.round(t.agent.intervalMs / 60_000)} min,
-              reasoning with <span className="font-mono">{t.agent.model}</span>, escalating to{" "}
-              <span className="font-mono">{t.agent.escalationModel}</span> when unsure or before any swap.
+              reasoning with <span className="font-mono">{t.agent.model}</span>
+              {t.agent.escalationModel ? (
+                <>
+                  , escalating to <span className="font-mono">{t.agent.escalationModel}</span> when unsure or before any swap.
+                </>
+              ) : (
+                " only."
+              )}
             </>
           )}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <ErrorNote error={q.error} />
-        {env !== "mainnet" ? (
-          <EmptyState icon={CoinsIcon} title="Mainnet only">
-            The treasury runs on Hedera mainnet, where SaucerSwap, Chainlink and staking rewards live.
-          </EmptyState>
-        ) : q.isPending ? (
+        {q.isPending ? (
           <Skeleton className="h-40 w-full" />
         ) : !s ? (
           <EmptyState icon={CoinsIcon} title="No treasury reading yet">
             The first observation appears once the API has read the mirror node and the price feeds.
           </EmptyState>
+        ) : stakingOnly ? (
+          <>
+            <dl className="flex flex-col gap-1.5">
+              <Row label="Staking">
+                {staked == null ? (
+                  "not staked"
+                ) : (
+                  <ExternalLink href={hashscan.node(env, staked)} title={nodeName(staked)}>
+                    node {staked}
+                  </ExternalLink>
+                )}
+                {f?.node && ` · ${fmt(f.node.yearlyPct, 2)}%/yr`}
+              </Row>
+              {staked != null && f && (
+                <Row label="Status">{f.earning ? "earning" : f.eligibleFrom ? `eligible from ${dateTime(f.eligibleFrom)}` : "not earning"}</Row>
+              )}
+              {s.staking && s.staking.pendingRewardHbar > 0 && <Row label="Pending reward">{fmt(s.staking.pendingRewardHbar, 6)} HBAR</Row>}
+              {f && <Row label="Expected reward">{fmt(f.current.yearlyHbar, 4)} HBAR/yr</Row>}
+              {f?.best && (
+                <Row label="Best node by reward rate">
+                  node {f.best.nodeId} · {fmt(f.best.yearlyPct, 2)}%/yr
+                </Row>
+              )}
+              <Row label="Last staking change">{s.counters.lastStakeAt ? relTime(s.counters.lastStakeAt) : "never"}</Row>
+            </dl>
+            <p className="text-xs text-muted-foreground">
+              Read <time dateTime={s.at} title={dateTime(s.at)}>{relTime(s.at)}</time>
+              {s.errors.length > 0 && ` · ${s.errors.length} source(s) unavailable`}
+            </p>
+          </>
         ) : (
           <>
             <dl className="flex flex-col gap-1.5">

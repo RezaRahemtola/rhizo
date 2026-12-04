@@ -1,4 +1,4 @@
-import type { Config } from "../config.js";
+import type { Config, Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import type { BaseBalanceReader } from "../base/balance.js";
 import type { GasSource } from "../dashboard/gas.js";
@@ -7,7 +7,9 @@ import { baseAccount } from "../base/wallet.js";
 import { baseBridgeLiquidity, quoteBridgeFeeTinybar } from "../treasury/bridge.js";
 import { createChainlinkReader, hederaEvmClient } from "../treasury/chainlink.js";
 import { lastGasUsed } from "../db/gas.js";
+import { USDC_ID } from "../gateway/x402.js";
 import {
+  MIRROR_BASE,
   readAccount,
   readContractGasPriceTinybar,
   readLastFeeHbar,
@@ -17,6 +19,7 @@ import {
   readStakeNetwork,
 } from "../treasury/mirror.js";
 import { estimateSwapGas, readPool, SAUCER } from "../treasury/saucerswap.js";
+import { toolsFor } from "./actions.js";
 import { estimateActionFees, type FeeAction, type FeeDeps } from "./fees.js";
 import { DEFAULT_LIMITS, type Limits } from "./guards.js";
 import { gatewayInference } from "./inference.js";
@@ -24,7 +27,7 @@ import { decide, decideWithEscalation, type CompleteFn } from "./llm.js";
 import type { LoopDeps } from "./loop.js";
 import { observe } from "./observe.js";
 import type { AgentState } from "./state.js";
-import { createTreasuryExecutor, sdkOps } from "./tools.js";
+import { createTreasuryExecutor, sdkOps, type Executor } from "./tools.js";
 
 export type AgentRuntime = { deps: LoopDeps; observe: () => Promise<AgentState>; close: () => void };
 
@@ -65,12 +68,76 @@ export function feeDeps(db: Db, account: string, readAcct: () => Promise<{ evmAd
   };
 }
 
-/** Wires the treasury agent for Hedera mainnet; the agent's Base wallet pays its escalated reasoning. */
-export function createAgentRuntime(
-  cfg: Config,
-  db: Db,
-  opts: { publish: (decisionId: number) => Promise<number>; gas?: GasSource; baseBalance?: BaseBalanceReader; limits?: Limits; dryRun?: boolean },
-): AgentRuntime {
+export type RuntimeOpts = {
+  publish: (decisionId: number) => Promise<number>;
+  gas?: GasSource;
+  baseBalance?: BaseBalanceReader;
+  limits?: Limits;
+  dryRun?: boolean;
+};
+
+/** Wires the treasury agent of one network; the agent's Base wallet pays mainnet's escalated reasoning. */
+export function createAgentRuntime(cfg: Config, db: Db, env: Env, opts: RuntimeOpts): AgentRuntime {
+  return env === "mainnet" ? mainnetRuntime(cfg, db, opts) : testnetRuntime(cfg, db, opts);
+}
+
+/**
+ * Staking only: no SaucerSwap, bridge or Base. Reasoning uses the free AGENT_MODEL alone; a failed call becomes a
+ * hold through the loop. HBAR/USD comes from the mainnet Chainlink feed.
+ */
+function testnetRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
+  const env = "testnet" as const;
+  const account = cfg.hedera.testnet?.account;
+  if (!account) throw new Error("the testnet agent needs HEDERA_TESTNET_ACCOUNT");
+  const limits = opts.limits ?? DEFAULT_LIMITS;
+  const mirror = { mirrorBase: MIRROR_BASE[env] };
+  const chainlink = createChainlinkReader(hederaEvmClient());
+  const observeFn = () =>
+    observe({
+      db,
+      env,
+      account,
+      readAccount: () => readAccount(account, USDC_ID[env], mirror),
+      readNodes: () => readNodes(mirror),
+      readStakeNetwork: () => readStakeNetwork(mirror),
+      readLastReward: () => readLastReward(account, mirror),
+      readStakeChangeFee: () => readStakeChangeFeeHbar(account, mirror),
+      chainlink,
+      gasUsd24h: () => gasUsdSince(opts.gas, Date.now() - 24 * 3600_000),
+    });
+  let complete: CompleteFn | undefined;
+  const client = hederaClient(env, account, cfg.agentKey);
+  const ops = sdkOps(client, account);
+  const execute: Executor = async (a) => {
+    if (a.type === "hold") return "held";
+    if (a.type !== "stake_hbar") throw new Error(`${a.type} is not available on testnet`);
+    const txId = await ops.stake(a.nodeId);
+    console.log(`[agent] staked ${account} to node ${a.nodeId} (testnet): ${txId}`);
+    return `staked to node ${a.nodeId}, tx ${txId}`;
+  };
+  const deps: LoopDeps = {
+    db,
+    env,
+    observe: observeFn,
+    decide: (input) =>
+      decide(input, {
+        complete: (body) => (complete ??= gatewayInference(cfg, cfg.agentModel, { freeOnly: true }))(body),
+        model: cfg.agentModel,
+        db,
+        env,
+      }),
+    publish: opts.publish,
+    execute,
+    dryRun: opts.dryRun ?? cfg.agent.dryRun,
+    limits,
+    tools: toolsFor(env),
+    maxSteps: cfg.agent.maxSteps,
+  };
+  return { deps, observe: observeFn, close: () => client.close() };
+}
+
+function mainnetRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
+  const env = "mainnet" as const;
   const account = cfg.hedera.mainnet?.account;
   if (!account) throw new Error("the agent needs HEDERA_MAINNET_ACCOUNT");
   const limits = opts.limits ?? DEFAULT_LIMITS;
@@ -81,6 +148,7 @@ export function createAgentRuntime(
   const observeFn = () =>
     observe({
       db,
+      env,
       account,
       readAccount: () => readAccount(account, SAUCER.usdc),
       readNodes: () => readNodes(),
@@ -98,10 +166,11 @@ export function createAgentRuntime(
   // Resolved on first use, so a bad AGENT_MODEL or AGENT_ESCALATION_MODEL fails the cycle rather than the server boot.
   let first: CompleteFn | undefined;
   let second: CompleteFn | undefined;
-  const client = hederaClient("mainnet", account, cfg.agentKey);
+  const client = hederaClient(env, account, cfg.agentKey);
   const base = baseAccount(cfg);
   const execute = createTreasuryExecutor({
     db,
+    env,
     ops: sdkOps(client, account),
     account,
     chainlink,
@@ -112,19 +181,20 @@ export function createAgentRuntime(
   });
   const deps: LoopDeps = {
     db,
+    env,
     observe: observeFn,
     decide: (input) =>
       decideWithEscalation(input, {
         firstModel: cfg.agentModel,
         secondModel: cfg.agentEscalationModel,
-        first: (i) => decide(i, { complete: (body) => (first ??= gatewayInference(cfg, cfg.agentModel))(body), model: cfg.agentModel, db, env: "mainnet" }),
+        first: (i) => decide(i, { complete: (body) => (first ??= gatewayInference(cfg, cfg.agentModel))(body), model: cfg.agentModel, db, env }),
         // Reasoning models spend part of max_tokens thinking before the tool calls.
         second: (i) =>
           decide(i, {
             complete: (body) => (second ??= gatewayInference(cfg, cfg.agentEscalationModel))(body),
             model: cfg.agentEscalationModel,
             db,
-            env: "mainnet",
+            env,
             maxTokens: 4096,
           }),
       }),

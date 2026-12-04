@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { insertDecision, updateDecisionOutcome } from "../db/decisions.js";
 import { BRIDGE_PCT_FEE } from "../treasury/bridge.js";
-import { TOOL_DEFS, type Action, type ToolDef } from "./actions.js";
+import { toolsFor, type Action, type ToolDef } from "./actions.js";
 import { checkAction, DEFAULT_LIMITS, type GuardResult, type Limits } from "./guards.js";
 import type { AgentDecision, ChatTurn, DecideInput, Escalation } from "./llm.js";
 import { stateText, systemPrompt } from "./prompt.js";
@@ -11,6 +12,7 @@ import type { Executor } from "./tools.js";
 
 export type LoopDeps = {
   db: Db;
+  env: Env;
   observe: () => Promise<AgentState>;
   decide: (input: DecideInput) => Promise<AgentDecision>;
   /** Publishes the decision row to the HCS decisions topic; resolves to its sequence number. */
@@ -19,6 +21,7 @@ export type LoopDeps = {
   /** Records and publishes decisions but never executes them. */
   dryRun: boolean;
   limits?: Limits;
+  /** toolsFor(env) when absent. */
   tools?: ToolDef[];
   /** Model turns per cycle; DEFAULT_MAX_STEPS when absent. */
   maxSteps?: number;
@@ -142,7 +145,7 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
       actions = [{ type: "hold", reason: text }];
     } else {
       try {
-        const r = await deps.decide({ system: systemPrompt(limits, maxSteps), state: prompt, tools: deps.tools ?? TOOL_DEFS, history: [...history] });
+        const r = await deps.decide({ system: systemPrompt(limits, maxSteps, deps.env), state: prompt, tools: deps.tools ?? toolsFor(deps.env), history: [...history] });
         actions = r.actions.length > 0 ? r.actions : [{ type: "hold", reason: "no action returned" }];
         reasoning = r.reasoning;
         model = r.model;
@@ -161,7 +164,7 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
       const id = insertDecision(deps.db, {
         cycleId,
         step,
-        env: "mainnet",
+        env: deps.env,
         action: action.type,
         params: paramsOf(action, deps.dryRun),
         reasoning: why,

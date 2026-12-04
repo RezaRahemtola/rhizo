@@ -6,6 +6,10 @@ import { openDb, type Db } from "../../src/db/index.js";
 import { insertDecision } from "../../src/db/decisions.js";
 import { insertEntry, setHcsSeq } from "../../src/db/ledger.js";
 import { createApp } from "../../src/gateway/app.js";
+import express from "express";
+import { dashboardRoutes } from "../../src/dashboard/routes.js";
+import { treasuryRoutes } from "../../src/dashboard/treasury.js";
+import { state } from "../agent/fixtures.js";
 
 const cfg = loadConfig({
   AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
@@ -104,6 +108,32 @@ describe("dashboard api", () => {
     expect(res.body.map((d: any) => d.cycleId)).toEqual(["c2", "c1"]);
     expect(res.body[0]).toMatchObject({ hcsTopic: "0.0.701", hcsSeq: 7 });
     expect(res.body[0].hcsMirrorUrl).toContain("/topics/0.0.701/messages/7");
+  });
+
+  it("decisions and treasury return the requested network's data", async () => {
+    const both = loadConfig({
+      AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
+      ENABLED_NETWORKS: "testnet,mainnet",
+      AGENT_NETWORKS: "testnet",
+      AGENT_ENABLED: "true",
+    });
+    insertDecision(db, { cycleId: "t", env: "testnet", action: "stake_hbar" });
+    insertDecision(db, { cycleId: "m", env: "mainnet", action: "hold" });
+    insertEntry(db, { env: "mainnet", kind: "swap", chain: "hedera", asset: "USDC", amount: "1.000000", usdValue: 0 });
+    const app = express();
+    app.use("/api", dashboardRoutes(both, db));
+    const observed = { testnet: state({ env: "testnet" }), mainnet: state() };
+    app.use("/api", treasuryRoutes(both, db, { testnet: { get: async () => observed.testnet }, mainnet: { get: async () => observed.mainnet } }));
+    expect((await request(app).get("/api/decisions?env=testnet")).body.map((d: any) => d.cycleId)).toEqual(["t"]);
+    expect((await request(app).get("/api/decisions?env=mainnet")).body.map((d: any) => d.cycleId)).toEqual(["m"]);
+    const t = (await request(app).get("/api/treasury?env=testnet")).body;
+    expect(t.state.env).toBe("testnet");
+    expect(t.swaps).toEqual([]);
+    expect(t.agent).toMatchObject({ enabled: true, escalationModel: null, stakingOnly: true });
+    const m = (await request(app).get("/api/treasury?env=mainnet")).body;
+    expect(m.state.env).toBe("mainnet");
+    expect(m.swaps).toHaveLength(1);
+    expect(m.agent).toMatchObject({ enabled: false, escalationModel: "deepseek/deepseek-reasoner", stakingOnly: false });
   });
 
   it("positions is empty", async () => {

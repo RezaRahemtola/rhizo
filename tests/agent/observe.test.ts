@@ -18,6 +18,7 @@ beforeEach(() => {
 function deps(over: Partial<ObserveDeps> = {}): ObserveDeps {
   return {
     db,
+    env: "mainnet",
     account: "0.0.1",
     readAccount: async () => ({ account: "0.0.1", evmAddress: "0x00000000000000000000000000000000000000aa", hbar: 40, usdcAtomic: 12_500_000n, stakedNodeId: 3, pendingRewardHbar: 0.5, declineReward: false, stakePeriodStart: null }),
     readNodes: async () => [
@@ -144,5 +145,22 @@ describe("observe", () => {
     await observe(d);
     await observe(d);
     expect(n).toBe(1);
+  });
+});
+
+describe("per-network counters", () => {
+  it("counts only the network's own decisions and ledger rows", async () => {
+    const t = new Date(NOW - 3600_000).toISOString();
+    insertDecision(db, { cycleId: "c", ts: t, env: "mainnet", action: "stake_hbar", outcome: "executed: x" });
+    insertDecision(db, { cycleId: "c", ts: t, env: "mainnet", action: "swap_usdc_to_hbar", outcome: "executed: x" });
+    insertEntry(db, { ts: t, env: "mainnet", kind: "revenue", chain: "hedera", asset: "USDC", amount: "1", usdValue: 1 });
+    const s = await observe(deps({ env: "testnet", readPool: undefined, readBase: undefined, quoteBridgeFee: undefined }));
+    expect(s.env).toBe("testnet");
+    expect(s.counters).toEqual({ swapsToday: 0, bridgesToday: 0, lastStakeAt: null });
+    expect(s.pnl24h.revenueUsd).toBe(0);
+    expect(s.bridge).toBeNull();
+    expect(s.prices.saucerHbarUsd).toBeNull();
+    const m = await observe(deps());
+    expect(m.counters).toMatchObject({ swapsToday: 1, lastStakeAt: t });
   });
 });

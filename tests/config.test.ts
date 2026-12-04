@@ -18,6 +18,15 @@ describe("loadConfig", () => {
     expect(cfg.enabledNetworks).toEqual(["testnet", "mainnet"]);
   });
 
+  it("parses AGENT_NETWORKS, default mainnet", () => {
+    expect(loadConfig({ AGENT_PRIVATE_KEY: KEY }).agent).toMatchObject({ enabled: false, networks: ["mainnet"], dryRun: true });
+    expect(loadConfig({ AGENT_PRIVATE_KEY: KEY, AGENT_NETWORKS: "" }).agent.networks).toEqual(["mainnet"]);
+    const cfg = loadConfig({ AGENT_PRIVATE_KEY: KEY, AGENT_ENABLED: "true", AGENT_NETWORKS: "testnet" });
+    expect(cfg.agent).toMatchObject({ enabled: true, networks: ["testnet"], dryRun: true });
+    expect(loadConfig({ AGENT_PRIVATE_KEY: KEY, AGENT_NETWORKS: " testnet , mainnet,testnet" }).agent.networks).toEqual(["testnet", "mainnet"]);
+    expect(() => loadConfig({ AGENT_PRIVATE_KEY: KEY, AGENT_NETWORKS: "devnet" })).toThrow(/AGENT_NETWORKS/);
+  });
+
   it("rejects unknown networks", () => {
     expect(() => loadConfig({ AGENT_PRIVATE_KEY: KEY, ENABLED_NETWORKS: "devnet" })).toThrow();
   });

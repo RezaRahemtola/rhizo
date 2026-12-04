@@ -97,19 +97,26 @@ const hedera = cfg.hcs.testnet || cfg.hcs.mainnet ? createHederaSubmit(cfg) : un
 const stopPublisher = hedera
   ? startPublisher({ db, submit: hedera.submit, topics: cfg.hcs, intervalMs: 5000 })
   : undefined;
-const agentRuntime =
-  cfg.hedera.mainnet && cfg.enabledNetworks.includes("mainnet")
-    ? createAgentRuntime(cfg, db, { publish: publishDecisionNow, gas: gas.mainnet, baseBalance })
-    : undefined;
-app.use("/api", treasuryRoutes(cfg, db, agentRuntime && cachedTreasury(agentRuntime.observe)));
-const stopAgent =
-  agentRuntime && cfg.agent.enabled ? startLoop(agentRuntime.deps, cfg.agent.intervalMs) : undefined;
-if (stopAgent) console.log(`[agent] loop started every ${cfg.agent.intervalMs / 60_000} min, model ${cfg.agentModel} escalating to ${cfg.agentEscalationModel}, ${cfg.agent.dryRun ? "dry run" : "LIVE"}`);
+// Every enabled network with an account gets a runtime for the treasury page; the loop runs only where AGENT_NETWORKS says.
+const agentRuntimes = cfg.enabledNetworks.flatMap((env) =>
+  cfg.hedera[env] ? [{ env, runtime: createAgentRuntime(cfg, db, env, { publish: publishDecisionNow, gas: gas[env], baseBalance }) }] : [],
+);
+app.use("/api", treasuryRoutes(cfg, db, Object.fromEntries(agentRuntimes.map(({ env, runtime }) => [env, cachedTreasury(runtime.observe)]))));
+const agentStops = cfg.agent.enabled
+  ? agentRuntimes
+      .filter(({ env }) => cfg.agent.networks.includes(env))
+      .map(({ env, runtime }) => {
+        const stop = startLoop(runtime.deps, cfg.agent.intervalMs);
+        const reasoning = env === "mainnet" ? `model ${cfg.agentModel} escalating to ${cfg.agentEscalationModel}` : `model ${cfg.agentModel}, staking only`;
+        console.log(`[agent] ${env} loop started every ${cfg.agent.intervalMs / 60_000} min, ${reasoning}, ${cfg.agent.dryRun ? "dry run" : "LIVE"}`);
+        return stop;
+      })
+  : [];
 const stopCapitalDetector = startCapitalDetector({ db, cfg });
 const stopUpstreamLinker = baseWallet && startUpstreamLinker({ db, publicClient: baseWallet.publicClient, address: baseWallet.address });
 const shutdown = () => {
-  stopAgent?.();
-  agentRuntime?.close();
+  for (const stop of agentStops) stop();
+  for (const { runtime } of agentRuntimes) runtime.close();
   stopCapitalDetector();
   stopUpstreamLinker?.();
   payment.stop();

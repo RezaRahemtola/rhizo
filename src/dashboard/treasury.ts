@@ -1,6 +1,6 @@
 import { Router } from "express";
 import type { AgentState } from "../agent/state.js";
-import type { Config } from "../config.js";
+import type { Config, Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { DEFAULT_LIMITS } from "../agent/guards.js";
 
@@ -32,7 +32,7 @@ export function cachedTreasury(observe: () => Promise<AgentState>, ttlMs = 5 * 6
 
 type SwapRow = { id: number; ts: string; kind: "swap" | "bridge"; asset: string; amount: string; usdValue: number; txId: string | null; explorerUrl: string | null; decisionId: number | null; note: string | null };
 
-export function treasuryRoutes(cfg: Config, db: Db, source?: TreasurySource): Router {
+export function treasuryRoutes(cfg: Config, db: Db, sources: Partial<Record<Env, TreasurySource>> = {}): Router {
   const router = Router();
   router.get("/treasury", async (req, res) => {
     const env = req.query.env ?? "mainnet";
@@ -40,8 +40,17 @@ export function treasuryRoutes(cfg: Config, db: Db, source?: TreasurySource): Ro
       res.status(400).json({ error: "env must be mainnet or testnet" });
       return;
     }
-    const agent = { enabled: cfg.agent.enabled, dryRun: cfg.agent.dryRun, intervalMs: cfg.agent.intervalMs, model: cfg.agentModel, escalationModel: cfg.agentEscalationModel, limits: DEFAULT_LIMITS };
-    if (env !== "mainnet" || !source) {
+    const agent = {
+      enabled: cfg.agent.enabled && cfg.agent.networks.includes(env),
+      dryRun: cfg.agent.dryRun,
+      intervalMs: cfg.agent.intervalMs,
+      model: cfg.agentModel,
+      escalationModel: env === "mainnet" ? cfg.agentEscalationModel : null,
+      stakingOnly: env === "testnet",
+      limits: DEFAULT_LIMITS,
+    };
+    const source = sources[env];
+    if (!source) {
       res.json({ state: null, swaps: [], agent });
       return;
     }
@@ -50,9 +59,9 @@ export function treasuryRoutes(cfg: Config, db: Db, source?: TreasurySource): Ro
       const swaps = db
         .prepare(
           `SELECT id, ts, kind, asset, amount, usd_value AS usdValue, tx_id AS txId, explorer_url AS explorerUrl, decision_id AS decisionId, note
-           FROM ledger_entries WHERE env = 'mainnet' AND kind IN ('swap', 'bridge') ORDER BY ts DESC, id DESC LIMIT 20`,
+           FROM ledger_entries WHERE env = ? AND kind IN ('swap', 'bridge') ORDER BY ts DESC, id DESC LIMIT 20`,
         )
-        .all() as SwapRow[];
+        .all(env) as SwapRow[];
       // The full node list stays server-side; the page shows the best node and the staked one.
       const keep = new Set([state?.bestNodeId, state?.staking?.stakedNodeId].filter((n): n is number => typeof n === "number"));
       res.json({ state: state && { ...state, nodes: state.nodes.filter((n) => keep.has(n.nodeId)) }, swaps, agent });

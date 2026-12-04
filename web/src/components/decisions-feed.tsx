@@ -159,7 +159,7 @@ function CycleItem({ c, verified, open }: { c: Cycle; verified: (d: Decision) =>
 }
 
 export function DecisionsFeed() {
-  const { network } = useNetwork();
+  const { env, network } = useNetwork();
   const q = useDecisions(60);
   const mirror = useTopicMessages(network?.decisionsTopic, 50);
   const verified = useMemo(() => {
@@ -189,9 +189,10 @@ export function DecisionsFeed() {
           </ol>
         ) : (
           <EmptyState icon={BrainCircuitIcon} title="No decisions yet">
-            The agent manages its own treasury: it stakes idle HBAR, swaps on SaucerSwap when it needs gas money, and bridges
-            USDC to Base where it pays for inference. Every decision, including the ones its guardrails block, lands here and on
-            the HCS decisions topic.
+            {env === "testnet"
+              ? "On testnet the agent only stakes its HBAR."
+              : "The agent manages its own treasury: it stakes idle HBAR, swaps on SaucerSwap when it needs gas money, and bridges USDC to Base where it pays for inference."}{" "}
+            Every decision, including the ones its guardrails block, lands here and on the HCS decisions topic.
           </EmptyState>
         )}
       </CardContent>

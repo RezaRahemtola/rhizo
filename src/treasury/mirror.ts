@@ -1,4 +1,7 @@
+import type { Env } from "../config.js";
+
 export const MAINNET_MIRROR = "https://mainnet.mirrornode.hedera.com";
+export const MIRROR_BASE: Record<Env, string> = { testnet: "https://testnet.mirrornode.hedera.com", mainnet: MAINNET_MIRROR };
 
 /** Long-zero EVM address of a Hedera entity id (0.0.n). */
 export function longZero(id: string): `0x${string}` {
@@ -76,6 +79,8 @@ export type NodeInfo = {
   maxStakeHbar: number;
 };
 
+// The node-level `decline_reward` (HIP-1064) is the operator's opt-out of node rewards; accounts staked to such a node
+// still earn `reward_rate_start`, so it is not read.
 export async function readNodes(deps: MirrorDeps = {}): Promise<NodeInfo[]> {
   const out: NodeInfo[] = [];
   let path: string | undefined = "/api/v1/network/nodes?limit=25";

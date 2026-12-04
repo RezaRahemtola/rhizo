@@ -52,6 +52,7 @@ function setup(opts: { hbar?: number; usdcAtomic?: bigint; simFails?: boolean; e
   };
   const deps: TreasuryDeps = {
     db,
+    env: "mainnet",
     ops,
     account: "0.0.1",
     chainlink: async () => ({ price: opts.price ?? 0.05, updatedAt: 0 }),

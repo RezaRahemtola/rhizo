@@ -1,0 +1,106 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const upstream = vi.hoisted(() => ({ call: vi.fn(), probe: vi.fn() }));
+vi.mock("../../src/gateway/upstream.js", async (orig) => ({
+  ...(await orig<typeof import("../../src/gateway/upstream.js")>()),
+  callUpstream: upstream.call,
+  probeUpstreamPrice: upstream.probe,
+}));
+
+import { toolsFor } from "../../src/agent/actions.js";
+import { runCycle } from "../../src/agent/loop.js";
+import { stateText, systemPrompt } from "../../src/agent/prompt.js";
+import { createAgentRuntime } from "../../src/agent/runtime.js";
+import { loadConfig } from "../../src/config.js";
+import { listDecisions } from "../../src/db/decisions.js";
+import { openDb, type Db } from "../../src/db/index.js";
+import { state } from "./fixtures.js";
+
+const base = {
+  AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
+  HEDERA_TESTNET_ACCOUNT: "0.0.1234",
+  HEDERA_MAINNET_ACCOUNT: "0.0.5678",
+  AGENT_MODEL: "nvidia/nemotron-3-super-120b",
+  AGENT_ESCALATION_MODEL: "deepseek/deepseek-reasoner",
+};
+
+let db: Db;
+const closers: (() => void)[] = [];
+beforeEach(() => {
+  db = openDb(":memory:");
+  upstream.call.mockReset();
+  upstream.probe.mockReset();
+  for (const c of closers.splice(0)) c();
+});
+
+function runtime(env: "testnet" | "mainnet", over: Record<string, string> = {}) {
+  const r = createAgentRuntime(loadConfig({ ...base, ...over }), db, env, { publish: async (id) => id, dryRun: true });
+  closers.push(r.close);
+  return r;
+}
+
+const testnetState = () =>
+  state({ env: "testnet", account: "0.0.1234", base: null, bridge: null, prices: { chainlinkHbarUsd: 0.05, chainlinkUpdatedAt: null, saucerHbarUsd: null, deviation: null } });
+
+describe("createAgentRuntime", () => {
+  it("wires each network's own env and tools", () => {
+    const t = runtime("testnet");
+    expect(t.deps.env).toBe("testnet");
+    expect(t.deps.tools!.map((x) => x.name)).toEqual(["stake_hbar", "hold"]);
+    const m = runtime("mainnet");
+    expect(m.deps.env).toBe("mainnet");
+    expect(toolsFor(m.deps.env).map((x) => x.name)).toEqual(["stake_hbar", "swap_hbar_to_usdc", "swap_usdc_to_hbar", "bridge_to_base", "hold"]);
+  });
+
+  it("needs the network's account", () => {
+    expect(() => createAgentRuntime(loadConfig({ ...base, HEDERA_TESTNET_ACCOUNT: "" }), db, "testnet", { publish: async (id) => id })).toThrow(/HEDERA_TESTNET_ACCOUNT/);
+  });
+
+  it("testnet offers stake_hbar and hold only, without escalate", async () => {
+    const t = runtime("testnet");
+    upstream.call.mockResolvedValue({ status: 200, json: { choices: [{ message: { content: "ok", tool_calls: [{ type: "function", function: { name: "hold", arguments: '{"reason":"fine"}' } }] } }] } });
+    await runCycle({ ...t.deps, observe: async () => testnetState(), log: () => {} });
+    const body = upstream.call.mock.calls[0]![2];
+    expect(body.model).toBe("nvidia/nemotron-3-super-120b");
+    expect(body.tools.map((x: any) => x.function.name)).toEqual(["stake_hbar", "hold"]);
+    expect(listDecisions(db, "testnet", 10)).toMatchObject([{ env: "testnet", action: "hold", outcome: "held" }]);
+  });
+
+  it("testnet makes no paid call when the free model fails: the cycle holds with the error", async () => {
+    const t = runtime("testnet");
+    upstream.call.mockRejectedValue(new Error("upstream timeout"));
+    const r = await runCycle({ ...t.deps, observe: async () => testnetState(), log: () => {} });
+    expect(upstream.call).toHaveBeenCalledTimes(1);
+    expect(upstream.call.mock.calls[0]![2].model).toBe("nvidia/nemotron-3-super-120b");
+    expect(upstream.probe).not.toHaveBeenCalled();
+    expect(r.decisions.map((d) => d.action)).toEqual([{ type: "hold", reason: "decide failed: upstream timeout" }]);
+    expect(listDecisions(db, "testnet", 10)[0]).toMatchObject({ env: "testnet", action: "hold", escalation: null });
+    expect(listDecisions(db, "mainnet", 10)).toEqual([]);
+  });
+
+  it("testnet refuses a paid AGENT_MODEL without calling it", async () => {
+    const t = runtime("testnet", { AGENT_MODEL: "deepseek/deepseek-reasoner" });
+    const r = await runCycle({ ...t.deps, observe: async () => testnetState(), log: () => {} });
+    expect(upstream.call).not.toHaveBeenCalled();
+    expect(upstream.probe).not.toHaveBeenCalled();
+    expect(r.decisions[0]!.action).toMatchObject({ type: "hold", reason: expect.stringMatching(/is paid/) });
+  });
+
+  it("testnet executor runs stake_hbar only", async () => {
+    const t = runtime("testnet");
+    await expect(t.deps.execute({ type: "swap_hbar_to_usdc", hbar: 1, reason: "" }, { decisionId: 1 })).rejects.toThrow(/not available on testnet/);
+    await expect(t.deps.execute({ type: "hold", reason: "" }, { decisionId: 1 })).resolves.toBe("held");
+  });
+});
+
+describe("testnet prompt", () => {
+  it("shows staking facts without Base, SaucerSwap or the bridge", () => {
+    const text = stateText(testnetState());
+    expect(text).toContain("Hedera account 0.0.1234 (testnet)");
+    expect(text).toContain("Chainlink, mainnet feed");
+    expect(text).not.toMatch(/Base|SaucerSwap|Bridge|swap/i);
+    const sys = systemPrompt({} as never, 3, "testnet");
+    expect(sys).toContain("stake_hbar and hold");
+    expect(sys).not.toMatch(/escalate|bridge_to_base|swap_/);
+  });
+});

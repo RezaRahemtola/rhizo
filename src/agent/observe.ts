@@ -1,3 +1,4 @@
+import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { BRIDGE_PCT_FEE, bridgeEconomics, type BridgeQuote } from "../treasury/bridge.js";
 import type { ChainlinkReader } from "../treasury/chainlink.js";
@@ -12,6 +13,7 @@ export const BRIDGE_IN_FLIGHT_MS = 6 * 3600_000;
 
 export type ObserveDeps = {
   db: Db;
+  env: Env;
   account: string;
   readAccount: () => Promise<AccountInfo>;
   readNodes: () => Promise<NodeInfo[]>;
@@ -19,7 +21,8 @@ export type ObserveDeps = {
   readLastReward?: () => Promise<RewardPayout | null>;
   /** Fee in HBAR of the account's latest staking change; null when none. */
   readStakeChangeFee?: () => Promise<number | null>;
-  readPool: () => Promise<PoolState>;
+  /** Absent where the agent does not swap. */
+  readPool?: () => Promise<PoolState>;
   chainlink: ChainlinkReader;
   readBase?: () => Promise<{ usdc: string | null; eth: string | null }>;
   /** Native bridge fee in tinybars for this amount and receiver. */
@@ -48,10 +51,10 @@ async function settle<T>(label: string, p: Promise<T> | undefined, errors: strin
   }
 }
 
-/** Mainnet ledger and decision rows since `sinceIso`. */
-export function ledgerWindow(db: Db, sinceIso: string) {
-  const one = (sql: string) => (db.prepare(sql).get(sinceIso) as { v: number | null }).v ?? 0;
-  const where = `env = 'mainnet' AND ts >= ?`;
+/** Ledger rows of `env` since `sinceIso`. */
+export function ledgerWindow(db: Db, env: Env, sinceIso: string) {
+  const one = (sql: string) => (db.prepare(sql).get(env, sinceIso) as { v: number | null }).v ?? 0;
+  const where = `env = ? AND ts >= ?`;
   const revenue =
     one(`SELECT SUM(usd_value) AS v FROM ledger_entries WHERE ${where} AND kind IN ('revenue','sale','owner_revenue','owner_sale')`) -
     one(`SELECT SUM(ABS(usd_value)) AS v FROM ledger_entries WHERE ${where} AND kind = 'refund'`);
@@ -65,29 +68,29 @@ export function ledgerWindow(db: Db, sinceIso: string) {
   return { revenue: round6(revenue), upstream: round6(upstream), inference: round6(inference), other: round6(other) };
 }
 
-/** USDC sent by mainnet bridges since `sinceIso`, net of the bridge's percentage fee. */
-export function bridgedSince(db: Db, sinceIso: string): number {
+/** USDC sent by bridges of `env` since `sinceIso`, net of the bridge's percentage fee. */
+export function bridgedSince(db: Db, env: Env, sinceIso: string): number {
   const r = db
-    .prepare(`SELECT SUM(ABS(CAST(amount AS REAL))) AS v FROM ledger_entries WHERE env = 'mainnet' AND kind = 'bridge' AND ts >= ?`)
-    .get(sinceIso) as { v: number | null };
+    .prepare(`SELECT SUM(ABS(CAST(amount AS REAL))) AS v FROM ledger_entries WHERE env = ? AND kind = 'bridge' AND ts >= ?`)
+    .get(env, sinceIso) as { v: number | null };
   return round6((r.v ?? 0) * (1 - BRIDGE_PCT_FEE));
 }
 
-export function decisionCounters(db: Db, nowMs: number): AgentState["counters"] {
+export function decisionCounters(db: Db, env: Env, nowMs: number): AgentState["counters"] {
   const dayStart = new Date(nowMs);
   dayStart.setUTCHours(0, 0, 0, 0);
   const swaps = db
     .prepare(
-      `SELECT COUNT(*) AS n FROM decisions WHERE env = 'mainnet' AND action IN ('swap_hbar_to_usdc','swap_usdc_to_hbar')
+      `SELECT COUNT(*) AS n FROM decisions WHERE env = ? AND action IN ('swap_hbar_to_usdc','swap_usdc_to_hbar')
          AND outcome LIKE 'executed%' AND ts >= ?`,
     )
-    .get(dayStart.toISOString()) as { n: number };
+    .get(env, dayStart.toISOString()) as { n: number };
   const bridges = db
-    .prepare(`SELECT COUNT(*) AS n FROM decisions WHERE env = 'mainnet' AND action = 'bridge_to_base' AND outcome LIKE 'executed%' AND ts >= ?`)
-    .get(dayStart.toISOString()) as { n: number };
+    .prepare(`SELECT COUNT(*) AS n FROM decisions WHERE env = ? AND action = 'bridge_to_base' AND outcome LIKE 'executed%' AND ts >= ?`)
+    .get(env, dayStart.toISOString()) as { n: number };
   const stake = db
-    .prepare(`SELECT MAX(ts) AS ts FROM decisions WHERE env = 'mainnet' AND action = 'stake_hbar' AND outcome LIKE 'executed%'`)
-    .get() as { ts: string | null };
+    .prepare(`SELECT MAX(ts) AS ts FROM decisions WHERE env = ? AND action = 'stake_hbar' AND outcome LIKE 'executed%'`)
+    .get(env) as { ts: string | null };
   return { swapsToday: swaps.n, bridgesToday: bridges.n, lastStakeAt: stake.ts };
 }
 
@@ -97,7 +100,7 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
   const [acct, nodes, pool, cl, base, network, lastReward, changeFee, estFees] = await Promise.all([
     settle("hedera account", deps.readAccount(), errors),
     settle("node list", deps.readNodes(), errors),
-    settle("saucerswap pool", deps.readPool(), errors),
+    settle("saucerswap pool", deps.readPool?.(), errors),
     settle("chainlink HBAR/USD", deps.chainlink("HBAR/USD"), errors),
     settle("base balance", deps.readBase?.(), errors),
     settle("stake network", deps.readStakeNetwork?.(), errors),
@@ -111,12 +114,12 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
   const saucerHbarUsd = pool ? midHbarUsd(pool.sqrtPriceX96) : null;
   const deviation = chainlinkHbarUsd !== null && saucerHbarUsd !== null ? Math.abs(saucerHbarUsd - chainlinkHbarUsd) / chainlinkHbarUsd : null;
 
-  const day = ledgerWindow(deps.db, new Date(now - DAY_MS).toISOString());
-  const three = ledgerWindow(deps.db, new Date(now - 3 * DAY_MS).toISOString());
+  const day = ledgerWindow(deps.db, deps.env, new Date(now - DAY_MS).toISOString());
+  const three = ledgerWindow(deps.db, deps.env, new Date(now - 3 * DAY_MS).toISOString());
   const gasUsd = deps.gasUsd24h?.() ?? null;
   const avgDailyBaseSpendUsd = round6((three.upstream + three.inference) / 3);
   const baseUsdc = base?.usdc != null ? Number(base.usdc) : null;
-  const bridgeInFlightUsdc = bridgedSince(deps.db, new Date(now - BRIDGE_IN_FLIGHT_MS).toISOString());
+  const bridgeInFlightUsdc = bridgedSince(deps.db, deps.env, new Date(now - BRIDGE_IN_FLIGHT_MS).toISOString());
   const baseRunwayDays = baseUsdc !== null && avgDailyBaseSpendUsd > 0 ? Math.round(((baseUsdc + bridgeInFlightUsdc) / avgDailyBaseSpendUsd) * 10) / 10 : null;
 
   const cache = deps.bridgeCache ?? {};
@@ -139,6 +142,7 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
 
   return {
     at: new Date(now).toISOString(),
+    env: deps.env,
     account: deps.account,
     hedera: acct ? { hbar: acct.hbar, usdc: Number(acct.usdcAtomic) / 1e6 } : null,
     base: base ? { usdc: baseUsdc, eth: base.eth != null ? Number(base.eth) : null } : null,
@@ -162,7 +166,7 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
     bestNodeId: nodes ? (bestNode(nodes)?.nodeId ?? null) : null,
     bridge,
     fees,
-    counters: decisionCounters(deps.db, now),
+    counters: decisionCounters(deps.db, deps.env, now),
     errors,
   };
 }

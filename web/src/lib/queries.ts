@@ -18,7 +18,7 @@ export function useDecisions(limit = 25) {
 
 export function useTreasury() {
   const { env, info } = useNetwork();
-  return useQuery({ queryKey: ["treasury", env], queryFn: () => api.treasury(env), enabled: !!info && env === "mainnet", refetchInterval: 60_000 });
+  return useQuery({ queryKey: ["treasury", env], queryFn: () => api.treasury(env), enabled: !!info, refetchInterval: 60_000 });
 }
 
 export function useTopicMessages(topic: string | undefined, limit = 25) {
