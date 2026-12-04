@@ -55,7 +55,7 @@ export type GasItem = {
 };
 
 export type GasCategory = {
-  key: "hcs_messages" | "hcs_topics" | "transfers" | "account_setup" | "other";
+  key: "hcs_messages" | "hcs_topics" | "transfers" | "treasury" | "account_setup" | "other";
   label: string;
   count: number;
   /** Decimal HBAR, 8 decimals. */
@@ -88,6 +88,7 @@ const CATEGORIES: { key: GasCategory["key"]; label: string }[] = [
   { key: "hcs_messages", label: "HCS messages" },
   { key: "hcs_topics", label: "HCS topic creation" },
   { key: "transfers", label: "Refunds & transfers" },
+  { key: "treasury", label: "Treasury (swaps)" },
   { key: "account_setup", label: "Account setup" },
   { key: "other", label: "Other" },
 ];
@@ -96,6 +97,7 @@ function categoryOf(name: string, setup: string | undefined): GasCategory["key"]
   if (name === "CONSENSUSSUBMITMESSAGE") return "hcs_messages";
   if (name === "CONSENSUSCREATETOPIC") return "hcs_topics";
   if (name === "CRYPTOTRANSFER" && !setup) return "transfers";
+  if (name === "CONTRACTCALL" || name === "CRYPTOAPPROVEALLOWANCE") return "treasury";
   if (setup && name !== "CONSENSUSCREATETOPIC") return "account_setup";
   return "other";
 }
@@ -111,6 +113,8 @@ const LABELS: Record<string, string> = {
   CRYPTOTRANSFER: "Transfer",
   TOKENASSOCIATE: "Token association",
   CRYPTOUPDATEACCOUNT: "Account update",
+  CONTRACTCALL: "Contract call (swap)",
+  CRYPTOAPPROVEALLOWANCE: "Token allowance",
 };
 
 // Mirror ids look like 0.0.5-1700000000-123456789; the SDK form is 0.0.5@1700000000.123456789.
