@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { openDb, type Db } from "../../src/db/index.js";
 import { insertEntry, listEntries, summary, unpublished } from "../../src/db/ledger.js";
-import { beginSale, finalizeSale, markStaleSales, recordFlatSale, SaleReplayError, type SaleStart } from "../../src/db/sales.js";
+import { beginSale, finalizeSale, markPendingSalesOwed, recordFlatSale, SaleReplayError, type SaleStart } from "../../src/db/sales.js";
 import { encodeLedger } from "../../src/hcs/encode.js";
 
 let db: Db;
@@ -101,14 +101,25 @@ describe("sales", () => {
     expect(listEntries(db, "mainnet", 10, 0)[0]).toMatchObject({ kind: "owner_sale", note: "owner payment" });
   });
 
-  it("marks pending sales older than the cutoff refund_owed and returns them", () => {
-    const id = beginSale(db, start());
-    db.prepare(`UPDATE ledger_entries SET ts = ? WHERE id = ?`).run(new Date(Date.now() - 11 * 60_000).toISOString(), id);
-    beginSale(db, start({ customerTx: "0.0.1@5.5" }));
-    const stale = markStaleSales(db, 10 * 60_000);
-    expect(stale.map((s) => s.id)).toEqual([id]);
-    expect(listEntries(db, "mainnet", 10, 0).map((r) => r.saleStatus)).toEqual(["pending", "refund_owed"]);
-    expect(unpublished(db, "ledger_entries", 10).map((r) => r.id)).toEqual([id]);
+  it("at boot marks every pending sale refund_owed with cost unknown, however recent", () => {
+    const old = beginSale(db, start());
+    db.prepare(`UPDATE ledger_entries SET ts = ? WHERE id = ?`).run(new Date(Date.now() - 60 * 60_000).toISOString(), old);
+    const fresh = beginSale(db, start({ customerTx: "0.0.1@5.5", owner: true }));
+    const done = beginSale(db, start({ customerTx: "0.0.1@6.6" }));
+    finalizeSale(db, done, { upstreamCostAtomic: 2000n, upstreamTx: "0xabc", refundAtomic: 0n });
+    const stale = markPendingSalesOwed(db);
+    expect(stale.map((s) => s.id).sort()).toEqual([old, fresh]);
+    expect(stale[0]).toMatchObject({ txId: expect.any(String), payer: "0.0.4242", amount: "0.013517" });
+    const byId = Object.fromEntries(listEntries(db, "mainnet", 10, 0).map((r) => [r.id, r]));
+    expect(byId[old]).toMatchObject({ saleStatus: "refund_owed", upstreamCost: null, margin: null, note: "cost unknown", linkStatus: "pending" });
+    expect(byId[fresh]).toMatchObject({ kind: "owner_sale", saleStatus: "refund_owed", note: "owner payment; cost unknown" });
+    expect(byId[done]!.saleStatus).toBe("final");
+    expect(markPendingSalesOwed(db)).toHaveLength(0);
+    const msg = JSON.parse(encodeLedger(byId[old]!));
+    expect(msg).toMatchObject({ st: "refund_owed", why: "cost unknown", rf: "0.013517" });
+    expect(msg.uc).toBeUndefined();
+    expect(msg.net).toBeUndefined();
+    expect(unpublished(db, "ledger_entries", 10).map((r) => r.id).sort()).toEqual([old, fresh, done].sort());
   });
 });
 

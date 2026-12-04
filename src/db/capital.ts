@@ -1,9 +1,8 @@
-import type { Env } from "../config.js";
 import type { Db } from "./index.js";
-import type { LedgerEntryInput } from "./ledger.js";
 
 export const OWNER_PAYMENT_NOTE = "owner payment";
 export const RECLASSIFIED_NOTE = "reclassified: owner revenue";
+export const RECLASSIFIED_SALE_NOTE = "reclassified: owner sale";
 
 // EVM addresses compare case-insensitively; Hedera account IDs exactly.
 export function isOwner(owners: readonly string[], who: string | null | undefined): boolean {
@@ -12,34 +11,8 @@ export function isOwner(owners: readonly string[], who: string | null | undefine
   return owners.some((o) => (evm ? o.toLowerCase() === who.toLowerCase() : o === who));
 }
 
-export type Settlement = {
-  env: Env;
-  amount: string;
-  payer: string;
-  txId: string;
-  explorerUrl: string;
-  requestId: string;
-};
-
-export function settlementEntry(s: Settlement, owners: readonly string[]): LedgerEntryInput {
-  const owner = isOwner(owners, s.payer);
-  return {
-    env: s.env,
-    kind: owner ? "owner_revenue" : "revenue",
-    chain: "hedera",
-    asset: "USDC",
-    amount: s.amount,
-    usdValue: Number(s.amount),
-    counterparty: s.payer,
-    txId: s.txId,
-    explorerUrl: s.explorerUrl,
-    requestId: s.requestId,
-    note: owner ? OWNER_PAYMENT_NOTE : undefined,
-  };
-}
-
 // Idempotent. Moves owner revenue rows, and capital_in rows from an earlier owner-payment classification,
-// to owner_revenue. Rows already on HCS are cleared so the publisher re-emits them with a correction
+// to owner_revenue, and owner `sale` rows to owner_sale. Rows already on HCS are cleared so the publisher re-emits them with a correction
 // reference; the note must keep the "(was <topic>#<seq>)" suffix the encoder reads.
 export function reclassifyOwnerPayments(db: Db, owners: readonly string[]): number {
   type R = { id: number; counterparty: string | null; note: string | null; hcs_topic: string | null; hcs_seq: number | null };
@@ -59,19 +32,25 @@ export function reclassifyOwnerPayments(db: Db, owners: readonly string[]): numb
       )
       .all() as R[]
   ).filter((r) => isOwner(owners, r.counterparty));
+  const sales = (
+    db
+      .prepare(`SELECT id, counterparty, note, hcs_topic, hcs_seq FROM ledger_entries WHERE kind = 'sale' AND counterparty IS NOT NULL`)
+      .all() as (R & { counterparty: string })[]
+  ).filter((r) => isOwner(owners, r.counterparty));
   const update = db.prepare(
-    `UPDATE ledger_entries SET kind = 'owner_revenue', note = ?, hcs_topic = ?, hcs_seq = ?, hcs_error = ? WHERE id = ?`,
+    `UPDATE ledger_entries SET kind = ?, note = ?, hcs_topic = ?, hcs_seq = ?, hcs_error = ? WHERE id = ?`,
   );
-  return db.transaction(() => {
-    for (const r of [...revenue, ...legacy]) {
-      if (r.hcs_seq != null && r.hcs_topic) {
-        update.run(`${RECLASSIFIED_NOTE} (was ${r.hcs_topic}#${r.hcs_seq})`, null, null, null, r.id);
-        continue;
-      }
-      const ref = r.note?.match(/\(was [^)]+\)/)?.[0];
-      const note = ref ? `${RECLASSIFIED_NOTE} ${ref}` : RECLASSIFIED_NOTE;
-      update.run(note, null, null, null, r.id);
+  const move = (r: R, kind: "owner_revenue" | "owner_sale", label: string) => {
+    if (r.hcs_seq != null && r.hcs_topic) {
+      update.run(kind, `${label} (was ${r.hcs_topic}#${r.hcs_seq})`, null, null, null, r.id);
+      return;
     }
-    return revenue.length + legacy.length;
+    const ref = r.note?.match(/\(was [^)]+\)/)?.[0];
+    update.run(kind, ref ? `${label} ${ref}` : label, null, null, null, r.id);
+  };
+  return db.transaction(() => {
+    for (const r of [...revenue, ...legacy]) move(r, "owner_revenue", RECLASSIFIED_NOTE);
+    for (const r of sales) move(r, "owner_sale", RECLASSIFIED_SALE_NOTE);
+    return revenue.length + legacy.length + sales.length;
   })();
 }

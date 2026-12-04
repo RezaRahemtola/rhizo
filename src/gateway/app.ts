@@ -164,10 +164,11 @@ export function createApp(deps: AppDeps): Express {
     }
     res.on("finish", () => {
       if (res.statusCode >= 400) return;
+      let settled: ReturnType<typeof decodePaymentResponseHeader> | undefined;
       try {
         const header = res.getHeader("PAYMENT-RESPONSE");
         if (typeof header !== "string") return;
-        const settled = decodePaymentResponseHeader(header);
+        settled = decodePaymentResponseHeader(header);
         if (!settled.success) return;
         deps.onSettled({
           network: String(settled.network).endsWith("mainnet") ? "mainnet" : "testnet",
@@ -179,7 +180,9 @@ export function createApp(deps: AppDeps): Express {
           provider: locals.model.upstream,
         });
       } catch (err) {
-        console.error(`[settled] handler failed request=${locals.requestId}: ${err instanceof Error ? err.message : "unknown error"}`);
+        console.error(
+          `[settled] recording failed request=${locals.requestId} tx=${settled?.transaction ?? "unknown"} payer=${settled?.payer ?? "unknown"} amount=${locals.amountAtomic}: ${err instanceof Error ? err.message : "unknown error"}`,
+        );
       }
     });
     next();
@@ -326,7 +329,9 @@ export function createApp(deps: AppDeps): Express {
     try {
       deps.sales.finalize(saleId, { upstreamCostAtomic: spend.costAtomic, upstreamTx: spend.tx, refundAtomic, refundTx, owed });
     } catch (err) {
-      console.error(`[sale] request=${requestId} finalizing sale ${saleId} failed: ${err instanceof Error ? err.message : "unknown error"}`);
+      console.error(
+        `[sale] request=${requestId} finalizing sale ${saleId} (customer tx ${settled.txId}, payer ${settled.payer}, paid ${paid}) failed: ${err instanceof Error ? err.message : "unknown error"}; outcome: upstream cost ${spend.costAtomic} tx ${spend.tx ?? "none"}, refund ${refundAtomic} tx ${refundTx ?? "none"}${owed ? " OWED" : ""}`,
+      );
     }
     if (refundAtomic > 0n) res.setHeader(REFUND_AMOUNT_HEADER, refundAtomic.toString());
     if (refundTx && !owed) res.setHeader(REFUND_TX_HEADER, refundTx);

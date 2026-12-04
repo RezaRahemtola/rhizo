@@ -42,8 +42,9 @@ function correctionRef(note: string | null): string | undefined {
 
 // One message per paid request: customer payment, upstream cost (Base tx, or "computed" when the
 // cost comes from usage and is not linked yet), refund and margin.
+// A sale cut off mid-request has no known cost: `uc` and `net` are omitted and `why` says so.
 function encodeSale(row: LedgerRow): string {
-  const cost = row.upstreamCost ?? "0.000000";
+  const cost = row.upstreamCost;
   return compact({
     v: 1,
     t: row.kind,
@@ -56,11 +57,13 @@ function encodeSale(row: LedgerRow): string {
     model: row.model,
     up: row.upstreamProvider,
     uc: cost,
-    utx: row.upstreamTx ?? (Number(cost) > 0 ? "computed" : undefined),
+    utx: row.upstreamTx ?? (cost !== null && Number(cost) > 0 ? "computed" : undefined),
     rf: row.refundAmount,
     rtx: row.refundTx,
     net: row.margin,
     st: row.saleStatus === "final" ? undefined : row.saleStatus,
+    why: row.note,
+    corr: correctionRef(row.note),
   });
 }
 

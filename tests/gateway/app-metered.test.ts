@@ -194,6 +194,19 @@ describe("metered models (upfront, one sale row)", () => {
     expect(res.headers[REFUND_AMOUNT_HEADER.toLowerCase()]).toBe(String(PRICE - 5000n));
   });
 
+  it("logs the whole outcome when finalizing the sale fails, and still answers", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const sales = fakeSales();
+    sales.finalize.mockImplementation(() => {
+      throw new Error("disk full");
+    });
+    const { app } = build(async () => ({ status: 200, json: { usage, choices: [] }, payment: settled(2264n, "0xabc") }), PRICE, undefined, sales);
+    const res = await post(app, haiku).expect(200);
+    expect(res.headers[REFUND_TX_HEADER.toLowerCase()]).toBe("0.0.5678@9.9");
+    const logged = err.mock.calls.flat().join(" ");
+    for (const part of ["disk full", "0.0.77@5.6", "upstream cost 2264 tx 0xabc", "refund 4008 tx 0.0.5678@9.9"]) expect(logged).toContain(part);
+  });
+
   it("refuses a replayed settlement: 409, no upstream call, no refund", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const upstream = vi.fn<UpstreamFn>();

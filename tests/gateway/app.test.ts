@@ -194,6 +194,9 @@ describe("gateway app", () => {
       await request(app).post("/v1/chat/completions").send(validBody).expect(200);
       await vi.waitFor(() => expect(err).toHaveBeenCalled());
       expect(onSettled).toHaveBeenCalledOnce();
+      const logged = err.mock.calls.flat().join(" ");
+      expect(logged).toContain("tx=0.0.99@1.2");
+      expect(logged).toContain("payer=0.0.99");
       err.mockRestore();
       await request(app).get("/health").expect(200);
     });

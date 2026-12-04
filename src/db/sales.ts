@@ -126,16 +126,27 @@ export function recordFlatSale(db: Db, s: SaleStart): number {
 
 export type StaleSale = { id: number; ts: string; env: Env; txId: string; payer: string; amount: string };
 
-/** Pending sales older than `olderThanMs` were cut off mid-request: they become refund_owed (full refund). */
-export function markStaleSales(db: Db, olderThanMs: number, now = Date.now()): StaleSale[] {
-  const cutoff = new Date(now - olderThanMs).toISOString();
-  const rows = db
-    .prepare(
-      `SELECT id, ts, env, tx_id AS txId, counterparty AS payer, amount FROM ledger_entries
-       WHERE kind IN ('sale', 'owner_sale') AND sale_status = 'pending' AND ts < ?`,
-    )
-    .all(cutoff) as StaleSale[];
-  const mark = db.prepare(`UPDATE ledger_entries SET sale_status = 'refund_owed' WHERE id = ?`);
-  for (const r of rows) mark.run(r.id);
-  return rows;
+export const COST_UNKNOWN_NOTE = "cost unknown";
+
+/**
+ * Marks every pending sale refund_owed. Only for boot: a single process has nothing in flight then, so
+ * any pending sale was cut off mid-request. Its upstream cost is unknown (cleared, not 0) and the refund
+ * may or may not have been sent before the crash.
+ */
+export function markPendingSalesOwed(db: Db): StaleSale[] {
+  return db.transaction(() => {
+    const rows = db
+      .prepare(
+        `SELECT id, ts, env, tx_id AS txId, counterparty AS payer, amount FROM ledger_entries
+         WHERE kind IN ('sale', 'owner_sale') AND sale_status = 'pending'`,
+      )
+      .all() as StaleSale[];
+    const mark = db.prepare(
+      `UPDATE ledger_entries SET sale_status = 'refund_owed', upstream_cost = NULL, margin = NULL, link_status = 'pending',
+         note = CASE WHEN note IS NULL OR note = '' THEN ? ELSE note || '; ' || ? END
+       WHERE id = ?`,
+    );
+    for (const r of rows) mark.run(COST_UNKNOWN_NOTE, COST_UNKNOWN_NOTE, r.id);
+    return rows;
+  })();
 }

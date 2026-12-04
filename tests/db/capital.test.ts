@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { isOwner, reclassifyOwnerPayments, settlementEntry } from "../../src/db/capital.js";
+import { isOwner, reclassifyOwnerPayments } from "../../src/db/capital.js";
+import { beginSale, finalizeSale, recordFlatSale } from "../../src/db/sales.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { encodeLedger } from "../../src/hcs/encode.js";
 import { insertEntry, listEntries, setHcsSeq, summary, unpublished } from "../../src/db/ledger.js";
@@ -23,18 +24,6 @@ describe("isOwner", () => {
     expect(isOwner([EVM.toLowerCase()], EVM.toUpperCase().replace("0X", "0x"))).toBe(true);
     expect(isOwner([], OWNER)).toBe(false);
     expect(isOwner([OWNER], null)).toBe(false);
-  });
-});
-
-describe("settlementEntry", () => {
-  it("records owner payers as owner_revenue with a note", () => {
-    const e = settlementEntry(settlement(OWNER), [OWNER]);
-    expect(e).toMatchObject({ kind: "owner_revenue", note: "owner payment", counterparty: OWNER, amount: "0.002000" });
-  });
-  it("records other payers as revenue", () => {
-    const e = settlementEntry(settlement("0.0.5"), [OWNER]);
-    expect(e.kind).toBe("revenue");
-    expect(e.note).toBeUndefined();
   });
 });
 
@@ -95,5 +84,27 @@ describe("reclassifyOwnerPayments", () => {
     expect(byId[real]!.kind).toBe("capital_in");
     expect(byId[stranger]!.kind).toBe("capital_in");
     expect(byId[noCounterparty]!.kind).toBe("capital_in");
+  });
+
+  it("moves owner sale rows to owner_sale, republishing published ones with a correction", () => {
+    const sale = (payer: string, tx: string) =>
+      recordFlatSale(db, { env: "mainnet", payer, paidAtomic: 3000n, customerTx: tx, requestId: tx, model: "m", provider: "blockrun", owner: false });
+    const published = sale(OWNER, "0.0.1@1.1");
+    setHcsSeq(db, "ledger_entries", published, "0.0.77", 5);
+    const queued = sale(OWNER, "0.0.1@2.2");
+    const pending = beginSale(db, { env: "mainnet", payer: OWNER, paidAtomic: 9000n, customerTx: "0.0.1@3.3", requestId: "p", model: "m", provider: "blockrun", owner: false });
+    const external = sale("0.0.5", "0.0.1@4.4");
+    expect(reclassifyOwnerPayments(db, [OWNER])).toBe(3);
+    expect(reclassifyOwnerPayments(db, [OWNER])).toBe(0);
+    const byId = Object.fromEntries(listEntries(db, "mainnet", 10, 0).map((r) => [r.id, r]));
+    expect(byId[published]).toMatchObject({ kind: "owner_sale", note: "reclassified: owner sale (was 0.0.77#5)", hcsSeq: null });
+    expect(JSON.parse(encodeLedger(byId[published]!))).toMatchObject({ t: "owner_sale", corr: "0.0.77#5" });
+    expect(byId[queued]).toMatchObject({ kind: "owner_sale", note: "reclassified: owner sale" });
+    expect(byId[pending]).toMatchObject({ kind: "owner_sale", saleStatus: "pending" });
+    expect(byId[external]!.kind).toBe("sale");
+    finalizeSale(db, pending, { upstreamCostAtomic: 2000n, upstreamTx: "0xabc", refundAtomic: 2000n, refundTx: "0.0.5678@1.1" });
+    const s = summary(db, "mainnet");
+    expect(s.revenueUsd).toBe(0.003);
+    expect(s.ownerRequests).toBe(3);
   });
 });

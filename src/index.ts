@@ -2,7 +2,7 @@ import { loadConfig } from "./config.js";
 import { openDb } from "./db/index.js";
 import { isOwner, reclassifyOwnerPayments } from "./db/capital.js";
 import { formatUsdc } from "./db/ledger.js";
-import { beginSale, finalizeSale, markStaleSales, recordFlatSale } from "./db/sales.js";
+import { beginSale, finalizeSale, markPendingSalesOwed, recordFlatSale } from "./db/sales.js";
 import { insertRequest, updateRequest } from "./db/requests.js";
 import { createHederaSubmit } from "./hcs/client.js";
 import { startPublisher } from "./hcs/publisher.js";
@@ -19,10 +19,10 @@ if (cfg.ownerAddresses.length > 0) {
   const n = reclassifyOwnerPayments(db, cfg.ownerAddresses);
   if (n > 0) console.log(`[owner] reclassified ${n} owner payment(s) to owner_revenue`);
 }
-// A pending sale this old was cut off mid-request (crash or restart): its refund is owed.
-for (const s of markStaleSales(db, 10 * 60_000)) {
+// Nothing is in flight at boot: any pending sale was cut off by a crash or restart.
+for (const s of markPendingSalesOwed(db)) {
   console.error(
-    `[sale] STALE pending sale id=${s.id} ${s.env} customer tx ${s.txId} payer ${s.payer} paid ${s.amount} USDC at ${s.ts}: marked refund_owed`,
+    `[sale] INTERRUPTED sale id=${s.id} ${s.env} customer tx ${s.txId} payer ${s.payer} paid ${s.amount} USDC at ${s.ts}: marked refund_owed, cost unknown. Check the agent account for a refund to ${s.payer} after ${s.ts} before paying it.`,
   );
 }
 const quote = createQuoter({ probe: (model, body) => probeUpstreamPrice(cfg, model, body) });
