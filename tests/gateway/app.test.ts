@@ -127,7 +127,7 @@ describe("gateway app", () => {
       network: "testnet",
       payer: "0.0.99",
       txId: "0.0.99@1.2",
-      amountAtomic: 2000n,
+      amountAtomic: 5000n,
     });
     expect(settled.mock.calls[0]![0].requestId).toBeTruthy();
   });
@@ -218,7 +218,7 @@ describe("request recorder", () => {
     }));
     await request(app).post("/v1/chat/completions").send(validBody).expect(200);
     expect(requests.start).toHaveBeenCalledOnce();
-    expect(requests.start.mock.calls[0]![0]).toMatchObject({ model: "nvidia/nemotron-3-super-120b", priceAtomic: 2000n });
+    expect(requests.start.mock.calls[0]![0]).toMatchObject({ model: "nvidia/nemotron-3-super-120b", priceAtomic: 5000n });
     expect(requests.finish).toHaveBeenCalledWith(requests.start.mock.calls[0]![0].id, {
       status: "ok",
       promptTokens: 5,
@@ -295,7 +295,7 @@ describe("flat price per network", () => {
     HEDERA_MAINNET_ACCOUNT: "0.0.5678",
   });
   it.each([
-    ["testnet", 2000n],
+    ["testnet", 5000n],
     ["mainnet", 3000n],
   ] as const)("records a %s flat payment at its network price", async (env, amount) => {
     const settled = vi.fn();

@@ -5,7 +5,7 @@ const usdFine = new Intl.NumberFormat("en-US", { style: "currency", currency: "U
 const intFmt = new Intl.NumberFormat("en-US");
 const compactFmt = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
-// Sub-cent values keep their precision; a $0.002 payment must not render as $0.00.
+// Sub-cent values keep their precision; a $0.003 payment must not render as $0.00.
 export function usd(v: number, signed = false): string {
   const abs = Math.abs(v);
   const s = abs !== 0 && abs < 1 ? usdFine.format(abs) : usdFmt.format(abs);

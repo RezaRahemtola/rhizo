@@ -116,8 +116,8 @@ export function dashboardRoutes(cfg: Config, db: Db): Router {
             },
           ];
         }),
-        // Highest enabled network's flat price; each network entry has its own.
-        pricePerRequestUsd: Math.max(0, ...enabled.map((e) => Number(FLAT_PRICE_ATOMIC[e]) / 1e6)),
+        // Mainnet's flat price when enabled, else testnet's; each network entry has its own.
+        pricePerRequestUsd: Number(FLAT_PRICE_ATOMIC[enabled.includes("mainnet") ? "mainnet" : "testnet"]) / 1e6,
         publicUrl: cfg.publicUrl,
         mirrorNode: MIRROR_NODE,
       };

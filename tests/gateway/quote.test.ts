@@ -10,7 +10,7 @@ const body = (content = "hi") => ({ model: metered.id, messages: [{ role: "user"
 describe("createQuoter", () => {
   it("prices flat models without probing", async () => {
     const probe = vi.fn();
-    expect(await createQuoter({ probe })(body(), flat, "testnet")).toBe(2000n);
+    expect(await createQuoter({ probe })(body(), flat, "testnet")).toBe(5000n);
     expect(await createQuoter({ probe })(body(), flat, "mainnet")).toBe(3000n);
     expect(probe).not.toHaveBeenCalled();
   });
