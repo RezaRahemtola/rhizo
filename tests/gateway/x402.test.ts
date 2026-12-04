@@ -334,7 +334,7 @@ describe("upfront flow for metered models", () => {
 
   it.each([
     [200, 200, "0.002000", "0.004272"],
-    [500, 502, "0.002000", "0.009272"],
+    [500, 502, "0.002000", "0.006272"],
   ])(
     "settles before the upstream call and leaves one final sale row with the refund header (upstream %i)",
     async (upstreamStatus, expected, cost, refund) => {

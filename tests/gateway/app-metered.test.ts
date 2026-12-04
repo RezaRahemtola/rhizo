@@ -115,14 +115,14 @@ describe("metered models (upfront, one sale row)", () => {
     expect(sales.finalize.mock.calls[0]![1].refundAtomic).toBe(PRICE - 5000n);
   });
 
-  it("refuses without calling the upstream when the signed amount differs from the quote, refunding in full", async () => {
+  it("refuses without calling the upstream when the signed amount differs from the quote, keeping the fixed fee", async () => {
     const upstream = vi.fn<UpstreamFn>();
     const { app, sendRefund, sales } = build(upstream);
     const res = await post(app, haiku, 10000n);
     expect(res.status).toBe(409);
     expect(upstream).not.toHaveBeenCalled();
-    expect(sendRefund).toHaveBeenCalledWith("mainnet", "0.0.77", 10000n);
-    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 0n, refundAtomic: 10000n });
+    expect(sendRefund).toHaveBeenCalledWith("mainnet", "0.0.77", 7000n);
+    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 0n, refundAtomic: 7000n });
   });
 
   it("computes the cost from usage when the upstream reports no settlement", async () => {
@@ -144,7 +144,7 @@ describe("metered models (upfront, one sale row)", () => {
     expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 6272n, refundAtomic: 0n });
   });
 
-  it("on a ceiling hit: 502, no cost, full refund, quote invalidated", async () => {
+  it("on a ceiling hit: 502, no cost, refund minus the fixed fee, quote invalidated", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { app, sales, quote, sendRefund } = build(async () => {
       throw new PriceCeilingError(9000n, 6272n);
@@ -152,27 +152,27 @@ describe("metered models (upfront, one sale row)", () => {
     const res = await post(app, haiku);
     expect(res.status).toBe(502);
     expect(res.body.error.message).not.toContain("9000");
-    expect(sendRefund).toHaveBeenCalledWith("mainnet", "0.0.77", PRICE);
-    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 0n, refundAtomic: PRICE });
+    expect(sendRefund).toHaveBeenCalledWith("mainnet", "0.0.77", PRICE - 3000n);
+    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 0n, refundAtomic: PRICE - 3000n });
     expect(res.headers[REFUND_TX_HEADER.toLowerCase()]).toBe("0.0.5678@9.9");
     expect(quote.invalidate).toHaveBeenCalledOnce();
   });
 
-  it("logs upstream error details, returns a generic message and refunds in full", async () => {
+  it("logs upstream error details, returns a generic message and refunds minus the fixed fee", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const { app, sales } = build(async () => ({ status: 400, json: { error: { message: "secret upstream detail" } } }));
     const res = await post(app, haiku);
     expect(res.status).toBe(502);
     expect(res.body.error.message).not.toContain("secret");
     expect(err.mock.calls.flat().join(" ")).toContain("secret upstream detail");
-    expect(sales.finalize.mock.calls[0]![1].refundAtomic).toBe(PRICE);
+    expect(sales.finalize.mock.calls[0]![1].refundAtomic).toBe(PRICE - 3000n);
   });
 
-  it("keeps the upstream cost but refunds in full when the wrong model answers", async () => {
+  it("records the upstream cost and refunds minus the fixed fee when the wrong model answers", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { app, sales } = build(async () => ({ status: 200, json: { model: "some-other-model", usage, choices: [] }, payment: settled(2000n, "0xdef") }));
     await post(app, haiku).expect(502);
-    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 2000n, upstreamTx: "0xdef", refundAtomic: PRICE });
+    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 2000n, upstreamTx: "0xdef", refundAtomic: PRICE - 3000n });
   });
 
   it("records a computed cost at the authorized amount when the call fails after signing", async () => {
@@ -181,7 +181,7 @@ describe("metered models (upfront, one sale row)", () => {
       throw Object.assign(new Error("socket hang up"), { signedPayment: { scheme: "upto", authorizedAtomic: 6000n, payTo: "0xbr" } });
     });
     await post(app, haiku).expect(502);
-    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 6000n, upstreamTx: undefined, refundAtomic: PRICE });
+    expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 6000n, upstreamTx: undefined, refundAtomic: PRICE - 3000n });
   });
 
   it("records a failed refund as owed, with the tx id the transfer carried, and omits the tx header", async () => {

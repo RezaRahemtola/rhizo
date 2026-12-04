@@ -52,11 +52,13 @@ function HcsCell({ row, onChain }: { row: LedgerEntry; onChain: boolean | undefi
 // A sale's amount column shows paid minus refund; this lists paid, refund, upstream cost and margin.
 function SaleBreakdown({ row }: { row: LedgerEntry }) {
   const n = (v: string | null | undefined) => Number(v ?? 0);
+  // A null cost or margin means unknown (a sale cut off mid-request), not zero.
+  const known = (v: string | null | undefined) => (v == null ? "unknown" : usd(Number(v)));
   return (
     <span className="block text-xs font-normal text-muted-foreground">
       paid {usd(n(row.amount))}
       {n(row.refundAmount) > 0 && <> · refund {usd(n(row.refundAmount))}</>}
-      {n(row.upstreamCost) > 0 && <> · upstream {usd(n(row.upstreamCost))}</>} · net {usd(n(row.margin))}
+      {(row.upstreamCost == null || n(row.upstreamCost) > 0) && <> · upstream {known(row.upstreamCost)}</>} · net {known(row.margin)}
     </span>
   );
 }

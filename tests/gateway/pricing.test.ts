@@ -3,6 +3,7 @@ import { HttpError } from "../../src/gateway/errors.js";
 import { MODELS, type ModelSpec } from "../../src/gateway/models.js";
 import {
   chargeAtomic,
+  failureAmounts,
   markupAtomic,
   maxUpstreamFor,
   normalizeBody,
@@ -116,6 +117,11 @@ describe("pricing", () => {
     expect(settleAmounts(9272n, 6272n)).toEqual({ chargeAtomic: 9272n, refundAtomic: 0n });
     expect(settleAmounts(9272n, 9000n)).toEqual({ chargeAtomic: 9272n, refundAtomic: 0n });
     expect(settleAmounts(8000n, 5000n)).toEqual({ chargeAtomic: 8000n, refundAtomic: 0n });
+  });
+  it("a failed call keeps the fixed fee, capped at paid", () => {
+    expect(failureAmounts(9272n)).toEqual({ chargeAtomic: 3000n, refundAtomic: 6272n });
+    expect(failureAmounts(3000n)).toEqual({ chargeAtomic: 3000n, refundAtomic: 0n });
+    expect(failureAmounts(2000n)).toEqual({ chargeAtomic: 2000n, refundAtomic: 0n });
   });
   it("metered charge applies the floor and the price formula", () => {
     expect(chargeAtomic({ prompt_tokens: 1000, completion_tokens: 1000 }, metered, "mainnet")).toBe(8000n);

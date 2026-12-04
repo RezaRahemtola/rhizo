@@ -54,7 +54,7 @@ No API key and no account: a request without payment returns HTTP 402 with the p
 - Protocol: x402 v2, scheme "exact"
 ${networks}
 - The 402 response states the exact price. Free upstream models cost a flat amount per request.
-- Metered models (mainnet only): price(c) = the larger of c plus ${Math.round((MARKUP - 1) * 100)}% and c plus $${usd(FIXED_FEE_ATOMIC)}, where c is the upstream amount. The 402 asks price(upstream maximum for your request, sized by max_tokens). Payment settles before the model runs. After the call you are charged price(actual upstream cost) and the rest is refunded in USDC to the paying account; if the call fails, the whole payment is refunded. The refund transaction id is in the X-Rhizo-Refund-Tx response header.
+- Metered models (mainnet only): price(c) = the larger of c plus ${Math.round((MARKUP - 1) * 100)}% and c plus $${usd(FIXED_FEE_ATOMIC)}, where c is the upstream amount. The 402 asks price(upstream maximum for your request, sized by max_tokens). Payment settles before the model runs. After the call you are charged price(actual upstream cost) and the rest is refunded in USDC to the paying account; failed calls are refunded minus the $${usd(FIXED_FEE_ATOMIC)} fixed fee. The refund transaction id is in the X-Rhizo-Refund-Tx response header.
 
 ## Models
 

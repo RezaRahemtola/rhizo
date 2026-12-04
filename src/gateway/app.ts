@@ -9,7 +9,7 @@ import { HttpError } from "./errors.js";
 import { buildLlmsTxt } from "./llms.js";
 import { PriceCeilingError, signedPaymentOf } from "../base/x402client.js";
 import { MODELS, servedMatches, toOpenRouterModel, type ModelSpec } from "./models.js";
-import { maxUpstreamFor, normalizeBody, settleAmounts, usageCostAtomic } from "./pricing.js";
+import { failureAmounts, maxUpstreamFor, normalizeBody, settleAmounts, usageCostAtomic } from "./pricing.js";
 import { catalogQuote, type Quote } from "./quote.js";
 import { createRateLimiter } from "./ratelimit.js";
 import type { RefundSender } from "./refunds.js";
@@ -308,9 +308,9 @@ export function createApp(deps: AppDeps): Express {
       paid === amountAtomic
         ? await callUpstream(model, body, requestId, maxUpstreamFor(paid))
         : { ok: false, status: 409, message: "payment does not match the current price, retry", type: "price_mismatch", record: "upstream_error" };
-    // Failures are refunded in full; an upstream cost already incurred stays ours.
+    // Failures keep only the fixed fee; an upstream cost already incurred stays recorded on the sale.
     const spend = outcome.spend ?? { costAtomic: 0n };
-    const { refundAtomic } = outcome.ok ? settleAmounts(paid, spend.costAtomic) : { refundAtomic: paid };
+    const { refundAtomic } = outcome.ok ? settleAmounts(paid, spend.costAtomic) : failureAmounts(paid);
     let refundTx: string | undefined;
     let owed = false;
     if (refundAtomic > 0n) {

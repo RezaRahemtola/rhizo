@@ -87,6 +87,12 @@ export function settleAmounts(paidAtomic: bigint, upstreamCostAtomic: bigint): {
   return { chargeAtomic, refundAtomic: paidAtomic - chargeAtomic };
 }
 
+/** A failed call after settlement keeps only the fixed fee (capped at paid). */
+export function failureAmounts(paidAtomic: bigint): { chargeAtomic: bigint; refundAtomic: bigint } {
+  const chargeAtomic = FIXED_FEE_ATOMIC < paidAtomic ? FIXED_FEE_ATOMIC : paidAtomic;
+  return { chargeAtomic, refundAtomic: paidAtomic - chargeAtomic };
+}
+
 function unitsToRhizoAtomic(units: number): bigint {
   return priceAtomic(BigInt(Math.max(units, MIN_UNITS)) * 10n);
 }
