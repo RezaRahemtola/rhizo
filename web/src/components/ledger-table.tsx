@@ -147,7 +147,7 @@ function SaleDetails({ row: r }: { row: LedgerEntry }) {
       )}
       {(upstreamUnknown || upstream > 0) && (
         <SubRow column label={r.upstreamProvider ? `Upstream (${PROVIDER_NAME[r.upstreamProvider] ?? r.upstreamProvider})` : "Upstream"} amount={upstreamUnknown ? "unknown" : exact(-upstream)} tone={upstreamUnknown ? undefined : "negative"}>
-          {!upstreamUnknown && <TxLink url={r.upstreamExplorerUrl} tx={r.upstreamTx} pending="computed, link pending" />}
+          {!upstreamUnknown && <TxLink url={r.upstreamExplorerUrl} tx={r.upstreamTx} pending={r.upstreamLink === "unmatched" ? "no matching Base transfer" : "computed, link pending"} />}
         </SubRow>
       )}
       <SubRow column label="Net" amount={net == null ? "unknown" : exact(net, true)} tone={net != null && net !== 0 ? (net > 0 ? "positive" : "negative") : undefined} />
