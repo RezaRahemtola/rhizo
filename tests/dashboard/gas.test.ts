@@ -223,9 +223,9 @@ describe("setup cost classification", () => {
       ["hcs_messages", "HCS messages", 1, "0.00000050"],
       ["hcs_topics", "HCS topic creation", 3, "0.00001200"],
       ["transfers", "Refunds & transfers", 2, "0.00000600"],
-      ["account_setup", "Account setup", 3, "0.00000300"],
+      ["account_setup", "Account setup", 2, "0.00000300"],
     ]);
-    expect(d.categories.reduce((a, c) => a + c.count, 0)).toBe(d.count);
+    expect(d.categories.reduce((a, c) => a + c.count, 0)).toBe(d.items.filter((i) => Number(i.feeHbar) > 0).length);
   });
 });
 

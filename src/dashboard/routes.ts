@@ -93,7 +93,7 @@ function setupRow(it: GasItem, env: Env, id: number): SetupRow {
 }
 
 function setupRows(items: GasItem[], env: Env): SetupRow[] {
-  const setup = items.filter((i) => i.setup);
+  const setup = items.filter((i) => i.setup && Number(i.feeHbar) > 0);
   return setup.map((it, i) => setupRow(it, env, -(setup.length - i)));
 }
 

@@ -197,8 +197,10 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
       setupBars += pageSetup;
       count += pageItems.length;
       for (const it of pageItems) {
-        const t = catTotals.get(categoryOf(it.name, it.setup)) ?? { count: 0, bars: 0n };
-        catTotals.set(categoryOf(it.name, it.setup), { count: t.count + 1, bars: t.bars + it.fee });
+        if (it.fee > 0n) {
+          const t = catTotals.get(categoryOf(it.name, it.setup)) ?? { count: 0, bars: 0n };
+          catTotals.set(categoryOf(it.name, it.setup), { count: t.count + 1, bars: t.bars + it.fee });
+        }
       }
       raw.push(...pageItems);
       if (raw.length > MAX_ITEMS) raw = raw.slice(-MAX_ITEMS);
