@@ -117,7 +117,7 @@ function SubRow({ label, amount, tone, column, children }: { label: string; amou
       <span className="text-muted-foreground">{label}</span>
       <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
         {amount && <span className={cn("font-mono tabular", column && "min-w-24 sm:text-right", tone === "positive" && "text-positive", tone === "negative" && "text-negative")}>{amount}</span>}
-        {children && <span className="min-w-0 break-words">{children}</span>}
+        {children && <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 break-words">{children}</span>}
       </span>
     </li>
   );
