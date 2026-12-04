@@ -157,7 +157,7 @@ export type Model = {
   description?: string;
   architecture?: { input_modalities?: string[] };
   supported_parameters?: string[];
-  rhizo?: { slow?: boolean; networks?: Env[]; request_by_network?: Partial<Record<Env, string>>; min_fee?: string };
+  rhizo?: { slow?: boolean; networks?: Env[]; request_by_network?: Partial<Record<Env, string>>; min_fee?: string; upstream_billing?: "usage" | "max_tokens" };
   top_provider?: { context_length: number; max_completion_tokens: number };
   pricing: { request?: string; prompt?: string; completion?: string; input_cache_read?: string };
 };

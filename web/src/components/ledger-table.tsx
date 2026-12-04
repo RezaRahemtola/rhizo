@@ -145,6 +145,11 @@ function SaleDetails({ row: r }: { row: LedgerEntry }) {
         </SubRow>
       )}
       <SubRow column label="Net" amount={net == null ? "unknown" : exact(net, true)} tone={net != null && net !== 0 ? (net > 0 ? "positive" : "negative") : undefined} />
+      {r.note && (
+        <SubRow label="Note">
+          <span className="text-xs">{r.note}</span>
+        </SubRow>
+      )}
     </>
   );
 }

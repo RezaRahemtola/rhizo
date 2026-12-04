@@ -1,6 +1,6 @@
 import {
   ArrowRightIcon,
-    CircleDollarSignIcon,
+  CircleDollarSignIcon,
   FileCheck2Icon,
   KeyRoundIcon,
   SendIcon,
@@ -34,12 +34,15 @@ function price(m: Model, env: Env): { main: string; unit: string } {
   return { main: `${perM(m.pricing.prompt)} / ${perM(m.pricing.completion)}`, unit: "per 1M tokens in / out" };
 }
 
+const billedOnMaxTokens = (m: Model) => m.rhizo?.upstream_billing === "max_tokens";
+
 function capabilityBadges(m: Model): Array<{ label: string; muted?: boolean }> {
   const out: Array<{ label: string; muted?: boolean }> = [];
   if (m.architecture?.input_modalities?.includes("image")) out.push({ label: "Vision" });
   if (m.supported_parameters?.includes("tools")) out.push({ label: "Tools" });
   if (m.supported_parameters?.includes("reasoning")) out.push({ label: "Reasoning" });
   if (m.rhizo?.slow) out.push({ label: "Slow", muted: true });
+  if (billedOnMaxTokens(m)) out.push({ label: "Priced on max_tokens", muted: true });
   return out;
 }
 
@@ -201,6 +204,11 @@ function Models() {
                       <TableCell className="pl-5 whitespace-normal">
                         <div className="font-medium">{m.name}</div>
                         {m.description && <p className="mt-0.5 text-xs text-pretty text-muted-foreground">{m.description}</p>}
+                        {billedOnMaxTokens(m) && (
+                          <p className="mt-0.5 text-xs text-pretty text-muted-foreground">
+                            The price counts your input plus the full max_tokens, is set upfront and is not refunded. Lower max_tokens to pay less.
+                          </p>
+                        )}
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           {capabilityBadges(m).map((b) => (
                             <Badge key={b.label} variant={b.muted ? "secondary" : "outline"} className={b.muted ? "text-muted-foreground" : undefined}>
