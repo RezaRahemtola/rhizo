@@ -158,7 +158,7 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: Pick<GasTracker, "cur
     wrap((q) => {
       const env = envOf(q.env);
       const d = env === "mainnet" ? gas?.details?.() : undefined;
-      return d ?? { totalHbar: null, totalUsd: null, count: 0, items: [], truncated: false };
+      return d ?? { totalHbar: null, totalUsd: null, count: 0, categories: [], items: [], truncated: false };
     }),
   );
   router.get("/balances", async (req, res) => {

@@ -42,6 +42,15 @@ export type GasItem = {
   setup: boolean;
 };
 
+export type GasCategory = {
+  key: "hcs_messages" | "hcs_topics" | "transfers" | "account_setup" | "other";
+  label: string;
+  count: number;
+  /** Decimal HBAR, 8 decimals. */
+  feeHbar: string;
+  feeUsd: number;
+};
+
 export type GasDetails = {
   totalHbar: string;
   totalUsd: number;
@@ -51,6 +60,8 @@ export type GasDetails = {
   operatingUsd: number;
   /** All agent-paid transactions seen, including any beyond `items`. */
   count: number;
+  /** Totals per fee category over every transaction seen (not capped), in display order; empty categories are omitted. */
+  categories: GasCategory[];
   /** Newest first, capped at MAX_ITEMS. */
   items: GasItem[];
   /** True when `count` exceeds the items returned. */
@@ -58,6 +69,22 @@ export type GasDetails = {
 };
 
 const MAX_ITEMS = 5000;
+
+const CATEGORIES: { key: GasCategory["key"]; label: string }[] = [
+  { key: "hcs_messages", label: "HCS messages" },
+  { key: "hcs_topics", label: "HCS topic creation" },
+  { key: "transfers", label: "Refunds & transfers" },
+  { key: "account_setup", label: "Account setup" },
+  { key: "other", label: "Other" },
+];
+
+function categoryOf(name: string, setup: string | undefined): GasCategory["key"] {
+  if (name === "CONSENSUSSUBMITMESSAGE") return "hcs_messages";
+  if (name === "CONSENSUSCREATETOPIC") return "hcs_topics";
+  if (name === "CRYPTOTRANSFER" && !setup) return "transfers";
+  if (setup && name !== "CONSENSUSCREATETOPIC") return "account_setup";
+  return "other";
+}
 
 const SETUP_TYPES = new Set(["CONSENSUSCREATETOPIC", "TOKENASSOCIATE", "CRYPTOUPDATEACCOUNT", "CRYPTOCREATEACCOUNT"]);
 // Fee-collection accounts also appear as credits on every transaction.
@@ -131,6 +158,7 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
   let raw: RawItem[] = [];
   let detail: GasDetails | undefined;
   let count = 0;
+  const catTotals = new Map<GasCategory["key"], { count: number; bars: bigint }>();
   let refreshedAt = -Infinity;
   let attemptedAt = -Infinity;
   let inFlight: Promise<void> | undefined;
@@ -168,6 +196,10 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
       tinybars += pageBars;
       setupBars += pageSetup;
       count += pageItems.length;
+      for (const it of pageItems) {
+        const t = catTotals.get(categoryOf(it.name, it.setup)) ?? { count: 0, bars: 0n };
+        catTotals.set(categoryOf(it.name, it.setup), { count: t.count + 1, bars: t.bars + it.fee });
+      }
       raw.push(...pageItems);
       if (raw.length > MAX_ITEMS) raw = raw.slice(-MAX_ITEMS);
       lastTs = pageTs;
@@ -188,6 +220,10 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
       operatingUsd: toUsd(tinybars - setupBars),
       count,
       truncated: count > raw.length,
+      categories: CATEGORIES.flatMap(({ key, label }) => {
+        const t = catTotals.get(key);
+        return t ? [{ key, label, count: t.count, feeHbar: formatHbar(t.bars), feeUsd: toUsd(t.bars) }] : [];
+      }),
       items: raw
         .map((r) => ({
           txId: sdkTxId(r.id),

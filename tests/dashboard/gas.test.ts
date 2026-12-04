@@ -176,7 +176,7 @@ describe("/api/gas", () => {
 
   it("is empty on testnet and without a tracker", async () => {
     const app = createApp({ cfg, db: openDb(":memory:"), upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {} });
-    const empty = { totalHbar: null, totalUsd: null, count: 0, items: [], truncated: false };
+    const empty = { totalHbar: null, totalUsd: null, count: 0, categories: [], items: [], truncated: false };
     expect((await request(app).get("/api/gas?env=mainnet")).body).toEqual(empty);
     expect((await request(app).get("/api/gas?env=testnet")).body).toEqual(empty);
   });
@@ -219,6 +219,13 @@ describe("setup cost classification", () => {
     expect(d.operatingHbar).toBe("0.00000650");
     expect(d.totalHbar).toBe("0.00002150");
     expect(d.setupUsd + d.operatingUsd).toBeCloseTo(d.totalUsd, 6);
+    expect(d.categories.map((c) => [c.key, c.label, c.count, c.feeHbar])).toEqual([
+      ["hcs_messages", "HCS messages", 1, "0.00000050"],
+      ["hcs_topics", "HCS topic creation", 3, "0.00001200"],
+      ["transfers", "Refunds & transfers", 2, "0.00000600"],
+      ["account_setup", "Account setup", 3, "0.00000300"],
+    ]);
+    expect(d.categories.reduce((a, c) => a + c.count, 0)).toBe(d.count);
   });
 });
 
@@ -239,7 +246,7 @@ describe("setup gas in /api/summary and /api/entries", () => {
     explorerUrl: `https://hashscan.io/mainnet/transaction/${sec}.000000000`,
     setup,
   });
-  const details = { totalHbar: "2.00000000", totalUsd: 0.24, setupHbar: "1.00000000", setupUsd: 0.12, operatingHbar: "1.00000000", operatingUsd: 0.12, count: 4, truncated: false, items: [item(40, false), item(30, true), item(20, true), item(10, false)] };
+  const details = { totalHbar: "2.00000000", totalUsd: 0.24, setupHbar: "1.00000000", setupUsd: 0.12, operatingHbar: "1.00000000", operatingUsd: 0.12, count: 4, truncated: false, categories: [], items: [item(40, false), item(30, true), item(20, true), item(10, false)] };
   const build = (db = openDb(":memory:")) =>
     createApp({ cfg, db, upstream: vi.fn(), payment: (_q, _r, next) => next(), onSettled: () => {}, gas: { current: () => 0.24, currentHbar: () => "2.00000000", details: () => details } });
 
