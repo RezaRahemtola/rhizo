@@ -31,7 +31,7 @@ export function HcsLivePanel({ limit = 8 }: { limit?: number }) {
           Live on HCS
         </CardTitle>
         <CardDescription>
-          Latest ledger messages, read straight from the Hedera mirror node. Not from Rhizo's API.
+          Latest ledger messages, read straight from the Hedera mirror node.
         </CardDescription>
         {topic && (
           <CardAction className="max-sm:col-start-1 max-sm:row-span-1 max-sm:row-start-3 max-sm:justify-self-start">

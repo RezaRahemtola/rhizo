@@ -40,10 +40,35 @@ function byCycle(rows: Decision[]): Cycle[] {
   return [...map.values()];
 }
 
+type Status = { badge?: string; detail?: string; late?: boolean };
+
+// One outcome per action: a badge when it was not executed, the outcome text when it was.
+function statusOf(d: Decision): Status {
+  const o = d.outcome ?? "";
+  if (o.includes("publish failed") || o.includes("not published")) return { badge: "not executed", late: true };
+  if (d.dry) return { badge: "dry run, not executed" };
+  if (!o || o === "held" || o === "rejected by guard") return {};
+  if (o.startsWith("not executed")) return { badge: "not executed" };
+  return { detail: o };
+}
+
+function reasonOf(d: Decision): string | null {
+  let reason: string | null = null;
+  try {
+    const r = (JSON.parse(d.params ?? "null") as { reason?: unknown } | null)?.reason;
+    if (typeof r === "string") reason = r;
+  } catch {}
+  reason ??= d.reasoning;
+  if (!reason) return null;
+  const first = reason.trim().split("\n")[0]!;
+  return first.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? first;
+}
+
 function ActionRow({ d, verified }: { d: Decision; verified: boolean | undefined }) {
   const params = prettyParams(d.params);
   const hcsHref = httpsOnly(d.hcsMirrorUrl) ?? httpsOnly(d.hcsExplorerUrl);
   const rejected = d.guardResult?.startsWith("rejected");
+  const status = statusOf(d);
   return (
     <li className="flex flex-col gap-2 rounded-md border p-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -54,11 +79,10 @@ function ActionRow({ d, verified }: { d: Decision; verified: boolean | undefined
             {rejected ? "blocked by guard" : "guard ok"}
           </Badge>
         )}
-        {d.dry && <Badge variant="outline">dry run, not executed</Badge>}
-        {d.outcome && <Badge variant="secondary">{d.outcome.length > 60 ? `${d.outcome.slice(0, 60)}…` : d.outcome}</Badge>}
+        {status.badge && <Badge variant="secondary">{status.badge}</Badge>}
       </div>
       {rejected && <p className="text-xs text-muted-foreground">{d.guardResult}</p>}
-      {d.outcome && d.outcome.length > 60 && <p className="text-xs break-all text-muted-foreground">{d.outcome}</p>}
+      {status.detail && <p className="text-xs break-words text-muted-foreground">{status.detail}</p>}
       {params && (
         <details className="text-xs">
           <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">Parameters</summary>
@@ -68,7 +92,7 @@ function ActionRow({ d, verified }: { d: Decision; verified: boolean | undefined
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         {d.hcsSeq != null ? (
           <span className="inline-flex items-center gap-1">
-            {verified && <CheckCircle2Icon aria-label="Matches the mirror node" className="size-3.5 text-spore" />}
+            {verified && !status.late && <CheckCircle2Icon aria-label="Matches the mirror node" className="size-3.5 text-spore" />}
             {hcsHref ? (
               <ExternalLink href={hcsHref} className="font-mono">
                 HCS #{d.hcsSeq}
@@ -136,14 +160,20 @@ function CycleItem({ c, verified, open }: { c: Cycle; verified: (d: Decision) =>
   return (
     <li>
       <details open={open} className="group rounded-lg border">
-        <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 p-4 select-none [&::-webkit-details-marker]:hidden">
-          <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 transition-transform group-open:rotate-90" />
-          {c.items.map((d) => (
-            <Badge key={d.id} variant={d.guardResult?.startsWith("rejected") ? "outline" : "spore"}>
-              {ACTION_LABEL[d.action] ?? d.action}
-            </Badge>
-          ))}
-          <time dateTime={c.ts} title={dateTime(c.ts)} className="ml-auto text-xs text-muted-foreground">
+        <summary className="flex cursor-pointer list-none items-start gap-2 p-4 select-none [&::-webkit-details-marker]:hidden">
+          <ChevronRightIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 transition-transform group-open:rotate-90" />
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            {c.items.map((d) => {
+              const reason = reasonOf(d);
+              return (
+                <div key={d.id} className="flex min-w-0 items-center gap-2">
+                  <Badge variant={d.guardResult?.startsWith("rejected") ? "outline" : "spore"}>{ACTION_LABEL[d.action] ?? d.action}</Badge>
+                  {reason && <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{reason}</span>}
+                </div>
+              );
+            })}
+          </div>
+          <time dateTime={c.ts} title={dateTime(c.ts)} className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">
             {relTime(c.ts)}
           </time>
         </summary>
@@ -151,7 +181,6 @@ function CycleItem({ c, verified, open }: { c: Cycle; verified: (d: Decision) =>
           {steps.map((items, i) => (
             <StepBlock key={items[0]!.id} items={items} verified={verified} label={steps.length > 1 ? `Step ${items[0]!.step ?? i + 1}` : undefined} />
           ))}
-          <span className="font-mono text-xs text-muted-foreground">cycle {c.id.slice(0, 8)}</span>
         </div>
       </details>
     </li>
