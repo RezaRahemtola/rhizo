@@ -64,6 +64,20 @@ describe("normalizeBody", () => {
       MODELS.splice(MODELS.indexOf(small), 1);
     }
   });
+  it("rejects tools and tool_choice for models without tool support, accepts them otherwise", () => {
+    const base = MODELS.find((m) => m.supportedParameters.includes("tools"))!;
+    const noTools = { ...base, id: "test/no-tools", supportedParameters: ["max_tokens"] };
+    MODELS.push(noTools);
+    try {
+      const tools = [{ type: "function", function: { name: "f", parameters: { type: "object" } } }];
+      expect(() => normalizeBody({ model: noTools.id, messages: msgs, tools }, "mainnet")).toThrow(/does not support tool calling/);
+      expect(() => normalizeBody({ model: noTools.id, messages: msgs, tool_choice: "auto" }, "mainnet")).toThrow(HttpError);
+      expect(normalizeBody({ model: noTools.id, messages: msgs }, "mainnet").body.tools).toBeUndefined();
+      expect(normalizeBody({ model: base.id, messages: msgs, tools }, "mainnet").body.tools).toEqual(tools);
+    } finally {
+      MODELS.splice(MODELS.indexOf(noTools), 1);
+    }
+  });
   it("passes other fields through", () => {
     const { body } = normalizeBody({ model: id, messages: msgs, temperature: 0.3 }, "testnet");
     expect(body.temperature).toBe(0.3);

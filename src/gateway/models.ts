@@ -39,7 +39,8 @@ export const FLAT_PRICE_ATOMIC: Record<Env, bigint> = { testnet: 2000n, mainnet:
 
 const usdString = (atomic: bigint) => (Number(atomic) / 1e6).toString();
 
-const BASE_PARAMS = ["max_tokens", "temperature", "top_p", "stop", "tools", "tool_choice"];
+const NO_TOOL_PARAMS = ["max_tokens", "temperature", "top_p", "stop"];
+const BASE_PARAMS = [...NO_TOOL_PARAMS, "tools", "tool_choice"];
 
 type Caps = Pick<ModelSpec, "inputModalities" | "supportedParameters" | "description" | "slow">;
 
@@ -891,7 +892,7 @@ export const MODELS: ModelSpec[] = [
     maxOutput: 16384,
     upstreamBilling: "max_tokens",
     inputModalities: ["text"],
-    supportedParameters: [...BASE_PARAMS, "reasoning"],
+    supportedParameters: [...NO_TOOL_PARAMS, "reasoning"],
     description: "MiniMax's M2.7 reasoning model with recursive self-improvement. Great value for complex tasks (~60 tps).",
   }),
   paid("blockrun", "minimax/minimax-m3", "minimax/minimax-m3", "MiniMax M3", {

@@ -22,7 +22,6 @@ describe("models", () => {
       expect(m.networks).toEqual(["mainnet"]);
       expect(m.inPrice).toBeGreaterThan(0);
       expect(m.outPrice).toBeGreaterThan(0);
-      expect(m.supportedParameters).toContain("tools");
     }
     expect(findModel("anthropic/claude-haiku-4.5", "testnet")).toBeUndefined();
   });

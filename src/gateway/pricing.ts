@@ -57,6 +57,9 @@ export function normalizeBody(raw: unknown, networks: Env | readonly Env[]): { b
   if (!model.inputModalities.includes("image") && hasImageParts(data.messages)) {
     throw new HttpError(400, `model ${model.id} does not accept image input`);
   }
+  if ((data.tools !== undefined || data.tool_choice !== undefined) && !model.supportedParameters.includes("tools")) {
+    throw new HttpError(400, `model ${model.id} does not support tool calling`);
+  }
   // The upstream quote of a max_tokens-billed model depends on max_tokens, so it is always sent and
   // the customer's value is kept: lowering it is how they pay less.
   const max_tokens = billedOnMaxTokens(model)
