@@ -245,7 +245,11 @@ function Quickstart() {
           <ul className="flex flex-col gap-2 text-sm text-muted-foreground">
             <li className="flex gap-2">
               <CircleDollarSignIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-spore" />
-              You need a Hedera {env} account with USDC associated and funded. An account created by sending to an EVM address must sign one transaction (for example send 1 tinybar) before paying with x402.
+              You need a Hedera {env} account with USDC associated and funded.
+            </li>
+            <li className="flex gap-2">
+              <KeyRoundIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-spore" />
+              An account created by sending to an EVM address must sign one transaction (for example send 1 tinybar) before paying with x402.
             </li>
           </ul>
         </div>
