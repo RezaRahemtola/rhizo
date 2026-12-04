@@ -148,6 +148,6 @@ describe("GET /v1/models with image models", () => {
     expect(cog.architecture.output_modalities).toEqual(["image"]);
     expect(cog.pricing.per_image).toBe("0.0192");
     expect(cog.rhizo.kind).toBe("image");
-    expect(res.body.data.filter((m: any) => m.rhizo.kind === "image").length).toBeGreaterThanOrEqual(12);
+    expect(res.body.data.filter((m: any) => m.rhizo.kind === "image").length).toBeGreaterThanOrEqual(17);
   });
 });

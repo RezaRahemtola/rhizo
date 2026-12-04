@@ -79,7 +79,7 @@ describe("models", () => {
 
   it("lists image models as paid, mainnet only, priced per image with a default size", () => {
     const images = MODELS.filter((m) => kindOf(m) === "image");
-    expect(images.length).toBeGreaterThanOrEqual(12);
+    expect(images.length).toBeGreaterThanOrEqual(17);
     for (const m of images) {
       expect(m.billing).toBe("metered");
       expect(m.networks).toEqual(["mainnet"]);

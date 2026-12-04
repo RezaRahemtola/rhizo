@@ -1056,6 +1056,28 @@ export const MODELS: ModelSpec[] = [
     sizes: { "1024x1024": 0.06, "1536x1024": 0.12, "1024x1536": 0.12 },
     description: "OpenAI's GPT Image 2, with multilingual text rendering and character consistency.",
   }),
+  image("blockrun", "openai/gpt-image-2.5-flare", "openai/gpt-image-2.5-flare", "GPT Image 2.5 Flare", {
+    sizes: { "1024x1024": 0.28, "1536x1024": 0.56, "1024x1536": 0.56 },
+    description: "OpenAI's fast GPT Image 2.5 model for high-quality everyday image generation.",
+  }),
+  image("blockrun", "openai/gpt-image-2.5-sunburst", "openai/gpt-image-2.5-sunburst", "GPT Image 2.5 Sunburst", {
+    sizes: { "1024x1024": 0.28, "1536x1024": 0.56, "1024x1536": 0.56 },
+    description: "OpenAI's most capable GPT Image 2.5 model, for high-precision image generation.",
+    slow: true,
+  }),
+  image("blockrun", "openai/gpt-image-2.6-flare", "openai/gpt-image-2.6-flare", "GPT Image 2.6 Flare", {
+    sizes: { "1024x1024": 0.28, "1536x1024": 0.56, "1024x1536": 0.56 },
+    description: "OpenAI's fast GPT Image 2.6 model for interactive image generation.",
+  }),
+  image("blockrun", "openai/gpt-image-2.6-sunburst", "openai/gpt-image-2.6-sunburst", "GPT Image 2.6 Sunburst", {
+    sizes: { "1024x1024": 0.28, "1536x1024": 0.56, "1024x1536": 0.56 },
+    description: "OpenAI's GPT Image 2.6 model for detailed image generation.",
+    slow: true,
+  }),
+  image("blockrun", "google/nano-banana-pro", "google/nano-banana-pro", "Nano Banana Pro", {
+    sizes: { "1024x1024": 0.17, "2048x2048": 0.17, "4096x4096": 0.3 },
+    description: "Google's Gemini 3 Pro image generation, the highest quality, up to 4K.",
+  }),
   image("blockrun", "google/nano-banana", "google/nano-banana", "Nano Banana", {
     sizes: square(0.05),
     description: "Google's Gemini 2.5 Flash image generation, fast and efficient.",
