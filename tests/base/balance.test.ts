@@ -49,6 +49,23 @@ describe("base balance reader", () => {
     expect((await r.get()).usdc).toBe("6");
   });
 
+  it("re-reads after invalidate even when a read was already in flight", async () => {
+    let release!: (v: bigint) => void;
+    const readContract = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<bigint>((r) => (release = r)))
+      .mockResolvedValueOnce(6_000_000n);
+    const r = createBaseBalanceReader({ address: ADDR, publicClient: { readContract, getBalance: vi.fn(async () => 0n) } as never, now: () => 0 });
+    const first = r.get();
+    await new Promise((res) => setTimeout(res, 0));
+    r.invalidate!();
+    const second = r.get();
+    release(1_000_000n);
+    expect((await first).usdc).not.toBeNull();
+    expect((await second).usdc).toBe("6");
+    expect(readContract).toHaveBeenCalledTimes(2);
+  });
+
   it("is stale once no read succeeded for twice the TTL", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     let now = 0;

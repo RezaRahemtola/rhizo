@@ -35,8 +35,11 @@ export function createBaseBalanceReader(deps: Deps): BaseBalanceReader {
   let at = -Infinity;
   let goodAt = -Infinity;
   let inFlight: Promise<void> | undefined;
+  /** Bumped by invalidate(): a read started before it does not refresh `at`, so the next get() reads again. */
+  let gen = 0;
 
   const read = async () => {
+    const g = gen;
     try {
       const [usdc, eth] = await Promise.all([
         deps.publicClient.readContract({ address: BASE_USDC, abi: erc20Abi, functionName: "balanceOf", args: [deps.address] }),
@@ -47,12 +50,13 @@ export function createBaseBalanceReader(deps: Deps): BaseBalanceReader {
     } catch (err) {
       log.error(`[base] balance read failed: ${err instanceof Error ? err.message.split("\n")[0] : "unknown error"}`);
     }
-    at = now();
+    if (g === gen) at = now();
   };
 
   return {
     get: async () => {
-      if (now() - at >= ttl) {
+      // Two rounds at most: the second covers a read that was in flight when invalidate() ran.
+      for (let round = 0; round < 2 && now() - at >= ttl; round++) {
         inFlight ??= read().finally(() => {
           inFlight = undefined;
         });
@@ -62,6 +66,7 @@ export function createBaseBalanceReader(deps: Deps): BaseBalanceReader {
     },
     stale: () => now() - goodAt > 2 * ttl,
     invalidate: () => {
+      gen++;
       at = -Infinity;
     },
   };

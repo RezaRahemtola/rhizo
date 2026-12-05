@@ -16,6 +16,7 @@ import { ownerTxIds } from "./dashboard/owner-gas.js";
 import { createHederaSubmit } from "./hcs/client.js";
 import { publishDecisionNow, startPublisher } from "./hcs/publisher.js";
 import { createAgentRuntime } from "./agent/runtime.js";
+import { startBaseUpkeeps } from "./base/upkeep.js";
 import { startLoop } from "./agent/loop.js";
 import { cachedTreasury, treasuryRoutes } from "./dashboard/treasury.js";
 import { createApp } from "./gateway/app.js";
@@ -57,7 +58,7 @@ for (const env of cfg.enabledNetworks) {
 const baseWallet = cfg.enabledNetworks.includes("mainnet") ? baseAccount(cfg) : undefined;
 const baseBalance = baseWallet && createBaseBalanceReader({ address: baseWallet.address, publicClient: baseWallet.publicClient });
 const payment = await buildPaymentMiddleware(cfg, {}, quote, createHbarRateSource());
-// Set once the live mainnet runtime's Base upkeep exists; the app is built before the runtimes.
+// Set once the mainnet runtime's Base upkeep starts; the app is built before the runtimes.
 let topUpBase: (() => Promise<unknown>) | undefined;
 const app = createApp({
   cfg,
@@ -128,20 +129,13 @@ const agentStops = cfg.agent.enabled
         return stop;
       })
   : [];
-// The upkeep sends Base txs, so it runs only where the agent loop runs live.
-const upkeepStops = agentRuntimes
-  .filter(({ env, runtime }) => runtime.upkeep && cfg.agent.enabled && !cfg.agent.dryRun && cfg.agent.networks.includes(env))
-  .map(({ env, runtime }) => {
-    const upkeep = runtime.upkeep!;
-    topUpBase = upkeep.tick;
-    log.info(`[upkeep] ${env} Base upkeep started every 5 min: ETH top-up and Aave auto-withdraw`);
-    return upkeep.start();
-  });
+const upkeeps = startBaseUpkeeps(agentRuntimes, { dryRun: cfg.agent.dryRun });
+topUpBase = upkeeps.tick;
 const stopCapitalDetector = startCapitalDetector({ db, cfg, base: baseWallet && { publicClient: baseWallet.publicClient, address: baseWallet.address } });
 const stopUpstreamLinker = baseWallet && startUpstreamLinker({ db, publicClient: baseWallet.publicClient, address: baseWallet.address });
 const shutdown = () => {
   for (const stop of agentStops) stop();
-  for (const stop of upkeepStops) stop();
+  upkeeps.stop();
   for (const { runtime } of agentRuntimes) runtime.close();
   stopCapitalDetector();
   stopUpstreamLinker?.();

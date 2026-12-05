@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createBaseUpkeep } from "../../src/base/upkeep.js";
+import { createBaseUpkeep, startBaseUpkeeps, type BaseUpkeep } from "../../src/base/upkeep.js";
 import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
@@ -7,7 +7,10 @@ const ETH_USD = 2000;
 
 type World = { usdc: number | null; eth: number | null; aToken: number; spend: number; lastTopUpAt: string | null; gas: { withdraw: number; swap: number } };
 
-function setup(w: Partial<World> = {}, over: { withdraw?: () => Promise<string>; buyEth?: () => Promise<string>; readATokenUsd?: () => Promise<number> } = {}) {
+function setup(
+  w: Partial<World> = {},
+  over: { withdraw?: () => Promise<string>; buyEth?: () => Promise<string>; readATokenUsd?: () => Promise<number>; now?: () => number } = {},
+) {
   const world: World = { usdc: 10, eth: 1 / ETH_USD, aToken: 0, spend: 0, lastTopUpAt: null, gas: { withdraw: 0.004, swap: 0.007 }, ...w };
   const logs: string[] = [];
   const withdraw = vi.fn(
@@ -40,7 +43,7 @@ function setup(w: Partial<World> = {}, over: { withdraw?: () => Promise<string>;
     afterChange,
     limits: DEFAULT_LIMITS,
     log: (l) => logs.push(l),
-    now: () => NOW,
+    now: over.now ?? (() => NOW),
   });
   return { upkeep, world, withdraw, buyEth, afterChange, logs };
 }
@@ -151,6 +154,48 @@ describe("base upkeep", () => {
     expect(logs.join("\n")).toMatch(/ALERT.*quote deviates/);
   });
 
+  it("backs off 30 min after a failed withdraw", async () => {
+    let t = NOW;
+    const { upkeep, withdraw, logs } = setup({ usdc: 4, aToken: 20 }, { withdraw: async () => Promise.reject(new Error("reverted")), now: () => t });
+    await upkeep.tick();
+    t += 29 * 60_000;
+    await upkeep.tick();
+    expect(withdraw).toHaveBeenCalledOnce();
+    expect(logs.join("\n")).toMatch(/withdraw failed .*retry after/);
+    t += 2 * 60_000;
+    await upkeep.tick();
+    expect(withdraw).toHaveBeenCalledTimes(2);
+  });
+
+  it("backs off 30 min after a failed ETH buy, and still runs the withdraw check", async () => {
+    let t = NOW;
+    const { upkeep, buyEth, withdraw } = setup(
+      { usdc: 4, aToken: 20, eth: 0.05 / ETH_USD },
+      { buyEth: async () => Promise.reject(new Error("quote deviates")), withdraw: async () => "ok", now: () => t },
+    );
+    await upkeep.tick();
+    t += 10 * 60_000;
+    await upkeep.tick();
+    expect(buyEth).toHaveBeenCalledOnce();
+    expect(withdraw).toHaveBeenCalledTimes(2);
+    t += 21 * 60_000;
+    await upkeep.tick();
+    expect(buyEth).toHaveBeenCalledTimes(2);
+  });
+
+  it("logs the cannot-pay-gas WARN at most once per hour", async () => {
+    let t = NOW;
+    const { upkeep, logs } = setup({ eth: 0.005 / ETH_USD }, { now: () => t });
+    const warns = () => logs.filter((l) => /cannot pay gas for the ETH top-up/.test(l)).length;
+    await upkeep.tick();
+    t += 30 * 60_000;
+    await upkeep.tick();
+    expect(warns()).toBe(1);
+    t += 31 * 60_000;
+    await upkeep.tick();
+    expect(warns()).toBe(2);
+  });
+
   it("calls nothing when a read fails or the wallet balance is unknown", async () => {
     const failing = setup({ usdc: 4, aToken: 20, eth: 0.05 / ETH_USD }, { readATokenUsd: async () => Promise.reject(new Error("rpc down")) });
     await expect(failing.upkeep.tick()).resolves.toBeInstanceOf(Array);
@@ -177,5 +222,29 @@ describe("base upkeep", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("startBaseUpkeeps", () => {
+  const fake = () => {
+    const stop = vi.fn();
+    const u: BaseUpkeep = { tick: vi.fn(async () => []), start: vi.fn(() => stop) };
+    return { u, stop };
+  };
+
+  it("starts every runtime upkeep when not in dry run, agent enabled or not, and returns the tick", () => {
+    const a = fake();
+    const r = startBaseUpkeeps([{ env: "mainnet", runtime: { upkeep: a.u } }, { env: "testnet", runtime: {} }], { dryRun: false }, () => {});
+    expect(a.u.start).toHaveBeenCalledOnce();
+    expect(r.tick).toBe(a.u.tick);
+    r.stop();
+    expect(a.stop).toHaveBeenCalledOnce();
+  });
+
+  it("starts nothing and offers no tick in dry run", () => {
+    const a = fake();
+    const r = startBaseUpkeeps([{ env: "mainnet", runtime: { upkeep: a.u } }], { dryRun: true }, () => {});
+    expect(a.u.start).not.toHaveBeenCalled();
+    expect(r.tick).toBeUndefined();
   });
 });
