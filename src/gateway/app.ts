@@ -131,6 +131,9 @@ type Outcome = { spend?: UpstreamSpend } & (
 // Free BlockRun chat models only: a paid model answered by another model is refused.
 const substitutable = (m: ModelSpec) => m.billing === "flat" && m.upstream === "blockrun" && kindOf(m) === "chat";
 
+// A substituted id reaches a response header, the body, the sale rows and the HCS message, so it must be a plain id.
+const PLAIN_MODEL_ID = /^[A-Za-z0-9._/:-]{1,100}$/;
+
 function isTimeout(err: unknown): boolean {
   return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
 }
@@ -287,8 +290,8 @@ export function createApp(deps: AppDeps): Express {
       let substitutedBy: string | undefined;
       if (typeof served === "string" && !servedMatches(model, served)) {
         // BlockRun answers a saturated free model with another free one; a paid model must be the one paid for.
-        if (!substitutable(model)) {
-          log.error(`[upstream] ${model.id} request=${requestId} served ${served}`);
+        if (!substitutable(model) || !PLAIN_MODEL_ID.test(served)) {
+          log.error(`[upstream] ${model.id} request=${requestId} served ${JSON.stringify(served.slice(0, 100))}`);
           return fail("upstream served a different model");
         }
         log.warn(`[upstream] ${model.id} request=${requestId} payer=${payer} substituted by upstream with ${served}`);

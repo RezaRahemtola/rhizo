@@ -218,6 +218,26 @@ describe("upstream substitution", () => {
   });
 });
 
+describe("substituted model id", () => {
+  it.each([["a space", "nano model"], ["a newline", "nano\nmodel"], ["101 chars", "a".repeat(101)]])("refuses an id with %s", async (_, served) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const up = upstreamBy({ [SUPER]: { status: 200, json: { model: served, choices: [{ message: { content: "ok" } }] } } });
+    const { app } = build(up);
+    const res = await request(app).post("/v1/chat/completions").send(body).expect(502);
+    expect(res.headers["x-rhizo-served-model"]).toBeUndefined();
+    expect(res.body.error.message).toBe("upstream served a different model");
+  });
+
+  it("accepts a plain id of 100 chars", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const id = `x/${"a".repeat(98)}`;
+    const up = upstreamBy({ [SUPER]: { status: 200, json: { model: id, choices: [{ message: { content: "ok" } }] } } });
+    const { app } = build(up);
+    const res = await request(app).post("/v1/chat/completions").send(body).expect(200);
+    expect(res.headers["x-rhizo-served-model"]).toBe(id);
+  });
+});
+
 describe("fallback sale row", () => {
   it("records the served model and the requested one in the note", () => {
     const db = openDb(":memory:");
