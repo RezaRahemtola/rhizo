@@ -1,0 +1,203 @@
+import {
+  erc20Abi,
+  formatEther,
+  getAddress,
+  maxUint256,
+  parseEventLogs,
+  type Account,
+  type Chain,
+  type Log,
+  type PublicClient,
+  type Transport,
+  type WalletClient,
+} from "viem";
+import type { Env } from "../config.js";
+import type { Db } from "../db/index.js";
+import { aavePrincipalUsd } from "../db/defi.js";
+import { formatUsdc, insertEntry } from "../db/ledger.js";
+import { basescanTx } from "../explorer.js";
+import { log as logger } from "../log.js";
+import { AAVE_POOL, BASE_USDC, POOL_ABI, readAavePosition } from "./aave.js";
+
+/** Shape of `baseAccount(cfg)`. */
+export type BaseWallet = {
+  address: `0x${string}`;
+  publicClient: Pick<PublicClient, "readContract" | "getGasPrice" | "waitForTransactionReceipt" | "getBalance" | "simulateContract">;
+  walletClient: Pick<WalletClient<Transport, Chain, Account>, "writeContract">;
+};
+
+/** OP-stack receipts carry the L1 data fee as `l1Fee`; absent or null counts as 0. */
+export type BaseGasReceipt = { gasUsed: bigint; effectiveGasPrice: bigint; l1Fee?: bigint | null; transactionHash: `0x${string}` };
+
+export function bookBaseGas(db: Db, env: Env, receipt: BaseGasReceipt, ethUsd: number, note: string, decisionId?: number): void {
+  const wei = receipt.gasUsed * receipt.effectiveGasPrice + (receipt.l1Fee ?? 0n);
+  insertEntry(db, {
+    env,
+    kind: "trading_fee",
+    chain: "base",
+    asset: "ETH",
+    amount: `-${formatEther(wei)}`,
+    usdValue: -Math.round(((Number(wei) / 1e18) * ethUsd) * 1e9) / 1e9,
+    txId: receipt.transactionHash,
+    explorerUrl: basescanTx(receipt.transactionHash),
+    decisionId,
+    note,
+  });
+}
+
+export type AaveExecutorDeps = {
+  db: Db;
+  env: Env;
+  wallet: BaseWallet;
+  limits: { maxBaseGasGwei: number };
+  ethUsd: () => Promise<number>;
+  log?: (line: string) => void;
+};
+
+export type AaveExecutor = {
+  supply(usd: number, decisionId?: number): Promise<string>;
+  withdraw(usd: number | "all", o?: { decisionId?: number; auto?: boolean }): Promise<string>;
+};
+
+type Write = { address: `0x${string}`; functionName: "approve" | "supply" | "withdraw"; args: readonly unknown[] };
+
+const TARGETS = new Set([getAddress(AAVE_POOL), getAddress(BASE_USDC)]);
+const msg = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0] : String(e));
+
+/** Calls are serialized: the principal share of a withdraw depends on the aToken balance read before it. */
+export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
+  const { db, env, wallet } = d;
+  const pc = wallet.publicClient;
+  const log = d.log ?? ((l: string) => logger.info(`[aave] ${l}`));
+  let queue: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = queue.then(fn, fn);
+    queue = run.catch(() => undefined);
+    return run;
+  };
+
+  const usdcBalance = () => pc.readContract({ address: BASE_USDC, abi: erc20Abi, functionName: "balanceOf", args: [wallet.address] });
+
+  /** Gas-price guard and ETH/USD read, before any tx. */
+  async function preflight(): Promise<number> {
+    const gasPrice = await pc.getGasPrice();
+    if (Number(gasPrice) / 1e9 > d.limits.maxBaseGasGwei) {
+      throw new Error(`Base gas price ${(Number(gasPrice) / 1e9).toFixed(4)} gwei > ${d.limits.maxBaseGasGwei} gwei`);
+    }
+    return d.ethUsd();
+  }
+
+  /** Sends one allowlisted call, books its gas, throws on a reverted receipt. */
+  async function send(w: Write, ethUsd: number, decisionId?: number): Promise<{ hash: `0x${string}`; logs: Log[] }> {
+    if (!TARGETS.has(getAddress(w.address))) throw new Error(`target ${w.address} is not allowlisted`);
+    if (w.functionName === "approve" && getAddress(w.args[0] as string) !== getAddress(AAVE_POOL)) {
+      throw new Error(`approve spender ${String(w.args[0])} is not the Aave pool`);
+    }
+    const abi = w.functionName === "approve" ? erc20Abi : POOL_ABI;
+    const hash = await wallet.walletClient.writeContract({ address: w.address, abi, functionName: w.functionName, args: w.args } as never);
+    const receipt = await pc.waitForTransactionReceipt({ hash });
+    bookBaseGas(db, env, receipt as BaseGasReceipt, ethUsd, "Aave gas", decisionId);
+    if (receipt.status !== "success") throw new Error(`${w.functionName} tx ${hash} reverted`);
+    return { hash, logs: receipt.logs as Log[] };
+  }
+
+  async function supply(usd: number, decisionId?: number): Promise<string> {
+    const amount = BigInt(Math.round(usd * 1e6));
+    if (amount <= 0n) throw new Error("amount rounds to 0");
+    const ethUsd = await preflight();
+    const pos = await readAavePosition(pc, wallet.address);
+    if (!pos.flags.active) throw new Error("Aave USDC reserve is not active");
+    if (pos.flags.frozen) throw new Error("Aave USDC reserve is frozen");
+    if (pos.flags.paused) throw new Error("Aave USDC reserve is paused");
+    const held = await usdcBalance();
+    if (held < amount) throw new Error(`only ${formatUsdc(held)} USDC on the Base wallet`);
+
+    await send({ address: BASE_USDC, functionName: "approve", args: [AAVE_POOL, amount] }, ethUsd, decisionId);
+    let hash: `0x${string}`;
+    try {
+      ({ hash } = await send({ address: AAVE_POOL, functionName: "supply", args: [BASE_USDC, amount, wallet.address, 0] }, ethUsd, decisionId));
+    } catch (e) {
+      try {
+        await send({ address: BASE_USDC, functionName: "approve", args: [AAVE_POOL, 0n] }, ethUsd, decisionId);
+      } catch (r) {
+        log(`ALERT: could not revoke the USDC allowance of the Aave pool: ${msg(r)}`);
+      }
+      throw e;
+    }
+    insertEntry(db, {
+      env,
+      kind: "transfer",
+      chain: "base",
+      asset: "USDC",
+      amount: formatUsdc(-amount),
+      usdValue: -Number(amount) / 1e6,
+      counterparty: AAVE_POOL,
+      txId: hash,
+      explorerUrl: basescanTx(hash),
+      decisionId,
+      note: `Aave v3 supply ${formatUsdc(amount)} USDC`,
+    });
+    log(`supplied ${formatUsdc(amount)} USDC to Aave: ${hash}`);
+    return `supplied ${formatUsdc(amount)} USDC to Aave v3, tx ${hash}`;
+  }
+
+  /** USDC the wallet received in the tx: Transfer logs to the wallet; balance delta when the receipt has none. */
+  async function received(logs: Log[], before: bigint): Promise<bigint> {
+    const transfers = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs }).filter(
+      (l) => getAddress(l.address) === getAddress(BASE_USDC) && getAddress(l.args.to) === getAddress(wallet.address),
+    );
+    if (transfers.length > 0) return transfers.reduce((s, l) => s + l.args.value, 0n);
+    return (await usdcBalance()) - before;
+  }
+
+  async function withdraw(usd: number | "all", o: { decisionId?: number; auto?: boolean } = {}): Promise<string> {
+    const requested = usd === "all" ? maxUint256 : BigInt(Math.round(usd * 1e6));
+    if (requested <= 0n) throw new Error("amount rounds to 0");
+    const ethUsd = await preflight();
+    const { aTokenAtomic: b } = await readAavePosition(pc, wallet.address);
+    if (b <= 0n) throw new Error("nothing supplied to Aave");
+    const full = requested >= b;
+    const before = await usdcBalance();
+    const { hash, logs } = await send(
+      { address: AAVE_POOL, functionName: "withdraw", args: [BASE_USDC, full ? maxUint256 : requested, wallet.address] },
+      ethUsd,
+      o.decisionId,
+    );
+    const w = await received(logs, before);
+
+    // Principal <= 0 with an aToken balance means the books lost the supplies (ephemeral DB): all of w is principal.
+    const p = BigInt(Math.round(aavePrincipalUsd(db, env) * 1e6));
+    let share: bigint;
+    if (p <= 0n) share = w;
+    else if (full) share = p;
+    else {
+      share = (p * w) / b;
+      if (share > w) share = w;
+    }
+    const interest = w > share ? w - share : 0n;
+    const note = `${o.auto ? "auto-withdraw" : "Aave v3 withdraw"} ${formatUsdc(w)} USDC`;
+    const row = (kind: "transfer" | "yield", atomic: bigint, what: string) =>
+      insertEntry(db, {
+        env,
+        kind,
+        chain: "base",
+        asset: "USDC",
+        amount: formatUsdc(atomic),
+        usdValue: Number(atomic) / 1e6,
+        counterparty: AAVE_POOL,
+        txId: hash,
+        explorerUrl: basescanTx(hash),
+        decisionId: o.decisionId,
+        note: `${note}: ${what}`,
+      });
+    if (share !== 0n) row("transfer", share, "principal");
+    if (interest > 0n) row("yield", interest, "interest");
+    log(`withdrew ${formatUsdc(w)} USDC from Aave (principal ${formatUsdc(share)}, interest ${formatUsdc(interest)}): ${hash}`);
+    return `withdrew ${formatUsdc(w)} USDC from Aave v3 (interest ${formatUsdc(interest)}), tx ${hash}`;
+  }
+
+  return {
+    supply: (usd, decisionId) => serial(() => supply(usd, decisionId)),
+    withdraw: (usd, o) => serial(() => withdraw(usd, o)),
+  };
+}
