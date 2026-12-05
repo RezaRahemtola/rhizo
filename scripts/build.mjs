@@ -4,8 +4,8 @@ import { copyFileSync, rmSync } from "node:fs";
 rmSync("dist", { recursive: true, force: true });
 
 await build({
-  entryPoints: ["src/index.ts"],
-  outfile: "dist/index.js",
+  entryPoints: { index: "src/index.ts", tee: "src/tee/boot.ts" },
+  outdir: "dist",
   bundle: true,
   platform: "node",
   format: "esm",

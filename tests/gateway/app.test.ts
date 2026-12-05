@@ -346,3 +346,25 @@ describe("flat price per network", () => {
     });
   });
 });
+
+describe("GET /api/tee", () => {
+  it("serves the tee status only in TEE mode", async () => {
+    const { clearTeeStatus, setTeeStatus } = await import("../../src/tee/state.js");
+    const status = {
+      status: "running" as const,
+      identity: { evmAddress: "0x0000000000000000000000000000000000000001" as const, publicKeyHex: "0x04", bootedAt: "2026-12-05T00:00:00.000Z" },
+      reportDataHex: "00".repeat(64),
+    };
+    setTeeStatus(status);
+    expect((await request(build().app).get("/api/tee")).status).toBe(404);
+    vi.stubEnv("TEE_MODE", "true");
+    try {
+      const res = await request(build().app).get("/api/tee");
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(status);
+    } finally {
+      vi.unstubAllEnvs();
+      clearTeeStatus();
+    }
+  });
+});

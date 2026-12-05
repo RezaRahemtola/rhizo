@@ -21,6 +21,7 @@ import { createRateLimiter } from "./ratelimit.js";
 import type { RefundSender } from "./refunds.js";
 import { IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, type UpstreamFn, type UpstreamResult } from "./upstream.js";
 import { refundTinybars } from "./hbar.js";
+import { getTeeStatus } from "../tee/state.js";
 import {
   flowFor,
   modelNetworks,
@@ -145,6 +146,13 @@ export function createApp(deps: AppDeps): Express {
   const cors = corsFor(cfg.corsOrigins);
   app.use(["/api", "/v1/models", "/llms.txt", "/.well-known/agent.json"], cors);
   app.use(express.json({ limit: "1mb" }));
+  if (process.env.TEE_MODE === "true") {
+    app.get("/api/tee", (_req, res) => {
+      const status = getTeeStatus();
+      if (status) res.json(status);
+      else res.status(503).json({ error: "tee status unavailable" });
+    });
+  }
   if (deps.db) app.use("/api", dashboardRoutes(cfg, deps.db, deps.gas, deps.baseBalance));
 
   app.get("/health", (_req, res) => {

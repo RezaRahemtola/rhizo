@@ -1,0 +1,211 @@
+import { createServer, type Server } from "node:http";
+import { pathToFileURL } from "node:url";
+import {
+  AccountId,
+  Client,
+  PrivateKey,
+  TokenAssociateTransaction,
+  TopicCreateTransaction,
+  TopicMessageSubmitTransaction,
+} from "@hiero-ledger/sdk";
+import { USDC_ID } from "../gateway/x402.js";
+import { MAINNET_MIRROR } from "../treasury/mirror.js";
+import { waitForAccount, type MirrorFn } from "./funding.js";
+import { createIdentity, type TeeIdentity } from "./identity.js";
+import { measurementOf, readSnpReport, reportData, type ExecFn } from "./report.js";
+import { getTeeStatus, setTeeStatus, updateTeeStatus } from "./state.js";
+
+export type HederaOps = {
+  associate: (tokenId: string) => Promise<void>;
+  createTopic: (memo: string) => Promise<string>;
+  submit: (topic: string, msg: string) => Promise<{ seq: number }>;
+  close: () => void;
+};
+
+export type BootDeps = {
+  mirror: MirrorFn;
+  hedera: (account: string, privateKey: `0x${string}`) => HederaOps;
+  exec?: ExecFn;
+  importMain: () => Promise<unknown>;
+  sleep?: (ms: number) => Promise<void>;
+  port?: number;
+};
+
+const USDC = USDC_ID.mainnet;
+const BACKOFF_START_MS = 5_000;
+const BACKOFF_MAX_MS = 120_000;
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Runs `fn` until it succeeds. Logged errors pass through `redact`, so they never carry the private key. */
+async function retry<T>(label: string, fn: () => Promise<T>, sleep: (ms: number) => Promise<void>, redact: (s: string) => string): Promise<T> {
+  let delay = BACKOFF_START_MS;
+  for (;;) {
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[tee] ${label} failed, retrying in ${delay / 1000}s: ${redact(msg).slice(0, 300)}`);
+      await sleep(delay);
+      delay = Math.min(delay * 2, BACKOFF_MAX_MS);
+    }
+  }
+}
+
+/** Serves /api/tee on loopback until the main server takes over the port; every other path is 503. */
+function startWaitServer(port: number, redact: (s: string) => string): Promise<Server> {
+  const server = createServer((req, res) => {
+    const status = getTeeStatus();
+    if (req.method === "GET" && req.url?.split("?")[0] === "/api/tee" && status) {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(status));
+      return;
+    }
+    res.writeHead(503, { "content-type": "application/json" }).end(JSON.stringify({ error: "starting", status: status?.status }));
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject);
+      server.on("error", (err) => console.error(`[tee] wait server error: ${redact(err.message)}`));
+      resolve(server);
+    });
+  });
+}
+
+async function closeServer(server: Server): Promise<void> {
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+  server.closeAllConnections();
+  await closed;
+}
+
+/**
+ * Never rejects: a failure after the identity exists sets status "failed" and leaves a wait server up
+ * when the port allows, because exiting powers the VM off. Resolves to the server still listening, if any.
+ */
+export async function boot(deps: BootDeps): Promise<Server | undefined> {
+  const sleep = deps.sleep ?? defaultSleep;
+  const { identity, privateKey } = createIdentity();
+  const keyHex = privateKey.slice(2).toLowerCase();
+  const redact = (s: string) => s.replace(new RegExp(`(0x)?${keyHex}`, "gi"), "[redacted]");
+
+  const data = reportData(identity.evmAddress);
+  const snp = await readSnpReport(data, deps.exec);
+  setTeeStatus({ status: "awaiting_funding", identity, reportDataHex: data.toString("hex") });
+  if ("reportHex" in snp) updateTeeStatus({ reportHex: snp.reportHex, measurement: measurementOf(snp.reportHex) });
+  else console.error(`[tee] no SNP report: ${redact(snp.error)}`);
+
+  const port = deps.port ?? Number(process.env.PORT ?? 3000);
+  let waitServer: Server | undefined;
+  try {
+    waitServer = await startWaitServer(port, redact);
+    await handover(deps, { identity, privateKey, port, sleep, redact }, waitServer);
+    return undefined;
+  } catch (err) {
+    const msg = redact(err instanceof Error ? err.message : String(err)).slice(0, 300);
+    console.error(`[tee] boot failed: ${msg}`);
+    updateTeeStatus({ status: "failed", error: msg });
+    if (waitServer?.listening) return waitServer;
+    try {
+      return await startWaitServer(port, redact);
+    } catch (listenErr) {
+      console.error(`[tee] wait server unavailable: ${redact(listenErr instanceof Error ? listenErr.message : String(listenErr))}`);
+      return undefined;
+    }
+  }
+}
+
+async function handover(
+  deps: BootDeps,
+  ctx: { identity: TeeIdentity; privateKey: `0x${string}`; port: number; sleep: (ms: number) => Promise<void>; redact: (s: string) => string },
+  waitServer: Server,
+): Promise<void> {
+  const { identity, privateKey, port, sleep, redact } = ctx;
+  console.log(`[tee] ${identity.evmAddress} awaiting funding; /api/tee on port ${port}`);
+
+  const account = await waitForAccount(identity.evmAddress, { mirror: deps.mirror, sleep });
+  updateTeeStatus({ status: "starting", account });
+  console.log(`[tee] alias resolved to ${account}`);
+
+  const ops = deps.hedera(account, privateKey);
+  await retry(
+    "USDC association",
+    async () => {
+      const res = await deps.mirror(`/api/v1/accounts/${account}/tokens?token.id=${USDC}`);
+      if (!res.ok) throw new Error(`mirror returned ${res.status} for token list`);
+      const body = (await res.json()) as { tokens?: { token_id?: string }[] };
+      if (!body.tokens?.some((t) => t.token_id === USDC)) await ops.associate(USDC);
+    },
+    sleep,
+    redact,
+  );
+  const ledger = await retry("ledger topic", () => ops.createTopic("rhizo-tee ledger"), sleep, redact);
+  const decisions = await retry("decisions topic", () => ops.createTopic("rhizo-tee decisions"), sleep, redact);
+  updateTeeStatus({ topics: { ledger, decisions } });
+
+  const status = getTeeStatus()!;
+  const genesis = JSON.stringify({
+    type: "tee_genesis",
+    v: 1,
+    evm: identity.evmAddress,
+    account,
+    measurement: status.measurement ?? null,
+    reportData: status.reportDataHex,
+    report: status.reportHex ? Buffer.from(status.reportHex, "hex").toString("base64") : null,
+  });
+  const { seq } = await retry("genesis", () => ops.submit(decisions, genesis), sleep, redact);
+  updateTeeStatus({ genesis: { topic: decisions, seq } });
+  console.log(`[tee] genesis at ${decisions} seq ${seq}`);
+  ops.close();
+
+  await closeServer(waitServer);
+
+  process.env.AGENT_PRIVATE_KEY = privateKey;
+  process.env.HEDERA_MAINNET_ACCOUNT = account;
+  process.env.HCS_MAINNET_LEDGER_TOPIC = ledger;
+  process.env.HCS_MAINNET_DECISIONS_TOPIC = decisions;
+  process.env.TEE_MODE = "true";
+  await deps.importMain();
+  updateTeeStatus({ status: "running" });
+}
+
+function mainnetOps(account: string, privateKey: `0x${string}`): HederaOps {
+  const key = PrivateKey.fromStringECDSA(privateKey.slice(2));
+  const accountId = AccountId.fromString(account);
+  const client = Client.forMainnet().setOperator(accountId, key);
+  return {
+    associate: async (tokenId) => {
+      const res = await new TokenAssociateTransaction().setAccountId(accountId).setTokenIds([tokenId]).execute(client);
+      try {
+        await res.getReceipt(client);
+      } catch (err) {
+        if (!String(err).includes("TOKEN_ALREADY_ASSOCIATED_TO_ACCOUNT")) throw err;
+      }
+    },
+    createTopic: async (memo) => {
+      const res = await new TopicCreateTransaction()
+        .setTopicMemo(memo)
+        .setSubmitKey(key.publicKey)
+        .setAdminKey(key.publicKey)
+        .execute(client);
+      const receipt = await res.getReceipt(client);
+      if (!receipt.topicId) throw new Error("topic create receipt has no topic id");
+      return receipt.topicId.toString();
+    },
+    submit: async (topic, msg) => {
+      const responses = await new TopicMessageSubmitTransaction().setTopicId(topic).setMessage(msg).executeAll(client);
+      const receipts = [];
+      for (const r of responses) receipts.push(await r.getReceipt(client));
+      return { seq: Number(receipts[0]!.topicSequenceNumber) };
+    },
+    close: () => client.close(),
+  };
+}
+
+const mainnetMirror: MirrorFn = (path) =>
+  fetch(`${MAINNET_MIRROR}${path}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const server = await boot({ mirror: mainnetMirror, hedera: mainnetOps, importMain: () => import("../index.js") });
+  // Exiting powers the VM off, so a failed boot without a listening server still stays alive.
+  if (getTeeStatus()?.status === "failed" && !server) setInterval(() => {}, 3_600_000);
+}
