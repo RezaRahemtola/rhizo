@@ -303,6 +303,25 @@ export type TeeAttestation = {
   imageSha256?: string | null;
 };
 
+/** Aleph credits of an address, from GET /compute/balance (Hedera mainnet API only). */
+export type ComputeBalance = {
+  address: string;
+  credits: number;
+  usd: number;
+  costPerHourUsd: number;
+  /** null when nothing running bills the address. */
+  runwayDays: number | null;
+};
+
+/** Throws the API's `{ error }` message, which is meant for the user as is. */
+async function computeBalance(base: string, address: string): Promise<ComputeBalance> {
+  const res = await fetch(`${base}/compute/balance?address=${encodeURIComponent(address)}`, { headers: { accept: "application/json" } });
+  if (res.ok) return (await res.json()) as ComputeBalance;
+  const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+  const message = typeof body?.error === "string" ? body.error : res.status === 404 ? "compute credits are not available on this API" : `${res.status} ${res.statusText}`;
+  throw new Error(message);
+}
+
 export function createApi(base: string) {
   return {
     /** Prefix of every query key for this API, so two APIs never share cache entries. */
@@ -319,6 +338,7 @@ export function createApi(base: string) {
     models: async () => (await getJson<{ data: Model[] }>(`${base}/v1/models`)).data,
     tee: () => getJson<TeeStatus>(`${base}/api/tee`),
     teeAttestation: () => getJson<TeeAttestation>(`${base}/api/tee/attestation`),
+    computeBalance: (address: string) => computeBalance(base, address),
   };
 }
 

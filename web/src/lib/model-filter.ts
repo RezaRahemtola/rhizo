@@ -38,6 +38,8 @@ export const PROVIDER_LABELS: Record<string, string> = {
   elevenlabs: "ElevenLabs",
   hexgrad: "Hexgrad",
   alibaba: "Alibaba",
+  stepfun: "StepFun",
+  thinkingmachines: "Thinking Machines",
 };
 
 export function providerOf(id: string): string {

@@ -25,6 +25,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { to: "/models", label: "Models" },
   { to: "/agent", label: "Agent" },
+  { to: "/compute", label: "Compute" },
   { to: "/beta", label: "Beta", badge: "TEE" },
 ];
 
@@ -33,8 +34,9 @@ const badgeCls = "rounded border px-1 py-px font-mono text-[10px] leading-none f
 export function SiteHeader() {
   const [theme, setTheme] = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
-  // The beta page is pinned to mainnet.
-  const beta = useLocation().pathname.startsWith("/beta");
+  // The beta and compute pages are pinned to mainnet.
+  const { pathname } = useLocation();
+  const pinned = pathname.startsWith("/beta") || pathname.startsWith("/compute");
   return (
     <header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/65">
       <div className="mx-auto flex h-14 max-w-6xl items-center gap-1 px-3 sm:gap-4 sm:px-6">
@@ -51,7 +53,7 @@ export function SiteHeader() {
           ))}
         </nav>
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
-          {!beta && <NetworkSwitcher className="max-md:hidden" />}
+          {!pinned && <NetworkSwitcher className="max-md:hidden" />}
           <Button
             variant="ghost"
             size="icon-sm"
@@ -88,7 +90,7 @@ export function SiteHeader() {
                   </NavLink>
                 ))}
               </nav>
-              {!beta && <NetworkSwitcher className="mt-auto h-10 self-start [&_button]:px-4 [&_button]:text-sm" />}
+              {!pinned && <NetworkSwitcher className="mt-auto h-10 self-start [&_button]:px-4 [&_button]:text-sm" />}
             </SheetContent>
           </Sheet>
         </div>

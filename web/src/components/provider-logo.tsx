@@ -11,6 +11,7 @@ import nvidia from "@lobehub/icons-static-svg/icons/nvidia-color.svg?raw";
 import openai from "@lobehub/icons-static-svg/icons/openai.svg?raw";
 import poolside from "@lobehub/icons-static-svg/icons/poolside.svg?raw";
 import qwen from "@lobehub/icons-static-svg/icons/qwen-color.svg?raw";
+import stepfun from "@lobehub/icons-static-svg/icons/stepfun-color.svg?raw";
 import tencent from "@lobehub/icons-static-svg/icons/hunyuan-color.svg?raw";
 import xai from "@lobehub/icons-static-svg/icons/grok.svg?raw";
 import xiaomi from "@lobehub/icons-static-svg/icons/xiaomimimo.svg?raw";
@@ -34,6 +35,7 @@ const LOGOS: Record<string, string> = {
   openai,
   poolside,
   qwen,
+  stepfun,
   tencent,
   xai,
   xiaomi,
