@@ -1,6 +1,6 @@
 import { encodeAbiParameters, encodeEventTopics, erc20Abi, maxUint256, type Log } from "viem";
 import { beforeEach, describe, expect, it } from "vitest";
-import { A_BAS_USDC, AAVE_POOL } from "../../src/base/aave.js";
+import { A_BAS_USDC, AAVE_GAS, AAVE_GAS_LIMIT, AAVE_POOL } from "../../src/base/aave.js";
 import { bookBaseGas, createAaveExecutor, waitForBaseReceipt, type BaseWallet } from "../../src/base/aave-exec.js";
 import { BASE_USDC } from "../../src/base/balance.js";
 import type { baseAccount } from "../../src/base/wallet.js";
@@ -27,6 +27,9 @@ type Chain = {
   receiptFailures: number;
   /** A successful withdraw moves no USDC. */
   withdrawNoop: boolean;
+  /** Pending nonce of the account: advanced by every broadcast tx. */
+  nonce: number;
+  nonceReads: number;
 };
 
 function fake(chain: Chain, calls: string[]): BaseWallet {
@@ -49,18 +52,26 @@ function fake(chain: Chain, calls: string[]): BaseWallet {
         throw new Error("Timed out while waiting for transaction");
       }
       return receiptOf(hash);
-    },    simulateContract: async () => {
+    },
+    getTransactionCount: async (a: { address: string; blockTag?: string }) => {
+      expect(a).toEqual({ address: ME, blockTag: "pending" });
+      chain.nonceReads++;
+      return chain.nonce;
+    },
+    simulateContract: async () => {
       throw new Error("unused");
     },
   };
   const walletClient = {
-    writeContract: async (a: { address: string; functionName: string; args: readonly unknown[]; maxFeePerGas?: bigint }) => {
+    writeContract: async (a: { address: string; functionName: string; args: readonly unknown[]; maxFeePerGas?: bigint; gas?: bigint; nonce?: number }) => {
       fees.push(a.maxFeePerGas);
       let label: string;
       if (a.functionName === "approve") label = `approve:${a.args[0] === AAVE_POOL ? "pool" : a.args[0]}:${a.args[1]}`;
       else label = `${a.functionName}:${a.args[1] === maxUint256 ? "max" : a.args[1]}`;
       calls.push(label);
+      txs.push({ label, gas: a.gas, nonce: a.nonce });
       if (chain.throwOn.has(a.functionName + (a.functionName === "approve" ? `:${a.args[1]}` : ""))) throw new Error(`${label} failed`);
+      chain.nonce++;
       const hash = `0x${(++n).toString(16).padStart(64, "0")}` as `0x${string}`;
       const reverted = chain.revert.has(a.functionName);
       status.set(hash, reverted ? "reverted" : "success");
@@ -95,16 +106,18 @@ let chain: Chain;
 let calls: string[];
 let logs: string[];
 let fees: (bigint | undefined)[];
+let txs: { label: string; gas?: bigint; nonce?: number }[];
 const rows = (kind: string) => listEntries(db, "mainnet", 100, 0).filter((r) => r.kind === kind).reverse();
 const make = () =>
   createAaveExecutor({ db, env: "mainnet", wallet: fake(chain, calls), limits: { maxBaseGasGwei: 0.05 }, ethUsd: async () => ETH_USD, log: (l) => logs.push(l) });
 
 beforeEach(() => {
   db = openDb(":memory:");
-  chain = { usdc: 50_000_000n, aToken: 0n, config: 1n << 56n, gasPrice: 6_000_000n, revert: new Set(), throwOn: new Set(), emitLogs: false, inflow: 0n, receiptFailures: 0, withdrawNoop: false };
+  chain = { usdc: 50_000_000n, aToken: 0n, config: 1n << 56n, gasPrice: 6_000_000n, revert: new Set(), throwOn: new Set(), emitLogs: false, inflow: 0n, receiptFailures: 0, withdrawNoop: false, nonce: 40, nonceReads: 0 };
   calls = [];
   logs = [];
   fees = [];
+  txs = [];
 });
 
 describe("aave supply", () => {
@@ -154,6 +167,50 @@ describe("aave supply", () => {
     await expect(make().withdraw(0)).rejects.toThrow(/rounds to 0/);
     await expect(make().supply(51)).rejects.toThrow(/USDC/);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("aave nonces and gas", () => {
+  it("sends consecutive txs with local nonces n, n+1, ... and reads the pending nonce once", async () => {
+    const ex = make();
+    await ex.supply(10);
+    await ex.withdraw("all");
+    expect(txs.map((t) => t.nonce)).toEqual([40, 41, 42]);
+    expect(chain.nonceReads).toBe(1);
+  });
+
+  it("gives every write an explicit gas limit", async () => {
+    const ex = make();
+    await ex.supply(10);
+    await ex.withdraw(1);
+    expect(txs.map((t) => [t.label, t.gas])).toEqual([
+      ["approve:pool:10000000", BigInt(AAVE_GAS_LIMIT.approve)],
+      ["supply:10000000", BigInt(AAVE_GAS_LIMIT.supply)],
+      ["withdraw:1000000", BigInt(AAVE_GAS_LIMIT.withdraw)],
+    ]);
+  });
+
+  it("re-reads the pending nonce after a failed send; the revoke uses it and an explicit gas limit", async () => {
+    chain.throwOn.add("supply");
+    await expect(make().supply(10)).rejects.toThrow(/supply/);
+    expect(txs).toEqual([
+      { label: "approve:pool:10000000", gas: BigInt(AAVE_GAS_LIMIT.approve), nonce: 40 },
+      { label: "supply:10000000", gas: BigInt(AAVE_GAS_LIMIT.supply), nonce: 41 },
+      { label: "approve:pool:0", gas: BigInt(AAVE_GAS_LIMIT.approve), nonce: 41 },
+    ]);
+    expect(chain.nonceReads).toBe(2);
+  });
+
+  it("keeps the nonce of a sent tx whose receipt reverted", async () => {
+    chain.revert.add("supply");
+    await expect(make().supply(10)).rejects.toThrow(/revert/);
+    expect(txs.map((t) => t.nonce)).toEqual([40, 41, 42]);
+    expect(chain.nonceReads).toBe(1);
+  });
+
+  it("sets gas limits at measured gas +30% and cost estimates at +20%", () => {
+    expect(AAVE_GAS_LIMIT).toEqual({ approve: 72_000, supply: 300_000, withdraw: 300_000 });
+    expect(AAVE_GAS).toEqual({ approve: 66_500, supply: 250_000, withdraw: 250_000 });
   });
 });
 

@@ -1,7 +1,7 @@
 import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, parseAbi, type Log } from "viem";
 import { beforeEach, describe, expect, it } from "vitest";
 import { BASE_USDC } from "../../src/base/balance.js";
-import { createEthSwapExecutor, ethSwapCalldata, quoteUsdcToEth, UNI, ROUTER_ABI } from "../../src/base/eth-swap.js";
+import { createEthSwapExecutor, ETH_SWAP_GAS, ETH_SWAP_GAS_LIMIT, ethSwapCalldata, quoteUsdcToEth, UNI, ROUTER_ABI } from "../../src/base/eth-swap.js";
 import type { BaseWallet } from "../../src/base/aave-exec.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { listEntries } from "../../src/db/ledger.js";
@@ -25,6 +25,11 @@ type Chain = {
   emitLogs: boolean;
   /** Receipt waits that throw before one succeeds. */
   receiptFailures?: number;
+  /** Function names whose send throws before broadcast. */
+  throwOn?: Set<string>;
+  /** Pending nonce of the account: advanced by every broadcast tx. */
+  nonce: number;
+  nonceReads: number;
 };
 
 function fake(chain: Chain, calls: string[], sent: { data?: readonly unknown[] }): BaseWallet {
@@ -34,6 +39,11 @@ function fake(chain: Chain, calls: string[], sent: { data?: readonly unknown[] }
   const publicClient = {
     getGasPrice: async () => chain.gasPrice,
     getBalance: async () => chain.eth,
+    getTransactionCount: async (a: { address: string; blockTag?: string }) => {
+      expect(a).toEqual({ address: ME, blockTag: "pending" });
+      chain.nonceReads++;
+      return chain.nonce;
+    },
     readContract: async (a: { address: string; functionName: string }) => {
       if (a.functionName === "balanceOf" && a.address === BASE_USDC) return chain.usdc;
       throw new Error(`unexpected read ${a.functionName}`);
@@ -51,10 +61,13 @@ function fake(chain: Chain, calls: string[], sent: { data?: readonly unknown[] }
     },
   };
   const walletClient = {
-    writeContract: async (a: { address: string; functionName: string; args: readonly unknown[]; maxFeePerGas?: bigint }) => {
+    writeContract: async (a: { address: string; functionName: string; args: readonly unknown[]; maxFeePerGas?: bigint; gas?: bigint; nonce?: number }) => {
       fees.push(a.maxFeePerGas);
       const label = a.functionName === "approve" ? `approve:${a.args[0] === UNI.router ? "router" : a.args[0]}:${a.args[1]}` : a.functionName;
       calls.push(label);
+      txs.push({ label, gas: a.gas, nonce: a.nonce });
+      if (chain.throwOn?.has(a.functionName)) throw new Error(`${label} failed`);
+      chain.nonce++;
       const hash = `0x${(++n).toString(16).padStart(64, "0")}` as `0x${string}`;
       const reverted = chain.revert.has(a.functionName);
       status.set(hash, reverted ? "reverted" : "success");
@@ -92,6 +105,7 @@ let calls: string[];
 let sent: { data?: readonly unknown[] };
 let logs: string[];
 let fees: (bigint | undefined)[];
+let txs: { label: string; gas?: bigint; nonce?: number }[];
 const rows = (kind: string) => listEntries(db, "mainnet", 100, 0).filter((r) => r.kind === kind).reverse();
 const make = () =>
   createEthSwapExecutor({
@@ -114,8 +128,11 @@ beforeEach(() => {
     out: weiAt(500_000n, 2005),
     revert: new Set(),
     emitLogs: true,
+    nonce: 7,
+    nonceReads: 0,
   };
   calls = [];
+  txs = [];
   sent = {};
   logs = [];
   fees = [];
@@ -160,6 +177,37 @@ describe("quoteUsdcToEth", () => {
   it("returns QuoterV2 amountOut", async () => {
     const w = fake(chain, calls, sent);
     expect(await quoteUsdcToEth(w.publicClient, 1_000_000n)).toBe(weiAt(1_000_000n, 2005));
+  });
+});
+
+describe("eth swap nonces and gas", () => {
+  it("sends approve then swap with nonces n, n+1 and explicit gas limits, reading the nonce once", async () => {
+    const ex = make();
+    await ex.swap(0.5);
+    await ex.swap(0.5);
+    expect(txs).toEqual([
+      { label: "approve:router:500000", gas: BigInt(ETH_SWAP_GAS_LIMIT.approve), nonce: 7 },
+      { label: "multicall", gas: BigInt(ETH_SWAP_GAS_LIMIT.swap), nonce: 8 },
+      { label: "approve:router:500000", gas: BigInt(ETH_SWAP_GAS_LIMIT.approve), nonce: 9 },
+      { label: "multicall", gas: BigInt(ETH_SWAP_GAS_LIMIT.swap), nonce: 10 },
+    ]);
+    expect(chain.nonceReads).toBe(1);
+  });
+
+  it("re-reads the pending nonce after a failed send; the revoke uses it and an explicit gas limit", async () => {
+    chain.throwOn = new Set(["multicall"]);
+    await expect(make().swap(0.5)).rejects.toThrow(/multicall failed/);
+    expect(txs).toEqual([
+      { label: "approve:router:500000", gas: BigInt(ETH_SWAP_GAS_LIMIT.approve), nonce: 7 },
+      { label: "multicall", gas: BigInt(ETH_SWAP_GAS_LIMIT.swap), nonce: 8 },
+      { label: "approve:router:0", gas: BigInt(ETH_SWAP_GAS_LIMIT.approve), nonce: 8 },
+    ]);
+    expect(chain.nonceReads).toBe(2);
+  });
+
+  it("sets gas limits at measured gas +30% and cost estimates at +20%", () => {
+    expect(ETH_SWAP_GAS_LIMIT).toEqual({ approve: 72_000, swap: 180_000 });
+    expect(ETH_SWAP_GAS).toEqual({ approve: 66_500, swap: 166_000 });
   });
 });
 

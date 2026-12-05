@@ -7,7 +7,7 @@ import { baseAccount } from "../base/wallet.js";
 import { AAVE_GAS, baseTxUsd, readAavePosition, readEthUsd } from "../base/aave.js";
 import { createAaveExecutor } from "../base/aave-exec.js";
 import { createEthSwapExecutor, ETH_SWAP_GAS } from "../base/eth-swap.js";
-import { createBaseTxQueue } from "../base/tx-queue.js";
+import { createBaseNonces, createBaseTxQueue } from "../base/tx-queue.js";
 import { createBaseUpkeep, type BaseUpkeep, type BaseUpkeepDeps } from "../base/upkeep.js";
 import { baseOutflowPerDayUsd, lastAutoEthTopUpAt } from "../db/defi.js";
 import { paidFetch, type PaidFetch } from "../base/x402client.js";
@@ -80,9 +80,10 @@ export function buildBaseDefi(
   const pc = wallet.publicClient;
   const ethUsd = cachedAsync(() => readEthUsd(pc), 60_000);
   const queue = createBaseTxQueue();
+  const nonces = createBaseNonces(() => pc.getTransactionCount({ address: wallet.address, blockTag: "pending" }));
   const baseDefi: BaseDefi = {
-    aave: createAaveExecutor({ db, env, wallet, limits, ethUsd, queue }),
-    ethSwap: createEthSwapExecutor({ db, env, wallet, limits, ethUsd, queue }),
+    aave: createAaveExecutor({ db, env, wallet, limits, ethUsd, queue, nonces }),
+    ethSwap: createEthSwapExecutor({ db, env, wallet, limits, ethUsd, queue, nonces }),
   };
   const readBaseDefi = async () => {
     const [position, gasPriceWei, price] = await Promise.all([readAavePosition(pc, wallet.address), pc.getGasPrice(), ethUsd()]);

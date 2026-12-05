@@ -85,7 +85,7 @@ describe("gas break-even", () => {
     expect(baseTxUsd(0, 0n, 1000)).toBe(BASE_L1_FEE_USD);
   });
   it("round trip", () => {
-    expect(aaveRoundTripGasUsd(6_000_000n, 1306.6)).toBeCloseTo(0.0134, 4);
+    expect(aaveRoundTripGasUsd(6_000_000n, 1306.6)).toBeCloseTo(0.00474, 5);
   });
   it("min profitable deposit", () => {
     expect(minProfitableDepositUsd(0.0134, 0.029)).toBeCloseTo(5.62, 2);

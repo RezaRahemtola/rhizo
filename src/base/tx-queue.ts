@@ -10,3 +10,25 @@ export function createBaseTxQueue(): BaseTxQueue {
     return run;
   };
 }
+
+/** Runs one send with the account's next nonce; must be called inside the key's tx queue. */
+export type BaseNonces = <T>(send: (nonce: number) => Promise<T>) => Promise<T>;
+
+/**
+ * Nonces kept locally per Base key: the load-balanced RPC can serve a node that has not seen the last tx yet.
+ * `read` (pending nonce) runs once, then after any failed send, since a failed send may or may not have used its nonce.
+ */
+export function createBaseNonces(read: () => Promise<number>): BaseNonces {
+  let next: number | null = null;
+  return async <T>(send: (nonce: number) => Promise<T>): Promise<T> => {
+    const nonce = next ?? (await read());
+    try {
+      const out = await send(nonce);
+      next = nonce + 1;
+      return out;
+    } catch (e) {
+      next = null;
+      throw e;
+    }
+  };
+}

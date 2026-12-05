@@ -18,13 +18,13 @@ import { aavePrincipalUsd } from "../db/defi.js";
 import { formatUsdc, insertEntry } from "../db/ledger.js";
 import { basescanTx } from "../explorer.js";
 import { log as logger } from "../log.js";
-import { AAVE_POOL, BASE_USDC, POOL_ABI, readAavePosition } from "./aave.js";
-import { createBaseTxQueue, type BaseTxQueue } from "./tx-queue.js";
+import { AAVE_GAS_LIMIT, AAVE_POOL, BASE_USDC, POOL_ABI, readAavePosition } from "./aave.js";
+import { createBaseNonces, createBaseTxQueue, type BaseNonces, type BaseTxQueue } from "./tx-queue.js";
 
 /** Shape of `baseAccount(cfg)`. */
 export type BaseWallet = {
   address: `0x${string}`;
-  publicClient: Pick<PublicClient, "readContract" | "getGasPrice" | "waitForTransactionReceipt" | "getBalance" | "simulateContract">;
+  publicClient: Pick<PublicClient, "readContract" | "getGasPrice" | "waitForTransactionReceipt" | "getBalance" | "simulateContract" | "getTransactionCount">;
   walletClient: Pick<WalletClient<Transport, Chain, Account>, "writeContract">;
 };
 
@@ -76,6 +76,8 @@ export type AaveExecutorDeps = {
   ethUsd: () => Promise<number>;
   /** Shared with every other executor of the same Base key; a private queue by default. */
   queue?: BaseTxQueue;
+  /** Shared like `queue`; a private tracker by default. */
+  nonces?: BaseNonces;
   log?: (line: string) => void;
 };
 
@@ -95,6 +97,7 @@ export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
   const maxFeeWei = parseGwei(d.limits.maxBaseGasGwei.toFixed(9));
   const log = d.log ?? ((l: string) => logger.info(`[aave] ${l}`));
   const serial = d.queue ?? createBaseTxQueue();
+  const nonces = d.nonces ?? createBaseNonces(() => pc.getTransactionCount({ address: wallet.address, blockTag: "pending" }));
 
   const usdcBalance = () => pc.readContract({ address: BASE_USDC, abi: erc20Abi, functionName: "balanceOf", args: [wallet.address] });
 
@@ -114,7 +117,10 @@ export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
       throw new Error(`approve spender ${String(w.args[0])} is not the Aave pool`);
     }
     const abi = w.functionName === "approve" ? erc20Abi : POOL_ABI;
-    const hash = await wallet.walletClient.writeContract({ address: w.address, abi, functionName: w.functionName, args: w.args, maxFeePerGas: maxFeeWei } as never);
+    const gas = BigInt(AAVE_GAS_LIMIT[w.functionName]);
+    const hash = await nonces((nonce) =>
+      wallet.walletClient.writeContract({ address: w.address, abi, functionName: w.functionName, args: w.args, maxFeePerGas: maxFeeWei, gas, nonce } as never),
+    );
     onSent?.();
     const receipt = await waitForBaseReceipt(pc, hash, log);
     bookBaseGas(db, env, receipt as BaseGasReceipt, ethUsd, "Aave gas", decisionId);

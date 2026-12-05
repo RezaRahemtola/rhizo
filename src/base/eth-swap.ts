@@ -7,7 +7,7 @@ import { log as logger } from "../log.js";
 import { minOut } from "../treasury/saucerswap.js";
 import { bookBaseGas, waitForBaseReceipt, type BaseGasReceipt, type BaseWallet } from "./aave-exec.js";
 import { BASE_USDC } from "./balance.js";
-import { createBaseTxQueue, type BaseTxQueue } from "./tx-queue.js";
+import { createBaseNonces, createBaseTxQueue, type BaseNonces, type BaseTxQueue } from "./tx-queue.js";
 
 /** Uniswap v3 on Base: SwapRouter02, QuoterV2, WETH9 and the USDC/WETH 0.05% pool (token0 = WETH). */
 export const UNI = {
@@ -18,8 +18,10 @@ export const UNI = {
   fee: 500,
 } as const;
 
-/** Gas estimates per tx. */
-export const ETH_SWAP_GAS = { approve: 60_000, swap: 180_000 } as const;
+/** Gas cost estimates per tx: measured gasUsed +20%. */
+export const ETH_SWAP_GAS = { approve: 66_500, swap: 166_000 } as const;
+/** Gas limits sent with each tx (measured gasUsed +30%): no estimateGas runs, since a lagging RPC node would estimate on stale state. */
+export const ETH_SWAP_GAS_LIMIT = { approve: 72_000, swap: 180_000 } as const;
 
 /** SwapRouter02 sentinel: the router keeps the output for a later call in the same multicall. */
 const ADDRESS_THIS = "0x0000000000000000000000000000000000000002" as const;
@@ -72,6 +74,8 @@ export type EthSwapExecutorDeps = {
   ethUsd: () => Promise<number>;
   /** Shared with every other executor of the same Base key; a private queue by default. */
   queue?: BaseTxQueue;
+  /** Shared like `queue`; a private tracker by default. */
+  nonces?: BaseNonces;
   log?: (line: string) => void;
 };
 
@@ -93,6 +97,7 @@ export function createEthSwapExecutor(d: EthSwapExecutorDeps): EthSwapExecutor {
   const maxFeeWei = parseGwei(d.limits.maxBaseGasGwei.toFixed(9));
   const log = d.log ?? ((l: string) => logger.info(`[eth-swap] ${l}`));
   const serial = d.queue ?? createBaseTxQueue();
+  const nonces = d.nonces ?? createBaseNonces(() => pc.getTransactionCount({ address: wallet.address, blockTag: "pending" }));
 
   /** Sends one allowlisted call capped at maxBaseGasGwei, books its gas, throws on a reverted receipt. `onSent` runs once the tx is broadcast. */
   async function send(w: Write, ethUsd: number, decisionId?: number, onSent?: () => void): Promise<{ hash: `0x${string}`; logs: Log[]; feeWei: bigint }> {
@@ -101,7 +106,10 @@ export function createEthSwapExecutor(d: EthSwapExecutorDeps): EthSwapExecutor {
       throw new Error(`approve spender ${w.args[0]} is not the Uniswap router`);
     }
     const abi = w.functionName === "approve" ? erc20Abi : ROUTER_ABI;
-    const hash = await wallet.walletClient.writeContract({ address: w.address, abi, functionName: w.functionName, args: w.args, maxFeePerGas: maxFeeWei } as never);
+    const gas = BigInt(w.functionName === "approve" ? ETH_SWAP_GAS_LIMIT.approve : ETH_SWAP_GAS_LIMIT.swap);
+    const hash = await nonces((nonce) =>
+      wallet.walletClient.writeContract({ address: w.address, abi, functionName: w.functionName, args: w.args, maxFeePerGas: maxFeeWei, gas, nonce } as never),
+    );
     onSent?.();
     const receipt = (await waitForBaseReceipt(pc, hash, log)) as unknown as BaseGasReceipt & { status: string; logs: Log[] };
     bookBaseGas(db, env, receipt, ethUsd, "swap gas", decisionId);

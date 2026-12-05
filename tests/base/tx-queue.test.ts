@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createAaveExecutor, type BaseWallet } from "../../src/base/aave-exec.js";
 import { createEthSwapExecutor } from "../../src/base/eth-swap.js";
-import { createBaseTxQueue } from "../../src/base/tx-queue.js";
+import { createBaseNonces, createBaseTxQueue } from "../../src/base/tx-queue.js";
 import { openDb } from "../../src/db/index.js";
 
 describe("shared Base tx queue", () => {
@@ -48,5 +48,27 @@ describe("shared Base tx queue", () => {
     await expect(a).rejects.toThrow("boom");
     expect(await b).toBe("ok");
     expect(order).toEqual(["a", "b"]);
+  });
+});
+
+describe("Base nonces", () => {
+  it("reads the pending nonce once, then hands out n, n+1, ...", async () => {
+    let reads = 0;
+    const nonces = createBaseNonces(async () => (reads++, 5));
+    const used: number[] = [];
+    for (let i = 0; i < 3; i++) await nonces(async (n) => used.push(n));
+    expect(used).toEqual([5, 6, 7]);
+    expect(reads).toBe(1);
+  });
+
+  it("re-reads after a failed send and rethrows its error", async () => {
+    const chain = [5, 5];
+    let reads = 0;
+    const nonces = createBaseNonces(async () => chain[reads++]!);
+    await expect(nonces(async () => Promise.reject(new Error("nonce too low")))).rejects.toThrow("nonce too low");
+    const used: number[] = [];
+    await nonces(async (n) => used.push(n));
+    expect(used).toEqual([5]);
+    expect(reads).toBe(2);
   });
 });

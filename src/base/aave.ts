@@ -57,9 +57,11 @@ export async function readEthUsd(pc: Reader, now: number = Date.now()): Promise<
   return price;
 }
 
-/** Gas estimates per tx; L1 data fee is a flat per-tx estimate. */
-export const AAVE_GAS = { approve: 60_000, supply: 250_000, withdraw: 250_000 } as const;
-export const BASE_L1_FEE_USD = 0.003;
+/** Gas cost estimates per tx: measured gasUsed +20% (supply/withdraw not measured yet); L1 data fee is a flat per-tx estimate. */
+export const AAVE_GAS = { approve: 66_500, supply: 250_000, withdraw: 250_000 } as const;
+/** Gas limits sent with each tx (measured gasUsed +30%): no estimateGas runs, since a lagging RPC node would estimate on stale state. */
+export const AAVE_GAS_LIMIT = { approve: 72_000, supply: 300_000, withdraw: 300_000 } as const;
+export const BASE_L1_FEE_USD = 0.0001;
 
 export function baseTxUsd(gas: number, gasPriceWei: bigint, ethUsd: number): number {
   return (gas * Number(gasPriceWei) * ethUsd) / 1e18 + BASE_L1_FEE_USD;
