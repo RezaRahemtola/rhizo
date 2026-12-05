@@ -9,7 +9,9 @@ import { createApp } from "../../src/gateway/app.js";
 import express from "express";
 import { dashboardRoutes } from "../../src/dashboard/routes.js";
 import { treasuryRoutes } from "../../src/dashboard/treasury.js";
-import { state } from "../agent/fixtures.js";
+import { AAVE_POOL } from "../../src/base/aave.js";
+import { SAUCER_V1 } from "../../src/treasury/saucerswap-v1.js";
+import { aave, state } from "../agent/fixtures.js";
 
 const cfg = loadConfig({
   AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
@@ -138,6 +140,23 @@ describe("dashboard api", () => {
     expect(m.state.env).toBe("mainnet");
     expect(m.swaps).toHaveLength(1);
     expect(m.agent).toMatchObject({ enabled: false, escalationModel: "deepseek/deepseek-reasoner", stakingOnly: false });
+  });
+
+  it("treasury returns the Aave state and the Aave and LP ledger rows", async () => {
+    const base = { env: "mainnet", chain: "base", asset: "USDC", amount: "1.000000", usdValue: 1 } as const;
+    insertEntry(db, { ...base, kind: "transfer", counterparty: AAVE_POOL, txId: "0xa" });
+    insertEntry(db, { ...base, kind: "yield", counterparty: AAVE_POOL, txId: "0xb" });
+    insertEntry(db, { ...base, chain: "hedera", kind: "transfer", counterparty: SAUCER_V1.mainnet.pair, txId: "0.0.9@1.1" });
+    insertEntry(db, { ...base, kind: "transfer", counterparty: "0xother" });
+    insertEntry(db, { ...base, env: "testnet", kind: "yield", counterparty: AAVE_POOL });
+    insertEntry(db, { ...base, kind: "swap", asset: "ETH" });
+    const app = express();
+    app.use("/api", treasuryRoutes(cfg, db, { mainnet: { get: async () => state({ aave: aave(), ethUsd: 3000 }) } }));
+    const m = (await request(app).get("/api/treasury?env=mainnet")).body;
+    expect(m.state.aave).toMatchObject({ principalUsd: 20, valueUsd: 20.1, earnedUsd: 0.1, apr: 0.029 });
+    expect(m.state.ethUsd).toBe(3000);
+    expect(m.defi.map((r: any) => [r.kind, r.txId]).sort()).toEqual([["transfer", "0.0.9@1.1"], ["transfer", "0xa"], ["yield", "0xb"]]);
+    expect(m.defi[0]).toMatchObject({ counterparty: expect.any(String), asset: "USDC", usdValue: 1 });
   });
 
   it("positions is empty", async () => {

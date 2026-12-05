@@ -4,6 +4,8 @@ import type { Config, Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { DEFAULT_LIMITS } from "../agent/guards.js";
 import { log } from "../log.js";
+import { AAVE_POOL } from "../base/aave.js";
+import { SAUCER_V1 } from "../treasury/saucerswap-v1.js";
 
 export type TreasurySource = { get: () => Promise<AgentState | null> };
 
@@ -33,6 +35,8 @@ export function cachedTreasury(observe: () => Promise<AgentState>, ttlMs = 5 * 6
 
 type SwapRow = { id: number; ts: string; kind: "swap" | "bridge"; asset: string; amount: string; usdValue: number; txId: string | null; explorerUrl: string | null; decisionId: number | null; note: string | null };
 
+type DefiRow = { id: number; ts: string; kind: "transfer" | "yield"; chain: string; asset: string; amount: string; usdValue: number; counterparty: string; txId: string | null; explorerUrl: string | null; note: string | null };
+
 export function treasuryRoutes(cfg: Config, db: Db, sources: Partial<Record<Env, TreasurySource>> = {}): Router {
   const router = Router();
   router.get("/treasury", async (req, res) => {
@@ -52,7 +56,7 @@ export function treasuryRoutes(cfg: Config, db: Db, sources: Partial<Record<Env,
     };
     const source = sources[env];
     if (!source) {
-      res.json({ state: null, swaps: [], agent });
+      res.json({ state: null, swaps: [], defi: [], agent });
       return;
     }
     try {
@@ -63,9 +67,15 @@ export function treasuryRoutes(cfg: Config, db: Db, sources: Partial<Record<Env,
            FROM ledger_entries WHERE env = ? AND kind IN ('swap', 'bridge') ORDER BY ts DESC, id DESC LIMIT 20`,
         )
         .all(env) as SwapRow[];
+      const defi = db
+        .prepare(
+          `SELECT id, ts, kind, chain, asset, amount, usd_value AS usdValue, counterparty, tx_id AS txId, explorer_url AS explorerUrl, note
+           FROM ledger_entries WHERE env = ? AND kind IN ('transfer', 'yield') AND counterparty IN (?, ?) ORDER BY ts DESC, id DESC LIMIT 20`,
+        )
+        .all(env, AAVE_POOL, SAUCER_V1[env].pair) as DefiRow[];
       // The full node list stays server-side; the page shows the best node and the staked one.
       const keep = new Set([state?.bestNodeId, state?.staking?.stakedNodeId].filter((n): n is number => typeof n === "number"));
-      res.json({ state: state && { ...state, nodes: state.nodes.filter((n) => keep.has(n.nodeId)) }, swaps, agent });
+      res.json({ state: state && { ...state, nodes: state.nodes.filter((n) => keep.has(n.nodeId)) }, swaps, defi, agent });
     } catch (err) {
       log.error(`[api] ${err instanceof Error ? err.message : "unknown error"}`);
       res.status(500).json({ error: "internal error" });

@@ -216,6 +216,9 @@ export type TreasuryState = {
   nodes: { nodeId: number; description: string; rewardRateStart: number }[];
   bestNodeId: number | null;
   bridge: { amountUsdc: number; feeHbar: number; feeUsd: number; feeShare: number; at: string } | null;
+  ethUsd?: number | null;
+  /** Null until read; hidden on the page while null and nothing is deposited. */
+  aave?: { principalUsd: number; valueUsd: number; earnedUsd: number; apr: number; flags: { active: boolean; frozen: boolean; paused: boolean } } | null;
   /** TEE only: Aleph credits of the enclave VM's owner. */
   compute?: { credits: number; costPerHour: number; runwayDays: number | null } | null;
   counters: { swapsToday: number; lastStakeAt: string | null };
@@ -236,9 +239,24 @@ export type SwapRow = {
   note: string | null;
 };
 
+export type DefiRow = {
+  id: number;
+  ts: string;
+  kind: "transfer" | "yield";
+  chain: string;
+  asset: string;
+  amount: string;
+  usdValue: number;
+  counterparty: string;
+  txId: string | null;
+  explorerUrl: string | null;
+  note: string | null;
+};
+
 export type Treasury = {
   state: TreasuryState | null;
   swaps: SwapRow[];
+  defi?: DefiRow[];
   /** escalationModel is null where the agent reasons with the free model only (testnet, staking only). */
   agent: { enabled: boolean; dryRun: boolean; intervalMs: number; model: string; escalationModel: string | null; stakingOnly: boolean };
 };
