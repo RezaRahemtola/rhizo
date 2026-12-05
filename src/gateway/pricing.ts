@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Env } from "../config.js";
 import { HttpError, delistedError } from "./errors.js";
 import { catalogImageCostAtomic, type ImageBody } from "./images.js";
-import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP_DEN, MARKUP_NUM, billedOnMaxTokens, findModel, kindOf, priceAtomic, wrongRoute, type ModelSpec } from "./models.js";
+import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, FREE_FALLBACK_ORDER, MARKUP_DEN, MARKUP_NUM, billedOnMaxTokens, findModel, kindOf, priceAtomic, wrongRoute, type ModelSpec } from "./models.js";
 import { catalogSpeechCostAtomic, type SpeechBody } from "./speech.js";
 
 export { markupAtomic, priceAtomic } from "./models.js";
@@ -50,6 +50,27 @@ function hasImageParts(messages: ChatBody["messages"]): boolean {
   );
 }
 
+// Every capability a chat request is checked against; fallback eligibility relies on it being complete.
+function unsupportedBy(model: ModelSpec, body: ChatBody): string | undefined {
+  if (!model.inputModalities.includes("image") && hasImageParts(body.messages)) return `model ${model.id} does not accept image input`;
+  if ((body.tools !== undefined || body.tool_choice !== undefined) && !model.supportedParameters.includes("tools")) {
+    return `model ${model.id} does not support tool calling`;
+  }
+  return undefined;
+}
+
+/**
+ * Free chat models that may answer a validated request for `model` when it is rate limited, in
+ * FREE_FALLBACK_ORDER. Empty for paid models: they are never substituted.
+ */
+export function freeFallbacks(model: ModelSpec, body: ChatBody, network: Env): ModelSpec[] {
+  if (model.billing !== "flat" || kindOf(model) !== "chat" || !FREE_FALLBACK_ORDER.includes(model.id)) return [];
+  return FREE_FALLBACK_ORDER.flatMap((id) => {
+    const m = id === model.id ? undefined : findModel(id, network);
+    return m && m.billing === "flat" && !m.delisted && kindOf(m) === "chat" && !unsupportedBy(m, body) ? [m] : [];
+  });
+}
+
 export function normalizeBody(raw: unknown, networks: Env | readonly Env[]): { body: ChatBody; model: ModelSpec } {
   const parsed = bodySchema.safeParse(raw);
   if (!parsed.success) {
@@ -63,12 +84,8 @@ export function normalizeBody(raw: unknown, networks: Env | readonly Env[]): { b
   if (!model) throw new HttpError(400, `unknown model: ${data.model}`);
   if (model.delisted) throw delistedError(model.id);
   if (kindOf(model) !== "chat") throw new HttpError(400, wrongRoute(model));
-  if (!model.inputModalities.includes("image") && hasImageParts(data.messages)) {
-    throw new HttpError(400, `model ${model.id} does not accept image input`);
-  }
-  if ((data.tools !== undefined || data.tool_choice !== undefined) && !model.supportedParameters.includes("tools")) {
-    throw new HttpError(400, `model ${model.id} does not support tool calling`);
-  }
+  const unsupported = unsupportedBy(model, data);
+  if (unsupported) throw new HttpError(400, unsupported);
   // The upstream quote of a max_tokens-billed model depends on max_tokens, so it is always sent and
   // the customer's value is kept: lowering it is how they pay less.
   const max_tokens = billedOnMaxTokens(model)

@@ -90,6 +90,7 @@ ${networks}
 ## Models
 
 Free upstream models are served through BlockRun and resold at a flat price. Metered models are served by BlockRun or LibertAI, paid per token.
+A free model may be served by another free model when the requested one is saturated, by Rhizo's fallback or by BlockRun itself; the response "model" field and the x-rhizo-served-model header say which.
 
 ${models.map((m) => priceLine(m, cfg.enabledNetworks)).join("\n")}
 ${images.length > 0 ? imagesSection(api, images) : ""}${speech.length > 0 ? speechSection(api, speech) : ""}

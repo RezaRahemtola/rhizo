@@ -25,8 +25,10 @@ export type SettledPayment = {
   /** Amount in the paid asset's smallest unit (tinybars for HBAR). */
   nativeAtomic: bigint;
   requestId: string;
+  /** The model that answered, which differs from the requested one after a fallback. */
   model: string;
   provider: string;
+  note?: string;
 };
 
 export const USDC_ID: Record<Env, string> = { testnet: "0.0.429274", mainnet: "0.0.456858" };
@@ -104,6 +106,29 @@ export function takeUpfrontSettlement(paymentSignatureHeader: string | undefined
   upfront.delete(key);
   const { at: _, ...s } = hit;
   return s;
+}
+
+// The payer of a verified payment, for logs: the middleware hands the handler no verify result, so
+// the afterVerify hook stores it under the signed payload like upfront settlements. Taken once, expires.
+const verifiedPayers = new Map<string, { payer: string; at: number }>();
+
+export function rememberVerifiedPayer(payload: unknown, payer: string): void {
+  const now = Date.now();
+  for (const [k, v] of verifiedPayers) if (now - v.at > UPFRONT_TTL_MS) verifiedPayers.delete(k);
+  verifiedPayers.set(payloadKey(payload), { payer, at: now });
+}
+
+export function takeVerifiedPayer(paymentSignatureHeader: string | undefined): string | undefined {
+  if (!paymentSignatureHeader) return undefined;
+  let key: string;
+  try {
+    key = payloadKey(decodePaymentSignatureHeader(paymentSignatureHeader).payload);
+  } catch {
+    return undefined;
+  }
+  const hit = verifiedPayers.get(key);
+  verifiedPayers.delete(key);
+  return hit?.payer;
 }
 
 /** Extra field of an HBAR offer: the USD price (atomic USDC) its tinybar amount was converted from. */
@@ -214,6 +239,9 @@ async function buildDispatchUnsafe(
   for (const n of configured) server.register(CAIP2[n], new ExactHederaScheme());
   server.registerExtension(bazaarResourceServerExtension);
   registerHollowAccountHints(server);
+  server.onAfterVerify(async ({ result, paymentPayload }) => {
+    if (result.isValid && result.payer) rememberVerifiedPayer(paymentPayload.payload, result.payer);
+  });
   server.onAfterSettle(async ({ phase, result, paymentPayload, requirements }) => {
     const network = envOfNetwork(requirements.network);
     if (phase !== "before-handler" || !result.success || !network) return;

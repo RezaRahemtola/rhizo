@@ -29,6 +29,8 @@ export type SaleStart = {
   model: string;
   provider: string;
   owner: boolean;
+  /** Appended after the owner payment note, which must stay first. */
+  note?: string;
 };
 
 export type SaleFinal = {
@@ -92,7 +94,7 @@ function insertSale(db: Db, s: SaleStart, status: SaleStatus, final?: SaleFinal)
       explorer: hashscanTx(s.env, s.customerTx),
       link: final && (cost === 0n || final.upstreamTx) ? "linked" : "pending",
       requestId: s.requestId,
-      note: s.owner ? OWNER_PAYMENT_NOTE : null,
+      note: [s.owner ? OWNER_PAYMENT_NOTE : undefined, s.note].filter(Boolean).join("; ") || null,
       model: s.model,
       provider: s.provider,
       cost: formatUsdc(cost),

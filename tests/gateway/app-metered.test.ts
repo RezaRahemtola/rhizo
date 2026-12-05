@@ -403,12 +403,32 @@ describe("metered models billed on max_tokens (upstream exact)", () => {
   });
 
   it("answers 429 with the upstream's Retry-After, refunding minus the fixed fee when nothing was billed", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const { app, sales, sendRefund } = build(async () => ({ status: 429, json: { error: { message: "slow down" } }, payment: exact(), retryAfterSec: 20 }), GPT_PRICE);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const upstream = vi.fn<UpstreamFn>(async () => ({ status: 429, json: { error: { message: "slow down" } }, payment: exact(), retryAfterSec: 20 }));
+    const { app, sales, sendRefund } = build(upstream, GPT_PRICE);
     const res = await post(app, gpt, GPT_PRICE).expect(429);
     expect(res.headers["retry-after"]).toBe("20");
+    expect(upstream).toHaveBeenCalledOnce();
+    expect(res.headers["x-rhizo-served-model"]).toBeUndefined();
+    expect(err).toHaveBeenCalledWith(expect.stringMatching(/^\[upstream\] openai\/\S+ request=\S+ payer=0\.0\.77 rate limited, retry after 20s$/));
     expect(sendRefund).toHaveBeenCalledWith("mainnet", "0.0.77", GPT_PRICE - 3000n);
     expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 0n });
+  });
+});
+
+describe("metered model served as another model", () => {
+  it("refuses the answer with 502 and no substitution headers", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const upstream = vi.fn<UpstreamFn>(async () => ({
+      status: 200,
+      json: { model: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", usage, choices: [{ message: { content: "ok" } }] },
+      payment: settled(2264n, "0xabc"),
+    }));
+    const { app } = build(upstream);
+    const res = await post(app, haiku).expect(502);
+    expect(res.body.error.message).toBe("upstream served a different model");
+    expect(upstream).toHaveBeenCalledOnce();
+    expect(res.headers["x-rhizo-served-model"]).toBeUndefined();
   });
 });
 

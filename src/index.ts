@@ -88,6 +88,7 @@ const app = createApp({
       requestId: e.requestId,
       model: e.model,
       provider: e.provider,
+      ...(e.note ? { note: e.note } : {}),
       owner: isOwner(cfg.ownerAddresses, e.payer),
     });
     updateRequest(db, e.requestId, { payer: e.payer, settleTx: e.txId });

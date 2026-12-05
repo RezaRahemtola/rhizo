@@ -50,12 +50,13 @@ describe("gateway app", () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  it("returns 502 when upstream served a different model", async () => {
+  it("accepts a free model served as another model by the upstream", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
     const upstream = vi.fn(async () => ({ status: 200, json: { model: "nvidia/other", choices: [{ message: { content: "ok" } }] } }));
     const { app } = build(upstream);
     const res = await request(app).post("/v1/chat/completions").set("x-test-paid", "1").send(validBody);
-    expect(res.status).toBe(502);
-    expect(res.body.error.message).toBe("upstream served a different model");
+    expect(res.status).toBe(200);
+    expect(res.body.model).toBe("nvidia/other");
   });
 
   it("passes through when upstream model matches", async () => {

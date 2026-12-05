@@ -1264,6 +1264,17 @@ export const MODELS: ModelSpec[] = [
   ...SPEECH_MODELS.filter((m) => ENABLED_SPEECH.has(m.id)),
 ];
 
+/**
+ * Free chat models that may answer for one another when BlockRun rate limits the requested one, in
+ * preference order. They share one flat price, so a substitution never changes what the customer pays.
+ */
+export const FREE_FALLBACK_ORDER: readonly string[] = [
+  "nvidia/nemotron-3.5-bolt",
+  "poolside/laguna-xs-2.1",
+  "nvidia/nemotron-3-super-120b",
+  "nvidia/minimax-m3.1-flash",
+];
+
 const DATE_SUFFIX = /^-\d{4}-?\d{2}-?\d{2}$/;
 
 // Exact or date-suffixed only: a bare prefix would let `claude-fable-5` accept `claude-fable-5-1`.

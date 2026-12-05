@@ -16,6 +16,7 @@ export type RequestInput = {
 
 export type RequestUpdate = {
   payer?: string;
+  model?: string;
   promptTokens?: number;
   completionTokens?: number;
   upstreamCost?: number;
@@ -41,6 +42,7 @@ export function insertRequest(db: Db, r: RequestInput): void {
 
 const COLUMNS: Record<keyof RequestUpdate, string> = {
   payer: "payer",
+  model: "model",
   promptTokens: "prompt_tokens",
   completionTokens: "completion_tokens",
   upstreamCost: "upstream_cost",

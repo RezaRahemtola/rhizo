@@ -14,7 +14,7 @@ import { buildLlmsTxt } from "./llms.js";
 import { PriceCeilingError, signedPaymentOf, type PayScheme } from "../base/x402client.js";
 import { imagesOf, normalizeImageBody, toOpenAiImages, type ImageBody } from "./images.js";
 import { MODELS, kindOf, servedMatches, toOpenRouterModel, type ModelKind, type ModelSpec } from "./models.js";
-import { failureAmounts, maxUpstreamFor, normalizeBody, settleAmounts, usageCostAtomic } from "./pricing.js";
+import { failureAmounts, freeFallbacks, maxUpstreamFor, normalizeBody, settleAmounts, usageCostAtomic, type ChatBody } from "./pricing.js";
 import { audioContentType, audioUrlOf, fetchAudio, inlineAudioOf, normalizeSpeechBody, type SpeechBody } from "./speech.js";
 import { catalogQuote, type Quote } from "./quote.js";
 import { createRateLimiter } from "./ratelimit.js";
@@ -28,6 +28,7 @@ import {
   networksWithAccount,
   signedPayment,
   takeUpfrontSettlement,
+  takeVerifiedPayer,
   type GatewayLocals,
   type SignedPayment,
   type SettledPayment,
@@ -38,13 +39,16 @@ export const REFUND_TX_HEADER = "X-Rhizo-Refund-Tx";
 /** In the paid asset's smallest unit: atomic USDC, or tinybars for HBAR. */
 export const REFUND_AMOUNT_HEADER = "X-Rhizo-Refund-Amount";
 export const REFUND_ASSET_HEADER = "X-Rhizo-Refund-Asset";
+/** Set, with SERVED_MODEL_HEADER, only when another model than the requested free one answered. */
+export const REQUESTED_MODEL_HEADER = "x-rhizo-requested-model";
+export const SERVED_MODEL_HEADER = "x-rhizo-served-model";
 
 // Persistence hooks for request rows; omitted in tests that do not need them.
 export type RequestRecorder = {
   start: (r: { id: string; env: Env; model: string; provider: string; priceAtomic: bigint }) => void;
   finish: (
     id: string,
-    r: { status: "ok" | "upstream_error" | "timeout"; promptTokens?: number; completionTokens?: number },
+    r: { status: "ok" | "upstream_error" | "timeout"; promptTokens?: number; completionTokens?: number; model?: string },
   ) => void;
 };
 
@@ -70,6 +74,8 @@ export type AppDeps = {
   sendRefund?: RefundSender;
   /** Reads the settlement of an upfront payment from its PAYMENT-SIGNATURE header. */
   takeSettlement?: (paymentSignature: string | undefined) => UpfrontSettlement | undefined;
+  /** Reads the verified payer of a payment from its PAYMENT-SIGNATURE header, for logs. */
+  takeVerifiedPayer?: (paymentSignature: string | undefined) => string | undefined;
   /** Metered requests that miss the quote cache (and so may probe the upstream) allowed per client IP per minute. */
   unpaidMeteredPerMinute?: number;
   /** Enables the read-only `/api/*` dashboard routes. */
@@ -117,9 +123,12 @@ function upstreamSpend(model: ModelSpec, out: UpstreamResult, ceiling: bigint): 
 }
 
 type Outcome = { spend?: UpstreamSpend } & (
-  | { ok: true; json: any; audio?: UpstreamResult["audio"] }
+  | { ok: true; json: any; audio?: UpstreamResult["audio"]; substitutedBy?: string }
   | { ok: false; status: number; message: string; type: string; record: "upstream_error" | "timeout"; retryAfterSec?: number }
 );
+
+// Free BlockRun chat models only: a paid model answered by another model is refused.
+const substitutable = (m: ModelSpec) => m.billing === "flat" && m.upstream === "blockrun" && kindOf(m) === "chat";
 
 function isTimeout(err: unknown): boolean {
   return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
@@ -175,9 +184,13 @@ export function createApp(deps: AppDeps): Express {
 
   const quote = deps.quote ?? catalogQuote;
   const takeSettlement = deps.takeSettlement ?? takeUpfrontSettlement;
+  const verifiedPayer = deps.takeVerifiedPayer ?? takeVerifiedPayer;
   const probeLimit = createRateLimiter(deps.unpaidMeteredPerMinute ?? 20, 60_000);
   // amountAtomic is the USD price (atomic USDC) whatever the asset paid.
-  type Locals = GatewayLocals & { amountAtomic: bigint; paid?: SignedPayment };
+  // served: what answered in place of the requested free `model` (a fallback, or a substitution by
+  // the upstream); its id may be outside the catalog.
+  type Served = { id: string; provider: ModelSpec["upstream"]; note: string };
+  type Locals = GatewayLocals & { amountAtomic: bigint; paid?: SignedPayment; served?: Served };
 
   const validateFor = (kind: ModelKind): RequestHandler => async (req, res, next) => {
     const normalize = kind === "image" ? normalizeImageBody : kind === "speech" ? normalizeSpeechBody : normalizeBody;
@@ -210,6 +223,7 @@ export function createApp(deps: AppDeps): Express {
         if (typeof header !== "string") return;
         settled = decodePaymentResponseHeader(header);
         if (!settled.success) return;
+        const served = locals.served ?? { id: locals.model.id, provider: locals.model.upstream, note: undefined };
         deps.onSettled({
           network: String(settled.network).endsWith("mainnet") ? "mainnet" : "testnet",
           payer: settled.payer ?? "",
@@ -218,8 +232,9 @@ export function createApp(deps: AppDeps): Express {
           asset: locals.paid?.asset ?? "USDC",
           nativeAtomic: locals.paid?.nativeAtomic ?? locals.amountAtomic,
           requestId: locals.requestId,
-          model: locals.model.id,
-          provider: locals.model.upstream,
+          model: served.id,
+          provider: served.provider,
+          ...(served.note ? { note: served.note } : {}),
         });
       } catch (err) {
         console.error(
@@ -231,7 +246,7 @@ export function createApp(deps: AppDeps): Express {
   };
 
   // Never throws: every upstream failure becomes an Outcome.
-  async function callUpstream(model: ModelSpec, body: Locals["body"], requestId: string, ceiling?: bigint): Promise<Outcome> {
+  async function callUpstream(model: ModelSpec, body: Locals["body"], requestId: string, payer: string, ceiling?: bigint): Promise<Outcome> {
     const metered = model.billing === "metered";
     let spend: UpstreamSpend | undefined;
     try {
@@ -242,7 +257,7 @@ export function createApp(deps: AppDeps): Express {
       spend = metered && ceiling !== undefined ? upstreamSpend(model, out, ceiling) : undefined;
       const fail = (message: string) => ({ ok: false as const, status: 502, message, type: "upstream_error", record: "upstream_error" as const, spend });
       if (out.status === 429) {
-        console.error(`[upstream] ${model.id} request=${requestId} rate limited, retry after ${out.retryAfterSec ?? "unspecified"}s`);
+        console.error(`[upstream] ${model.id} request=${requestId} payer=${payer} rate limited, retry after ${out.retryAfterSec ?? "unspecified"}s`);
         return {
           ok: false,
           status: 429,
@@ -268,9 +283,15 @@ export function createApp(deps: AppDeps): Express {
       }
       if (out.json === undefined || out.json === null) return fail("upstream returned an unparseable response");
       const served = out.json?.model;
+      let substitutedBy: string | undefined;
       if (typeof served === "string" && !servedMatches(model, served)) {
-        console.error(`[upstream] ${model.id} request=${requestId} served ${served}`);
-        return fail("upstream served a different model");
+        // BlockRun answers a saturated free model with another free one; a paid model must be the one paid for.
+        if (!substitutable(model)) {
+          console.error(`[upstream] ${model.id} request=${requestId} served ${served}`);
+          return fail("upstream served a different model");
+        }
+        console.log(`[upstream] ${model.id} request=${requestId} payer=${payer} substituted by upstream with ${served}`);
+        substitutedBy = served;
       }
       if (kindOf(model) === "speech") {
         if (!inlineAudioOf(out.json) && !audioUrlOf(out.json)) {
@@ -286,7 +307,7 @@ export function createApp(deps: AppDeps): Express {
         console.error(`[upstream] ${model.id} request=${requestId} returned no choices`);
         return fail("upstream returned an empty completion");
       }
-      return { ok: true, json: out.json, spend };
+      return { ok: true, json: out.json, spend, ...(substitutedBy ? { substitutedBy } : {}) };
     } catch (err) {
       const signed = signedPaymentOf(err);
       // Signed but no answer: the upstream may have taken up to the authorization.
@@ -300,6 +321,34 @@ export function createApp(deps: AppDeps): Express {
       console.error(`[upstream] ${model.id} request=${requestId}: ${err instanceof Error ? err.message : "unknown error"}`);
       return { ok: false, status: 502, message: "upstream request failed", type: "upstream_error", record: "upstream_error", spend };
     }
+  }
+
+  // Sets locals.served and the response `model` to what answered.
+  const serveAs = (o: Extract<Outcome, { ok: true }>, locals: Locals, served: Served): Outcome => {
+    locals.served = served;
+    return { ...o, json: { ...o.json, model: served.id } };
+  };
+
+  // A rate limited free chat model is retried once on each eligible free model, in order, until one
+  // answers. Any other failure ends the fallback as is.
+  async function withFreeFallback(model: ModelSpec, body: Locals["body"], requestId: string, network: Env, payer: string, locals: Locals): Promise<Outcome> {
+    let outcome = await callUpstream(model, body, requestId, payer);
+    if (outcome.ok && outcome.substitutedBy) {
+      return serveAs(outcome, locals, { id: outcome.substitutedBy, provider: model.upstream, note: `served by upstream substitution for ${model.id}` });
+    }
+    if (outcome.ok || outcome.status !== 429 || kindOf(model) !== "chat") return outcome;
+    let retryAfterSec = outcome.retryAfterSec;
+    for (const fallback of freeFallbacks(model, body as ChatBody, network)) {
+      const next = await callUpstream(fallback, body, requestId, payer);
+      if (next.ok) {
+        console.log(`[upstream] ${model.id} rate limited, served by ${fallback.id} request=${requestId} payer=${payer}`);
+        return serveAs(next, locals, { id: next.substitutedBy ?? fallback.id, provider: fallback.upstream, note: `fallback from ${model.id}` });
+      }
+      if (next.status !== 429) return next;
+      if (next.retryAfterSec !== undefined && (retryAfterSec === undefined || next.retryAfterSec > retryAfterSec)) retryAfterSec = next.retryAfterSec;
+      outcome = next;
+    }
+    return retryAfterSec === undefined ? outcome : { ...outcome, retryAfterSec };
   }
 
   const serve: RequestHandler = async (req, res) => {
@@ -331,7 +380,12 @@ export function createApp(deps: AppDeps): Express {
           status: "ok",
           promptTokens: Number.isFinite(usage?.prompt_tokens) ? usage.prompt_tokens : undefined,
           completionTokens: Number.isFinite(usage?.completion_tokens) ? usage.completion_tokens : undefined,
+          ...(locals.served ? { model: locals.served.id } : {}),
         });
+        if (locals.served) {
+          res.setHeader(REQUESTED_MODEL_HEADER, model.id);
+          res.setHeader(SERVED_MODEL_HEADER, locals.served.id);
+        }
         res.status(200).json(o.json);
       } else {
         finish({ status: o.record });
@@ -360,8 +414,9 @@ export function createApp(deps: AppDeps): Express {
       res.status(200).type(audioContentType(audio!.contentType, speech.response_format)).send(Buffer.from(audio!.bytes));
     };
 
+    const verified = verifiedPayer(signature);
     if (flowFor(model) === "authorization") {
-      await reply(await callUpstream(model, body, requestId));
+      await reply(await withFreeFallback(model, body, requestId, network, verified ?? "unknown", locals));
       return;
     }
 
@@ -416,7 +471,7 @@ export function createApp(deps: AppDeps): Express {
 
     const outcome: Outcome =
       paid === amountAtomic
-        ? await callUpstream(model, body, requestId, maxUpstreamFor(paid))
+        ? await callUpstream(model, body, requestId, settled.payer || "unknown", maxUpstreamFor(paid))
         : { ok: false, status: 409, message: "payment does not match the current price, retry", type: "price_mismatch", record: "upstream_error" };
     // A failure the upstream still billed (or may have billed) is charged like a success, so it never costs Rhizo money;
     // an unbilled failure keeps only the fixed fee.
