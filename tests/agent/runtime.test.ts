@@ -52,7 +52,18 @@ describe("createAgentRuntime", () => {
     expect(t.deps.tools!.map((x) => x.name)).toEqual(["stake_hbar", "hold"]);
     const m = runtime("mainnet");
     expect(m.deps.env).toBe("mainnet");
-    expect(toolsFor(m.deps.env).map((x) => x.name)).toEqual(["stake_hbar", "swap_hbar_to_usdc", "swap_usdc_to_hbar", "bridge_to_base", "hold"]);
+    expect(toolsFor(m.deps.env).map((x) => x.name)).toEqual([
+      "stake_hbar",
+      "swap_hbar_to_usdc",
+      "swap_usdc_to_hbar",
+      "bridge_to_base",
+      "aave_supply",
+      "aave_withdraw",
+      "swap_usdc_to_eth",
+      "saucerswap_add_liquidity",
+      "saucerswap_remove_liquidity",
+      "hold",
+    ]);
   });
 
   it("tee runtime offers stake, compute credits and hold on mainnet; others never get buy_compute_credits", () => {
@@ -64,7 +75,7 @@ describe("createAgentRuntime", () => {
     );
     closers.push(tee.close);
     expect(tee.deps.env).toBe("mainnet");
-    expect(tee.deps.tools!.map((t) => t.name)).toEqual(["stake_hbar", "buy_compute_credits", "hold"]);
+    expect(tee.deps.tools!.map((t) => t.name)).toEqual(["stake_hbar", "buy_compute_credits", "aave_supply", "aave_withdraw", "swap_usdc_to_eth", "hold"]);
     expect(toolsFor("mainnet").map((t) => t.name)).not.toContain("buy_compute_credits");
     expect(toolsFor("testnet").map((t) => t.name)).not.toContain("buy_compute_credits");
     expect(systemPrompt(DEFAULT_LIMITS, 1, "tee")).toContain("buy_compute_credits");

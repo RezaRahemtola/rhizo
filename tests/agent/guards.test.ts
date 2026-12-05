@@ -1,7 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { allowedBridgeToBase, allowedCreditBuyUsd, allowedSwapHbarToUsdc, allowedSwapUsdcToHbar, checkAction, DEFAULT_LIMITS } from "../../src/agent/guards.js";
+import {
+  allowedAaveDeposit,
+  allowedAaveWithdraw,
+  allowedBridgeToBase,
+  allowedCreditBuyUsd,
+  allowedEthSwap,
+  allowedLpAdd,
+  allowedLpRemove,
+  allowedSwapHbarToUsdc,
+  allowedSwapUsdcToHbar,
+  BASE_USDC_FLOOR_USD,
+  checkAction,
+  DEFAULT_LIMITS,
+} from "../../src/agent/guards.js";
+import { STAKING_TOOL_DEFS, TEE_TOOL_DEFS, TOOL_DEFS } from "../../src/agent/actions.js";
 import { stateText, systemPrompt } from "../../src/agent/prompt.js";
-import { fees, state } from "./fixtures.js";
+import { aave, fees, lp, state } from "./fixtures.js";
 
 const NOW = Date.parse("2026-12-04T12:00:00.000Z");
 const check = (a: Parameters<typeof checkAction>[0], s = state(), l = DEFAULT_LIMITS) => checkAction(a, s, l, NOW);
@@ -81,7 +95,7 @@ describe("checkAction", () => {
   });
 
   it("caps swaps per day", () => {
-    const s = state({ counters: { swapsToday: 4, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: null } });
+    const s = state({ counters: { swapsToday: 4, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: null, lastAaveSupplyAt: null, lastAaveWithdrawAt: null, lastEthSwapAt: null } });
     expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 1, reason: "" }, s))).toMatch(/4 swaps today/);
   });
 
@@ -100,9 +114,9 @@ describe("checkAction", () => {
     expect(reason(check({ type: "stake_hbar", nodeId: 2, reason: "" }))).toMatch(/not in the network node list/);
     const staked = state({ staking: { stakedNodeId: 3, pendingRewardHbar: 0, declineReward: false, stakePeriodStart: null } });
     expect(reason(check({ type: "stake_hbar", nodeId: 3, reason: "" }, staked))).toMatch(/already staked/);
-    const recent = state({ counters: { swapsToday: 0, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: "2026-12-04T01:00:00.000Z" } });
+    const recent = state({ counters: { swapsToday: 0, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: "2026-12-04T01:00:00.000Z", lastAaveSupplyAt: null, lastAaveWithdrawAt: null, lastEthSwapAt: null } });
     expect(reason(check({ type: "stake_hbar", nodeId: 5, reason: "" }, recent))).toMatch(/once per day/);
-    const older = state({ counters: { swapsToday: 0, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: "2026-12-03T11:00:00.000Z" } });
+    const older = state({ counters: { swapsToday: 0, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: "2026-12-03T11:00:00.000Z", lastAaveSupplyAt: null, lastAaveWithdrawAt: null, lastEthSwapAt: null } });
     expect(check({ type: "stake_hbar", nodeId: 5, reason: "" }, older)).toEqual({ ok: true });
   });
 
@@ -164,7 +178,7 @@ describe("checkAction", () => {
     });
 
     it("allows one buy per UTC day", () => {
-      expect(reason(check(buy(2), tee({ counters: { swapsToday: 0, bridgesToday: 0, creditBuysToday: 1, lastStakeAt: null } })))).toMatch(/1 credit buy today, max 1/);
+      expect(reason(check(buy(2), tee({ counters: { swapsToday: 0, bridgesToday: 0, creditBuysToday: 1, lastStakeAt: null, lastAaveSupplyAt: null, lastAaveWithdrawAt: null, lastEthSwapAt: null } })))).toMatch(/1 credit buy today, max 1/);
     });
 
     it("buys only when runway is short", () => {
@@ -192,7 +206,7 @@ describe("checkAction", () => {
 describe("allowedCreditBuyUsd", () => {
   const tee = (over: Parameters<typeof state>[0] = {}) =>
     state({ base: { usdc: 1.1, eth: null }, compute: { credits: 3_000_000, costPerHour: 56_000, runwayDays: 2.2 }, ...over });
-  const counters = (creditBuysToday: number) => ({ swapsToday: 0, bridgesToday: 0, creditBuysToday, lastStakeAt: null });
+  const counters = (creditBuysToday: number) => ({ ...state().counters, creditBuysToday });
 
   it("allows what the Base floor leaves", () => {
     expect(allowedCreditBuyUsd(tee())).toMatchObject({ maxUsd: 0.1 });
@@ -257,7 +271,7 @@ describe("swap and bridge allowances", () => {
     const noPx = state({ prices: { chainlinkHbarUsd: null, chainlinkUpdatedAt: null, saucerHbarUsd: 0.05, deviation: null } });
     expect(allowedSwapHbarToUsdc(noPx)).toHaveProperty("reason", "no fresh Chainlink HBAR/USD price");
     expect(allowedSwapUsdcToHbar(noPx)).toHaveProperty("reason", "no fresh Chainlink HBAR/USD price");
-    const busy = state({ counters: { swapsToday: 4, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: null } });
+    const busy = state({ counters: { swapsToday: 4, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: null, lastAaveSupplyAt: null, lastAaveWithdrawAt: null, lastEthSwapAt: null } });
     expect(allowedSwapHbarToUsdc(busy)).toHaveProperty("reason", "4 swaps today, max 4");
   });
 
@@ -277,5 +291,146 @@ describe("swap and bridge allowances", () => {
     expect(text).not.toMatch(/needs at least/);
     expect(stateText(state({ hedera: { hbar: 40, usdc: 0 } }))).toMatch(/^Swap HBAR->USDC: allowed now for 17\.50 to 34\.65 HBAR \(fee ~0\.35 HBAR ≤ 2%, reserve 5 HBAR, max \$20 per swap\)$/m);
     expect(systemPrompt(DEFAULT_LIMITS)).toContain("Only call a swap or bridge tool when the state says it is allowed now, with an amount inside the stated range; otherwise do not consider it.");
+  });
+});
+
+describe("Base DeFi and LP allowances", () => {
+  const counters = (over: Partial<ReturnType<typeof state>["counters"]> = {}) => ({ ...state().counters, ...over });
+  const hoursAgo = (h: number) => new Date(NOW - h * 3600_000).toISOString();
+  const verdict = (a: ReturnType<typeof allowedLpAdd>) => ("reason" in a ? `${a.verdict}: ${a.reason}` : "");
+
+  it("floor is the max credit buy plus the credit float", () => {
+    expect(BASE_USDC_FLOOR_USD).toBe(6);
+  });
+
+  it("deposit = min(50, wallet - max(90d spend, 6))", () => {
+    const a = allowedAaveDeposit(state({ base: { usdc: 40, eth: 0.001 }, baseSpendPerDayUsd: 0.1, aave: aave() }));
+    expect(a).toMatchObject({ max: 31 });
+    expect(allowedAaveDeposit(state({ base: { usdc: 200, eth: 0.001 }, baseSpendPerDayUsd: 0.1, aave: aave() }))).toMatchObject({ max: 50 });
+  });
+
+  it("no spend: deposit room = wallet - floor", () => {
+    expect(allowedAaveDeposit(state({ base: { usdc: 20, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: aave() }))).toMatchObject({ max: 14 });
+    expect(verdict(allowedAaveDeposit(state({ base: { usdc: 5, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: aave() })))).toMatch(/^not needed: /);
+  });
+
+  it("deposit below break-even is not worth it", () => {
+    // 0.02 USD round trip at 2.9% APR over 30 days breaks even at ~8.39 USD.
+    const ok = allowedAaveDeposit(state({ base: { usdc: 20, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: aave() }));
+    expect(ok).toMatchObject({ min: 8.4 });
+    expect(verdict(allowedAaveDeposit(state({ base: { usdc: 10, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: aave() })))).toMatch(/^not worth it: /);
+  });
+
+  it("one deposit per 24h", () => {
+    const s = (h: number) => state({ base: { usdc: 20, eth: 0.001 }, aave: aave(), baseSpendPerDayUsd: 0, counters: counters({ lastAaveSupplyAt: hoursAgo(h) }) });
+    expect(verdict(allowedAaveDeposit(s(23)))).toMatch(/^not allowed: .*24 h/);
+    expect(allowedAaveDeposit(s(25))).toMatchObject({ max: 14 });
+  });
+
+  it("paused/frozen reserve blocks deposit", () => {
+    const s = (flags: { active: boolean; frozen: boolean; paused: boolean }) => state({ base: { usdc: 20, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: aave({ flags }) });
+    expect(verdict(allowedAaveDeposit(s({ active: true, frozen: false, paused: true })))).toMatch(/not allowed: .*paused/);
+    expect(verdict(allowedAaveDeposit(s({ active: true, frozen: true, paused: false })))).toMatch(/not allowed: .*frozen/);
+    expect(verdict(allowedAaveDeposit(s({ active: false, frozen: false, paused: false })))).toMatch(/not allowed: .*not active/);
+  });
+
+  it("withdraw only below 60d, back to 90d, capped by aToken", () => {
+    // spend 0.2/day: 60 d = 12, 90 d = 18.
+    const s = (usdc: number, valueUsd = 50, h?: number) =>
+      state({ base: { usdc, eth: 0.001 }, baseSpendPerDayUsd: 0.2, aave: aave({ valueUsd }), counters: counters({ lastAaveWithdrawAt: h === undefined ? null : hoursAgo(h) }) });
+    expect(verdict(allowedAaveWithdraw(s(13)))).toMatch(/^not needed: /);
+    expect(allowedAaveWithdraw(s(10))).toMatchObject({ min: 0.01, max: 8 });
+    expect(allowedAaveWithdraw(s(10, 3))).toMatchObject({ max: 3 });
+    expect(verdict(allowedAaveWithdraw(s(10, 0)))).toMatch(/nothing supplied/);
+    expect(verdict(allowedAaveWithdraw(s(10, 50, 23)))).toMatch(/^not allowed: .*24 h/);
+    expect(allowedAaveWithdraw(s(10, 50, 25))).toMatchObject({ max: 8 });
+    // No spend: below the 6 USD floor, back to it.
+    expect(allowedAaveWithdraw(state({ base: { usdc: 2, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: aave() }))).toMatchObject({ max: 4 });
+  });
+
+  it("the guard enforces the Aave ranges with the allowance in the message", () => {
+    const s = state({ base: { usdc: 40, eth: 0.001 }, baseSpendPerDayUsd: 0.1, aave: aave() });
+    expect(check({ type: "aave_supply", usd: 31, reason: "" }, s)).toEqual({ ok: true });
+    expect(reason(check({ type: "aave_supply", usd: 32, reason: "" }, s))).toMatch(/; allowed now for 8\.40 to 31\.00 USD/);
+    expect(reason(check({ type: "aave_supply", usd: 0, reason: "" }, s))).toMatch(/positive/);
+    const w = state({ base: { usdc: 10, eth: 0.001 }, baseSpendPerDayUsd: 0.2, aave: aave({ valueUsd: 50 }) });
+    expect(check({ type: "aave_withdraw", usd: 8, reason: "" }, w)).toEqual({ ok: true });
+    expect(reason(check({ type: "aave_withdraw", usd: 9, reason: "" }, w))).toMatch(/; allowed now for 0\.01 to 8\.00 USD/);
+  });
+
+  it("eth swap: not needed at $0.30 ETH, allowed 0.10..1 at $0.20, once per 24h", () => {
+    expect(verdict(allowedEthSwap(state({ base: { usdc: 5, eth: 0.0001 } })))).toMatch(/^not needed: /);
+    const low = (h?: number, usdc = 5) => state({ base: { usdc, eth: 0.2 / 3000 }, counters: counters({ lastEthSwapAt: h === undefined ? null : hoursAgo(h) }) });
+    expect(allowedEthSwap(low())).toMatchObject({ min: 0.1, max: 1 });
+    expect(allowedEthSwap(low(undefined, 0.5))).toMatchObject({ min: 0.1, max: 0.5 });
+    expect(verdict(allowedEthSwap(low(23)))).toMatch(/^not allowed: .*24 h/);
+    expect(allowedEthSwap(low(25))).toMatchObject({ max: 1 });
+    expect(check({ type: "swap_usdc_to_eth", usd: 1, reason: "" }, low())).toEqual({ ok: true });
+    expect(reason(check({ type: "swap_usdc_to_eth", usd: 2, reason: "" }, low()))).toMatch(/; allowed now for 0\.10 to 1\.00 USD/);
+  });
+
+  it("no ETH for gas blocks Aave and the eth swap", () => {
+    const s = state({ base: { usdc: 10, eth: 0 }, baseSpendPerDayUsd: 0.2, aave: aave({ valueUsd: 50 }) });
+    expect(verdict(allowedAaveDeposit({ ...s, base: { usdc: 40, eth: 0 }, baseSpendPerDayUsd: 0 }))).toMatch(/^not allowed: no ETH for gas/);
+    expect(verdict(allowedAaveWithdraw(s))).toMatch(/^not allowed: no ETH for gas/);
+    expect(verdict(allowedEthSwap(s))).toMatch(/^not allowed: no ETH for gas/);
+    expect(reason(check({ type: "aave_withdraw", usd: 1, reason: "" }, s))).toMatch(/no ETH for gas/);
+  });
+
+  it("null aave/ethUsd read blocks the Base actions", () => {
+    const s = state({ base: { usdc: 40, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: null });
+    expect(verdict(allowedAaveDeposit(s))).toMatch(/^not allowed: /);
+    expect(verdict(allowedAaveWithdraw(s))).toMatch(/^not allowed: /);
+    const noPx = state({ base: { usdc: 5, eth: 0 }, ethUsd: null, aave: aave() });
+    expect(verdict(allowedAaveDeposit(noPx))).toMatch(/^not allowed: .*ETH\/USD/);
+    expect(verdict(allowedAaveWithdraw(noPx))).toMatch(/^not allowed: .*ETH\/USD/);
+    expect(verdict(allowedEthSwap(noPx))).toMatch(/^not allowed: .*ETH\/USD/);
+    expect(verdict(allowedEthSwap(state({ base: { usdc: 5, eth: 0 }, baseGas: null })))).toMatch(/^not allowed: .*gas/);
+    expect(check({ type: "aave_supply", usd: 10, reason: "" }, s).ok).toBe(false);
+  });
+
+  it("Base gas price above the max blocks the Base actions", () => {
+    const s = state({ base: { usdc: 20, eth: 0 }, baseSpendPerDayUsd: 0, aave: aave(), baseGas: { gasPriceGwei: 0.06, aaveRoundTripUsd: 0.02, ethSwapUsd: 0.01 } });
+    expect(verdict(allowedAaveDeposit(s))).toMatch(/gwei/);
+    expect(verdict(allowedEthSwap(s))).toMatch(/gwei/);
+  });
+
+  it("LP add is not worth it at Rhizo scale", () => {
+    // 1.5 + 1.6 HBAR round trip = 0.155 USD; 2x that over 30 days at 5.6% on both sides needs ~33.7 USDC.
+    const a = allowedLpAdd(state({ hedera: { hbar: 100, usdc: 30 }, lp: lp() }));
+    expect(verdict(a)).toMatch(/^not worth it: /);
+    expect(verdict(allowedLpAdd(state({ hedera: { hbar: 5000, usdc: 1000 }, lp: lp() })))).toMatch(/^not worth it: /);
+    expect(reason(check({ type: "saucerswap_add_liquidity", usd: 1, reason: "" }))).toMatch(/not worth it|LP/);
+  });
+
+  it("LP add range when the position would be large enough", () => {
+    const l = { ...DEFAULT_LIMITS, lpMaxUsd: 100 };
+    const s = state({ hedera: { hbar: 5000, usdc: 1000 }, lp: lp() });
+    expect(allowedLpAdd(s, l)).toMatchObject({ min: 33.68, max: 100 });
+    expect(checkAction({ type: "saucerswap_add_liquidity", usd: 50, reason: "" }, s, l, NOW)).toEqual({ ok: true });
+    // HBAR above the reserve after gas caps the USDC side: (20 - 1.5 - 5) HBAR * 0.05 = 0.675.
+    expect(allowedLpAdd(state({ hedera: { hbar: 20, usdc: 1000 }, lp: lp() }), l)).toMatchObject({ verdict: "not worth it" });
+    expect(verdict(allowedLpAdd(state({ hedera: { hbar: 5000, usdc: 1 }, lp: lp() }), l))).toMatch(/^not allowed: .*1 USDC reserve/);
+    expect(verdict(allowedLpAdd(state({ hedera: { hbar: 5000, usdc: 1000 }, lp: lp({ pairHbarUsd: 0.06 }) }), l))).toMatch(/^not allowed: .*deviates/);
+    expect(verdict(allowedLpAdd(state({ lp: null }), l))).toMatch(/^not allowed: /);
+  });
+
+  it("LP remove allows 0 < share <= 1 only with a position", () => {
+    expect(verdict(allowedLpRemove(state({ lp: lp() })))).toMatch(/no LP position/);
+    expect(verdict(allowedLpRemove(state({ lp: null })))).toMatch(/^not allowed: /);
+    const held = state({ lp: lp({ lpAtomic: "12345", usdc: 2, hbar: 40, valueUsd: 4, basisUsd: 4, associated: true }) });
+    expect(allowedLpRemove(held)).toMatchObject({ min: 0.01, max: 1 });
+    const rm = (share: number) => check({ type: "saucerswap_remove_liquidity", share, reason: "" }, held);
+    expect(rm(0.5)).toEqual({ ok: true });
+    expect(rm(1)).toEqual({ ok: true });
+    expect(rm(0).ok).toBe(false);
+    expect(reason(rm(1.1))).toMatch(/; allowed now for 0\.01 to 1\.00 share/);
+    expect(check({ type: "saucerswap_remove_liquidity", share: 0.5, reason: "" }, state({ lp: lp() })).ok).toBe(false);
+  });
+
+  it("TEE tools = stake, credits, aave_supply, aave_withdraw, swap_usdc_to_eth, hold; no LP", () => {
+    expect(TEE_TOOL_DEFS.map((t) => t.name)).toEqual(["stake_hbar", "buy_compute_credits", "aave_supply", "aave_withdraw", "swap_usdc_to_eth", "hold"]);
+    expect(TOOL_DEFS.map((t) => t.name)).toEqual(expect.arrayContaining(["aave_supply", "aave_withdraw", "swap_usdc_to_eth", "saucerswap_add_liquidity", "saucerswap_remove_liquidity"]));
+    expect(STAKING_TOOL_DEFS.map((t) => t.name)).toEqual(["stake_hbar", "hold"]);
   });
 });

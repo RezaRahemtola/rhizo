@@ -52,7 +52,8 @@ export async function readPair(env: Env, deps: MirrorDeps = {}): Promise<PairSta
   const t0 = decodeFunctionResult({ abi: PAIR_ABI, functionName: "token0", data: t0Raw }).toLowerCase();
   const lp = decodeFunctionResult({ abi: PAIR_ABI, functionName: "lpToken", data: lpRaw }).toLowerCase();
   if (lp !== longZero(c.lpToken)) throw new Error(`unexpected pair lpToken ${lp}`);
-  const lpSupply = BigInt(token?.total_supply ?? 0);
+  if (token?.total_supply == null) throw new Error(`no total supply for LP token ${c.lpToken}`);
+  const lpSupply = BigInt(token.total_supply);
   if (t0 === longZero(c.usdc)) return { usdcAtomic: BigInt(r0), tinybar: BigInt(r1), lpSupply };
   if (t0 === longZero(c.whbar)) return { usdcAtomic: BigInt(r1), tinybar: BigInt(r0), lpSupply };
   throw new Error(`unexpected pair token0 ${t0}`);

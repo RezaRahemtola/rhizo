@@ -1,7 +1,7 @@
-import type { ActionFees } from "../../src/agent/fees.js";
+import type { ActionFees, FeeAction } from "../../src/agent/fees.js";
 import type { AgentState } from "../../src/agent/state.js";
 
-export function fees(hbar: Partial<Record<"swap_hbar_to_usdc" | "swap_usdc_to_hbar" | "bridge_to_base", number>> = {}): ActionFees {
+export function fees(hbar: Partial<Record<FeeAction, number>> = {}): ActionFees {
   const est = (h: number) => ({ hbar: h, gas: 0, gasSource: "default" as const });
   return {
     gasPriceTinybar: 181,
@@ -9,7 +9,17 @@ export function fees(hbar: Partial<Record<"swap_hbar_to_usdc" | "swap_usdc_to_hb
     swap_hbar_to_usdc: est(hbar.swap_hbar_to_usdc ?? 0.35),
     swap_usdc_to_hbar: est(hbar.swap_usdc_to_hbar ?? 0.35),
     bridge_to_base: est(hbar.bridge_to_base ?? 1),
+    lp_add: est(hbar.lp_add ?? 1.5),
+    lp_remove: est(hbar.lp_remove ?? 1.6),
   };
+}
+
+export function aave(over: Partial<NonNullable<AgentState["aave"]>> = {}): NonNullable<AgentState["aave"]> {
+  return { principalUsd: 20, valueUsd: 20.1, earnedUsd: 0.1, apr: 0.029, flags: { active: true, frozen: false, paused: false }, ...over };
+}
+
+export function lp(over: Partial<NonNullable<AgentState["lp"]>> = {}): NonNullable<AgentState["lp"]> {
+  return { lpAtomic: "0", usdc: 0, hbar: 0, valueUsd: 0, basisUsd: 0, pairHbarUsd: 0.0501, associated: false, ...over };
 }
 
 export function state(over: Partial<AgentState> = {}): AgentState {
@@ -34,7 +44,12 @@ export function state(over: Partial<AgentState> = {}): AgentState {
     bridge: { amountUsdc: 10, feeHbar: 61.3, feeUsd: 3.07, feeShare: 0.312, at: "2026-12-04T12:00:00.000Z" },
     fees: fees(),
     compute: null,
-    counters: { swapsToday: 0, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: null },
+    baseSpendPerDayUsd: 0.6,
+    ethUsd: 3000,
+    baseGas: { gasPriceGwei: 0.006, aaveRoundTripUsd: 0.02, ethSwapUsd: 0.01 },
+    aave: null,
+    lp: null,
+    counters: { swapsToday: 0, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: null, lastAaveSupplyAt: null, lastAaveWithdrawAt: null, lastEthSwapAt: null },
     errors: [],
     ...over,
   };

@@ -1,4 +1,5 @@
 import type { Env } from "../config.js";
+import { baseOutflowPerDayUsd, lastDefiAt } from "../db/defi.js";
 import type { Db } from "../db/index.js";
 import { BRIDGE_PCT_FEE, bridgeEconomics, type BridgeQuote } from "../treasury/bridge.js";
 import type { ChainlinkReader } from "../treasury/chainlink.js";
@@ -101,7 +102,15 @@ export function decisionCounters(db: Db, env: Env, nowMs: number): AgentState["c
   const stake = db
     .prepare(`SELECT MAX(ts) AS ts FROM decisions WHERE env = ? AND action = 'stake_hbar' AND outcome LIKE 'executed%'`)
     .get(env) as { ts: string | null };
-  return { swapsToday: swaps.n, bridgesToday: bridges.n, creditBuysToday: creditBuys.n, lastStakeAt: stake.ts };
+  return {
+    swapsToday: swaps.n,
+    bridgesToday: bridges.n,
+    creditBuysToday: creditBuys.n,
+    lastStakeAt: stake.ts,
+    lastAaveSupplyAt: lastDefiAt(db, env, "aave_supply"),
+    lastAaveWithdrawAt: lastDefiAt(db, env, "aave_withdraw"),
+    lastEthSwapAt: lastDefiAt(db, env, "swap_usdc_to_eth"),
+  };
 }
 
 export async function observe(deps: ObserveDeps): Promise<AgentState> {
@@ -178,6 +187,11 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
     bridge,
     fees,
     compute: compute ?? null,
+    baseSpendPerDayUsd: round6(baseOutflowPerDayUsd(deps.db, deps.env, now)),
+    ethUsd: null,
+    baseGas: null,
+    aave: null,
+    lp: null,
     counters: decisionCounters(deps.db, deps.env, now),
     errors,
   };

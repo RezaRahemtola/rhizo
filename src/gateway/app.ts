@@ -48,7 +48,7 @@ import {
 } from "./x402.js";
 import { log } from "../log.js";
 import { computeRoutes } from "../compute/routes.js";
-import { buyCredits, creditPriceAtomic, CREDITS_PER_USD, paymentOf, parseCreditOrder, USDC_ATOMIC_PER_USD, type CreditBuy } from "../compute/aleph.js";
+import { buyCredits, CREDIT_FLOAT_FLOOR_ATOMIC, creditPriceAtomic, CREDITS_PER_USD, paymentOf, parseCreditOrder, USDC_ATOMIC_PER_USD, type CreditBuy } from "../compute/aleph.js";
 
 export const REFUND_TX_HEADER = "X-Rhizo-Refund-Tx";
 /** In the paid asset's smallest unit: atomic USDC, or tinybars for HBAR. */
@@ -60,8 +60,7 @@ export const SERVED_MODEL_HEADER = "x-rhizo-served-model";
 
 /** Upper bound on one LibertAI credits purchase; past it the purchase counts as failed and the customer is not charged. */
 export const CREDIT_TIMEOUT_MS = 60_000;
-/** Base USDC that compute credit purchases never touch: it pays inference upstreams. */
-export const CREDIT_FLOAT_FLOOR_ATOMIC = 1_000_000n;
+export { CREDIT_FLOAT_FLOOR_ATOMIC };
 /** A purchase's cost counts against the float for this long, beyond the Base balance cache TTL (60 s) that hides it. */
 const CREDIT_RECENT_SPEND_MS = 120_000;
 /** A signed payment that reached LibertAI is refused for this long, beyond its validity window. */

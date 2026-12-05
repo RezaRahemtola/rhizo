@@ -99,6 +99,24 @@ function applyToState(s: AgentState, a: Action, now: number): void {
     if (s.base?.usdc != null && s.avgDailyBaseSpendUsd > 0) {
       s.baseRunwayDays = Math.round(((s.base.usdc + s.bridgeInFlightUsdc) / s.avgDailyBaseSpendUsd) * 10) / 10;
     }
+  } else if (a.type === "aave_supply" || a.type === "aave_withdraw") {
+    const sign = a.type === "aave_supply" ? -1 : 1;
+    if (a.type === "aave_supply") s.counters.lastAaveSupplyAt = new Date(now).toISOString();
+    else s.counters.lastAaveWithdrawAt = new Date(now).toISOString();
+    if (s.base?.usdc != null) s.base.usdc += sign * a.usd;
+    if (s.aave) s.aave.valueUsd -= sign * a.usd;
+  } else if (a.type === "swap_usdc_to_eth") {
+    s.counters.lastEthSwapAt = new Date(now).toISOString();
+    if (s.base?.usdc != null) s.base.usdc -= a.usd;
+    if (s.base?.eth != null && s.ethUsd) s.base.eth += a.usd / s.ethUsd;
+  } else if (a.type === "saucerswap_add_liquidity") {
+    if (s.hedera) {
+      s.hedera.usdc -= a.usd;
+      s.hedera.hbar -= s.fees.lp_add.hbar + (s.lp?.pairHbarUsd ? a.usd / s.lp.pairHbarUsd : 0);
+    }
+  } else if (a.type === "saucerswap_remove_liquidity") {
+    if (s.hedera) s.hedera.hbar -= s.fees.lp_remove.hbar;
+    if (s.lp) s.lp.lpAtomic = (BigInt(s.lp.lpAtomic) - (BigInt(s.lp.lpAtomic) * BigInt(Math.round(a.share * 1e6))) / 1_000_000n).toString();
   } else if (a.type === "buy_compute_credits") {
     s.counters.creditBuysToday++;
     if (s.base?.usdc != null) s.base.usdc -= a.usd;

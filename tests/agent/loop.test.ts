@@ -10,7 +10,7 @@ import { openDb, type Db } from "../../src/db/index.js";
 import { insertDecision, listDecisions } from "../../src/db/decisions.js";
 import { createHash } from "node:crypto";
 import { encodeDecision } from "../../src/hcs/encode.js";
-import { state } from "./fixtures.js";
+import { aave, state } from "./fixtures.js";
 
 let db: Db;
 let calls: string[];
@@ -93,7 +93,7 @@ describe("runCycle", () => {
     expect(inputs[0]!.system).toBe(systemPrompt(DEFAULT_LIMITS, 1, "tee"));
     expect(inputs[0]!.state).toBe(stateText(s, DEFAULT_LIMITS, true));
     expect(inputs[0]!.state).toMatch(/Compute \(Aleph credits\)/);
-    expect(inputs[0]!.tools.map((t) => t.name)).toEqual(["stake_hbar", "buy_compute_credits", "hold"]);
+    expect(inputs[0]!.tools.map((t) => t.name)).toEqual(["stake_hbar", "buy_compute_credits", "aave_supply", "aave_withdraw", "swap_usdc_to_eth", "hold"]);
   });
 
   it("publishes each decision before executing it", async () => {
@@ -304,6 +304,18 @@ describe("runCycle", () => {
       expect(rows().map((r) => r.outcome)).toEqual(["dry run: not executed", "rejected by guard", "held"]);
       expect(rows()[1]!.guardResult).toMatch(/1 bridge today, max 1 per UTC day/);
       expect(t.inputs[1]!.state).toMatch(/in flight to Base: 398 USDC/);
+    });
+
+    it("in dry run, a second Aave supply or ETH swap in the cycle is rejected on the estimated state", async () => {
+      const sup: Action = { type: "aave_supply", usd: 10, reason: "" };
+      const eth: Action = { type: "swap_usdc_to_eth", usd: 1, reason: "" };
+      const s = () => state({ base: { usdc: 40, eth: 0.00005 }, baseSpendPerDayUsd: 0, aave: aave() });
+      const t = scripted([[sup, eth], [sup, eth]], { dryRun: true, observe: async () => s() });
+      await runCycle(t.d);
+      expect(rows().slice(0, 4).map((r) => r.outcome)).toEqual(["dry run: not executed", "dry run: not executed", "rejected by guard", "rejected by guard"]);
+      expect(rows()[2]!.guardResult).toMatch(/Aave supply at .*at most one per 24 h/);
+      // 0.15 USD of ETH plus the 1 USD bought.
+      expect(rows()[3]!.guardResult).toMatch(/Base ETH worth \$1\.15 >= \$0\.25/);
     });
 
     it("live, a re-observation counts the executed bridge as in flight and today's bridge", async () => {

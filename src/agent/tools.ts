@@ -3,9 +3,13 @@ import {
   AccountUpdateTransaction,
   ContractExecuteTransaction,
   Hbar,
+  TokenAssociateTransaction,
   type Client,
 } from "@hiero-ledger/sdk";
-import { hexToBytes, bytesToHex, hexToBigInt } from "viem";
+import { decodeFunctionResult, hexToBytes, bytesToHex, hexToBigInt } from "viem";
+import type { createAaveExecutor } from "../base/aave-exec.js";
+import type { createEthSwapExecutor } from "../base/eth-swap.js";
+import { lpBasisUsd } from "../db/defi.js";
 import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { recordGasUsed } from "../db/gas.js";
@@ -24,6 +28,17 @@ import {
   type Direction,
   type Quote,
 } from "../treasury/saucerswap.js";
+import {
+  addLiquidityCalldata,
+  hbarForUsdc,
+  LP_REMOVE_GAS_LIMIT,
+  pairHbarUsd,
+  readLpPosition,
+  readPair,
+  removeLiquidityCalldata,
+  ROUTER_V1_ABI,
+  SAUCER_V1,
+} from "../treasury/saucerswap-v1.js";
 import type { Action } from "./actions.js";
 import type { Limits } from "./guards.js";
 import { log as logger } from "../log.js";
@@ -34,6 +49,8 @@ export type Executor = (a: Action, ctx: { decisionId: number }) => Promise<strin
 /** The signed Hedera transactions the executor sends. Each resolves once the transaction succeeded and throws otherwise. */
 export type HederaOps = {
   stake: (nodeId: number) => Promise<string>;
+  /** Associates `token` with the account; resolves to the tx id, or "already associated". */
+  associateToken: (token: string) => Promise<string>;
   /** Sets the token allowance of `spender` to exactly `amount` (0 revokes it); resolves to the tx id. */
   approveToken: (token: string, spender: string, amount: bigint) => Promise<string>;
   contractExecute: (p: { contractId: string; gas: number; data: `0x${string}`; payableTinybar?: bigint }) => Promise<{ txId: string; result?: `0x${string}`; gasUsed?: number }>;
@@ -45,6 +62,16 @@ export function sdkOps(client: Client, account: string): HederaOps {
       const res = await new AccountUpdateTransaction().setAccountId(account).setStakedNodeId(nodeId).setDeclineStakingReward(false).execute(client);
       await res.getReceipt(client);
       return res.transactionId.toString();
+    },
+    associateToken: async (token) => {
+      try {
+        const res = await new TokenAssociateTransaction().setAccountId(account).setTokenIds([token]).execute(client);
+        await res.getReceipt(client);
+        return res.transactionId.toString();
+      } catch (e) {
+        if (String(e instanceof Error ? e.message : e).includes("TOKEN_ALREADY_ASSOCIATED_TO_ACCOUNT")) return "already associated";
+        throw e;
+      }
     },
     approveToken: async (token, spender, amount) => {
       const res = await new AccountAllowanceApproveTransaction().approveTokenAllowance(token, account, spender, amount).execute(client);
@@ -64,6 +91,23 @@ export function sdkOps(client: Client, account: string): HederaOps {
   };
 }
 
+/** Aave and the ETH gas swap on Base; shared by the mainnet and TEE executors. */
+export type BaseDefi = { aave: ReturnType<typeof createAaveExecutor>; ethSwap: ReturnType<typeof createEthSwapExecutor> };
+
+/** Runs a Base DeFi action; undefined for any other action. */
+export function runBaseDefi(a: Action, d: BaseDefi, decisionId: number): Promise<string> | undefined {
+  switch (a.type) {
+    case "aave_supply":
+      return d.aave.supply(a.usd, decisionId);
+    case "aave_withdraw":
+      return d.aave.withdraw(a.usd, { decisionId });
+    case "swap_usdc_to_eth":
+      return d.ethSwap.swap(a.usd, { decisionId });
+    default:
+      return undefined;
+  }
+}
+
 export type TreasuryDeps = {
   db: Db;
   env: Env;
@@ -80,6 +124,10 @@ export type TreasuryDeps = {
   quoteBridgeFee?: (usdcAtomic: bigint, receiver: `0x${string}`) => Promise<bigint>;
   /** USDC the Base side of the bridge can release, atomic. */
   bridgeLiquidity?: () => Promise<bigint>;
+  /** Base DeFi actions are refused without it. */
+  baseDefi?: BaseDefi;
+  /** Defaults to SAUCER_V1[env]; the pair reads and calldata always use SAUCER_V1[env], so an override must match it. */
+  saucerV1?: (typeof SAUCER_V1)[Env];
   log?: (line: string) => void;
 };
 
@@ -102,23 +150,23 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
   const quote = deps.quote ?? ((dir, amt) => quoteExactIn(dir, amt, deps.mirror));
   const env = deps.env;
 
-  async function gasFor(sim: { from: string; to: string; data: string; value: number }): Promise<number> {
+  async function gasFor(sim: { from: string; to: string; data: string; value: number }, fallback = GAS_FALLBACK, max = GAS_MAX): Promise<number> {
     try {
       const est = Number(hexToBigInt(await mirrorCall({ ...sim, estimate: true }, deps.mirror)));
-      if (est > 0) return Math.min(GAS_MAX, Math.ceil(est * GAS_HEADROOM));
+      if (est > 0) return Math.min(max, Math.ceil(est * GAS_HEADROOM));
     } catch {
       // keep the fallback limit
     }
-    return GAS_FALLBACK;
+    return fallback;
   }
 
   /**
-   * Approves exactly `amount` of USDC to `spender`, then runs `body`. The real-calldata simulation needs the allowance
+   * Approves exactly `amount` of `token` (USDC by default) to `spender`, then runs `body`. The real-calldata simulation needs the allowance
    * (the contract pulls the USDC with transferFrom), so it runs inside `body`; the allowance is set back to 0 unless
    * `body` completed, so a refused or failed call never leaves one behind.
    */
-  async function withUsdcAllowance<T>(spender: string, amount: bigint, body: () => Promise<T>): Promise<T> {
-    await deps.ops.approveToken(SAUCER.usdc, spender, amount);
+  async function withAllowance<T>(spender: string, amount: bigint, body: () => Promise<T>, token: string = SAUCER.usdc): Promise<T> {
+    await deps.ops.approveToken(token, spender, amount);
     let done = false;
     try {
       const out = await body();
@@ -127,9 +175,9 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
     } finally {
       if (!done) {
         try {
-          await deps.ops.approveToken(SAUCER.usdc, spender, 0n);
+          await deps.ops.approveToken(token, spender, 0n);
         } catch (e) {
-          log(`ALERT: could not revoke the USDC allowance of ${spender}: ${msg(e)}`);
+          log(`ALERT: could not revoke the ${token} allowance of ${spender}: ${msg(e)}`);
         }
       }
     }
@@ -168,7 +216,7 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
       const gas = await gasFor(sim);
       return deps.ops.contractExecute({ contractId: SAUCER.router, gas, data, payableTinybar: hbarIn ? amountIn : undefined });
     };
-    const res = hbarIn ? await run() : await withUsdcAllowance(SAUCER.router, amountIn, run);
+    const res = hbarIn ? await run() : await withAllowance(SAUCER.router, amountIn, run);
     const txId = res.txId;
     if (res.gasUsed) recordGasUsed(deps.db, hbarIn ? "swap_hbar_to_usdc" : "swap_usdc_to_hbar", res.gasUsed, txId);
     let amountOut = amountOutMinimum;
@@ -226,7 +274,7 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
     const data = bridgeCalldata(amount, receiver);
     // The mirror node's contracts/call takes value in tinybars, like the SDK's payable amount.
     const sim = { from: acct.evmAddress, to: ETA_BRIDGE, data, value: Number(fee) };
-    const res = await withUsdcAllowance(ETA_BRIDGE_ID, amount, async () => {
+    const res = await withAllowance(ETA_BRIDGE_ID, amount, async () => {
       await mirrorCall({ ...sim, gas: GAS_MAX }, deps.mirror);
       const gas = await gasFor(sim);
       return deps.ops.contractExecute({ contractId: ETA_BRIDGE_ID, gas, data, payableTinybar: fee });
@@ -253,6 +301,121 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
     return `bridged ${formatUsdc(amount)} USDC to Base ${receiver}, fee ${feeHbar.toFixed(2)} HBAR, tx ${res.txId}`;
   }
 
+  const v1 = deps.saucerV1 ?? SAUCER_V1[env];
+  const v1Mirror = deps.mirror ?? {};
+
+  async function lpAdd(usd: number, decisionId: number): Promise<string> {
+    const usdcAtomic = BigInt(Math.round(usd * 1e6));
+    if (usdcAtomic <= 0n) throw new Error("amount rounds to 0");
+    const [pair, pos, cl, acct] = await Promise.all([
+      readPair(env, v1Mirror),
+      readLpPosition(env, deps.account, v1Mirror),
+      deps.chainlink("HBAR/USD"),
+      readAccount(deps.account, v1.usdc, v1Mirror),
+    ]);
+    const px = pairHbarUsd(pair);
+    const dev = Math.abs(px - cl.price) / cl.price;
+    if (dev > deps.limits.maxPriceDeviation) {
+      throw new Error(`V1 pair ${px.toFixed(6)} vs Chainlink ${cl.price.toFixed(6)} deviates ${(dev * 100).toFixed(2)}%`);
+    }
+    if (acct.usdcAtomic < usdcAtomic) throw new Error(`only ${formatUsdc(acct.usdcAtomic)} USDC on the account`);
+    const tinybar = hbarForUsdc(usdcAtomic, pair);
+    if (tinybar <= 0n) throw new Error("HBAR side rounds to 0");
+    if (acct.hbar - Number(tinybar) / 1e8 < deps.limits.minHbarReserve) {
+      throw new Error(`adding ${Number(tinybar) / 1e8} HBAR would leave ${(acct.hbar - Number(tinybar) / 1e8).toFixed(2)} HBAR, reserve is ${deps.limits.minHbarReserve} HBAR`);
+    }
+    if (!pos.associated) await deps.ops.associateToken(v1.lpToken);
+    const data = addLiquidityCalldata(env, {
+      usdcAtomic,
+      tinybar,
+      slippage: deps.limits.slippage,
+      to: acct.evmAddress,
+      deadline: BigInt(Math.floor(Date.now() / 1000) + 600),
+    });
+    const sim = { from: acct.evmAddress, to: longZero(v1.router), data, value: Number(tinybar) };
+    const res = await withAllowance(
+      v1.router,
+      usdcAtomic,
+      async () => {
+        await mirrorCall({ ...sim, gas: GAS_MAX }, v1Mirror);
+        const gas = await gasFor(sim);
+        return deps.ops.contractExecute({ contractId: v1.router, gas, data, payableTinybar: tinybar });
+      },
+      v1.usdc,
+    );
+    if (res.gasUsed) recordGasUsed(deps.db, "lp_add", res.gasUsed, res.txId);
+    let usdcIn = usdcAtomic;
+    let tinyIn = tinybar;
+    let minted: bigint | null = null;
+    try {
+      if (res.result) [usdcIn, tinyIn, minted] = decodeFunctionResult({ abi: ROUTER_V1_ABI, functionName: "addLiquidityETH", data: res.result });
+    } catch {
+      // the desired amounts are the upper bound the router takes
+    }
+    const hbarIn = Number(tinyIn) / 1e8;
+    const note = `SaucerSwap V1 add liquidity: ${formatUsdc(usdcIn)} USDC + ${hbarIn} HBAR, minted ${minted ?? "?"} LP; pair ${px.toFixed(6)} USD/HBAR, Chainlink ${cl.price.toFixed(6)}`;
+    const row = (asset: "USDC" | "HBAR", amount: string, usdValue: number) =>
+      insertEntry(deps.db, { env, kind: "transfer", chain: "hedera", asset, amount, usdValue, counterparty: v1.pair, txId: res.txId, explorerUrl: hashscanTx(env, res.txId), decisionId, note });
+    row("USDC", formatUsdc(-usdcIn), -Number(usdcIn) / 1e6);
+    row("HBAR", (-hbarIn).toFixed(8), -Math.round(hbarIn * cl.price * 1e6) / 1e6);
+    log(`lp ${note} tx ${res.txId}`);
+    return `added ${formatUsdc(usdcIn)} USDC + ${hbarIn} HBAR to the SaucerSwap V1 pool, tx ${res.txId}`;
+  }
+
+  async function lpRemove(share: number, decisionId: number): Promise<string> {
+    if (!(Number.isFinite(share) && share > 0 && share <= 1)) throw new Error("share must be above 0 and at most 1");
+    const [pair, pos, cl, acct] = await Promise.all([
+      readPair(env, v1Mirror),
+      readLpPosition(env, deps.account, v1Mirror),
+      deps.chainlink("HBAR/USD"),
+      readAccount(deps.account, v1.usdc, v1Mirror),
+    ]);
+    if (pos.lpAtomic <= 0n) throw new Error("no LP tokens on the account");
+    const lp = share === 1 ? pos.lpAtomic : (pos.lpAtomic * BigInt(Math.round(share * 1e6))) / 1_000_000n;
+    if (lp <= 0n || pair.lpSupply <= 0n) throw new Error("LP amount rounds to 0");
+    const expUsdc = (lp * pair.usdcAtomic) / pair.lpSupply;
+    const expTiny = (lp * pair.tinybar) / pair.lpSupply;
+    const minUsdc = minOut(expUsdc, deps.limits.slippage);
+    const minTinybar = minOut(expTiny, deps.limits.slippage);
+    const data = removeLiquidityCalldata(env, { lpAtomic: lp, minUsdc, minTinybar, to: acct.evmAddress, deadline: BigInt(Math.floor(Date.now() / 1000) + 600) });
+    const sim = { from: acct.evmAddress, to: longZero(v1.router), data, value: 0 };
+    const res = await withAllowance(
+      v1.router,
+      lp,
+      async () => {
+        await mirrorCall({ ...sim, gas: LP_REMOVE_GAS_LIMIT }, v1Mirror);
+        const gas = await gasFor(sim, LP_REMOVE_GAS_LIMIT, LP_REMOVE_GAS_LIMIT);
+        return deps.ops.contractExecute({ contractId: v1.router, gas, data });
+      },
+      v1.lpToken,
+    );
+    if (res.gasUsed) recordGasUsed(deps.db, "lp_remove", res.gasUsed, res.txId);
+    let usdcOut = minUsdc;
+    let tinyOut = minTinybar;
+    try {
+      if (res.result) [usdcOut, tinyOut] = decodeFunctionResult({ abi: ROUTER_V1_ABI, functionName: "removeLiquidityETH", data: res.result });
+    } catch {
+      // the minimums are guaranteed by the router
+    }
+    const usdcUsd = Number(usdcOut) / 1e6;
+    const hbarOut = Number(tinyOut) / 1e8;
+    const valueOut = usdcUsd + hbarOut * cl.price;
+    const basis = lpBasisUsd(deps.db, env, v1.pair);
+    // Basis <= 0 with LP tokens held means the books lost the adds: the whole value out is principal.
+    const basisShare = basis > 0 ? (lp === pos.lpAtomic ? basis : (basis * Number(lp)) / Number(pos.lpAtomic)) : valueOut;
+    const usdcBasis = valueOut > 0 ? Math.round(((basisShare * usdcUsd) / valueOut) * 1e6) / 1e6 : 0;
+    const hbarBasis = Math.round((basisShare - usdcBasis) * 1e6) / 1e6;
+    const gain = Math.round((valueOut - basisShare) * 1e6) / 1e6;
+    const note = `SaucerSwap V1 remove liquidity: ${lp} LP -> ${formatUsdc(usdcOut)} USDC + ${hbarOut} HBAR (~$${valueOut.toFixed(4)}), basis $${basisShare.toFixed(4)}`;
+    const row = (kind: "transfer" | "yield", asset: "USDC" | "HBAR", amount: string, usdValue: number) =>
+      insertEntry(deps.db, { env, kind, chain: "hedera", asset, amount, usdValue, counterparty: v1.pair, txId: res.txId, explorerUrl: hashscanTx(env, res.txId), decisionId, note });
+    row("transfer", "USDC", formatUsdc(usdcOut), usdcBasis);
+    row("transfer", "HBAR", hbarOut.toFixed(8), hbarBasis);
+    if (gain !== 0) row("yield", "USDC", gain.toFixed(6), gain);
+    log(`lp ${note} tx ${res.txId}`);
+    return `removed ${lp} LP: ${formatUsdc(usdcOut)} USDC + ${hbarOut} HBAR (gain $${gain.toFixed(4)}), tx ${res.txId}`;
+  }
+
   return async (a, ctx) => {
     switch (a.type) {
       case "stake_hbar":
@@ -263,6 +426,15 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
         return swap("usdc_to_hbar", a.usdc, ctx.decisionId);
       case "bridge_to_base":
         return bridge(a.usdc, ctx.decisionId);
+      case "aave_supply":
+      case "aave_withdraw":
+      case "swap_usdc_to_eth":
+        if (!deps.baseDefi) throw new Error("Base DeFi is not configured");
+        return runBaseDefi(a, deps.baseDefi, ctx.decisionId)!;
+      case "saucerswap_add_liquidity":
+        return lpAdd(a.usd, ctx.decisionId);
+      case "saucerswap_remove_liquidity":
+        return lpRemove(a.share, ctx.decisionId);
       case "buy_compute_credits":
         throw new Error("buy_compute_credits is only available in the TEE");
       case "hold":

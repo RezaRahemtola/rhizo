@@ -4,6 +4,7 @@ import type { BridgeQuote } from "../treasury/bridge.js";
 import type { NodeInfo } from "../treasury/mirror.js";
 import type { StakingFacts } from "../treasury/staking.js";
 import type { Compute } from "../compute/aleph.js";
+import type { ReserveFlags } from "../base/aave.js";
 
 export type AgentState = {
   at: string;
@@ -38,7 +39,25 @@ export type AgentState = {
   fees: ActionFees;
   /** Aleph credits of the TEE's VM owner; null outside the TEE or when the read failed. */
   compute: Compute | null;
-  counters: { swapsToday: number; bridgesToday: number; creditBuysToday: number; lastStakeAt: string | null };
+  /** Every Base USDC outflow over the last 7 days, per day. */
+  baseSpendPerDayUsd: number;
+  /** Chainlink ETH/USD on Base; null when the read failed. */
+  ethUsd: number | null;
+  /** Base gas price and the USD gas of the Aave round trip (approve + supply + withdraw) and of the ETH swap (approve + swap). */
+  baseGas: { gasPriceGwei: number; aaveRoundTripUsd: number; ethSwapUsd: number } | null;
+  /** Aave v3 USDC on Base; null when the read failed. */
+  aave: { principalUsd: number; valueUsd: number; earnedUsd: number; apr: number; flags: ReserveFlags } | null;
+  /** SaucerSwap V1 USDC-HBAR position; usdc and hbar are its pro-rata share of the reserves. Null when the read failed. */
+  lp: { lpAtomic: string; usdc: number; hbar: number; valueUsd: number; basisUsd: number; pairHbarUsd: number; associated: boolean } | null;
+  counters: {
+    swapsToday: number;
+    bridgesToday: number;
+    creditBuysToday: number;
+    lastStakeAt: string | null;
+    lastAaveSupplyAt: string | null;
+    lastAaveWithdrawAt: string | null;
+    lastEthSwapAt: string | null;
+  };
   /** Observation failures, shown to the model. */
   errors: string[];
 };

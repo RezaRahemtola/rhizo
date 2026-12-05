@@ -1,6 +1,8 @@
 import { BRIDGE_PCT_FEE, bridgeEconomics } from "../treasury/bridge.js";
 import type { Action } from "./actions.js";
-import { CREDIT_MIN_USD } from "../compute/aleph.js";
+import { CREDIT_FLOAT_FLOOR_ATOMIC, CREDIT_MAX_USD, CREDIT_MIN_USD } from "../compute/aleph.js";
+import { AAVE_GAS, baseTxUsd, minProfitableDepositUsd } from "../base/aave.js";
+import { ETH_SWAP_GAS } from "../base/eth-swap.js";
 import type { AgentState } from "./state.js";
 
 export type Limits = {
@@ -23,6 +25,30 @@ export type Limits = {
   /** Credits are bought only while compute runway is below this. */
   creditRunwayDaysToBuy: number;
   minBaseUsdcAfterBuy: number;
+  aaveMaxDepositUsd: number;
+  /** Base USDC above this many days of spend is supplied to Aave. */
+  aaveDepositRunwayDays: number;
+  /** Below this many days of spend Aave is withdrawn from, back to aaveDepositRunwayDays. */
+  aaveWithdrawRunwayDays: number;
+  /** One agent supply and one agent withdraw per interval. */
+  aaveIntervalMs: number;
+  /** A deposit's interest over this many days must cover the Aave round-trip gas. */
+  aaveMinYieldDays: number;
+  maxBaseGasGwei: number;
+  /** swap_usdc_to_eth is offered only while Base ETH is worth less than this. */
+  ethSwapBelowUsd: number;
+  ethSwapMaxUsd: number;
+  ethSwapIntervalMs: number;
+  /** The upkeep timer buys ethAutoTopUpUsd of ETH below this ETH value. */
+  ethAutoTopUpBelowUsd: number;
+  ethAutoTopUpUsd: number;
+  lpMaxUsd: number;
+  /** Hedera USDC kept out of the LP. */
+  lpUsdcReserve: number;
+  /** Assumed fee APR of the SaucerSwap V1 USDC-HBAR pool. */
+  lpFeeApr: number;
+  /** 30-day fee yield of a position must reach this multiple of its add + remove gas. */
+  lpYieldToGas: number;
 };
 
 export const DEFAULT_LIMITS: Limits = {
@@ -40,7 +66,28 @@ export const DEFAULT_LIMITS: Limits = {
   maxCreditBuysPerDay: 1,
   creditRunwayDaysToBuy: 7,
   minBaseUsdcAfterBuy: 1,
+  aaveMaxDepositUsd: 50,
+  aaveDepositRunwayDays: 90,
+  aaveWithdrawRunwayDays: 60,
+  aaveIntervalMs: 24 * 3600_000,
+  aaveMinYieldDays: 30,
+  maxBaseGasGwei: 0.05,
+  ethSwapBelowUsd: 0.25,
+  ethSwapMaxUsd: 1,
+  ethSwapIntervalMs: 24 * 3600_000,
+  ethAutoTopUpBelowUsd: 0.1,
+  ethAutoTopUpUsd: 1,
+  lpMaxUsd: 20,
+  lpUsdcReserve: 1,
+  lpFeeApr: 0.056,
+  lpYieldToGas: 2,
 };
+
+/** Base USDC never put in Aave: the largest credit buy plus the float that credit sales never touch. */
+export const BASE_USDC_FLOOR_USD = CREDIT_MAX_USD + Number(CREDIT_FLOAT_FLOOR_ATOMIC) / 1e6;
+/** Smallest swap_usdc_to_eth. */
+const ETH_SWAP_MIN_USD = 0.1;
+const LP_YIELD_DAYS = 30;
 
 export type GuardResult = { ok: true } | { ok: false; reason: string };
 
@@ -80,7 +127,8 @@ export type ActionAllowance = { min: number; max: number; basis: string } | { re
 const floor2 = (v: number) => Math.floor(v * 100 + 1e-6) / 100;
 const ceil2 = (v: number) => Math.ceil(v * 100 - 1e-6) / 100;
 const pct = (v: number) => `${fmt(v * 100, 2)}%`;
-const notAllowed = (reason: string): ActionAllowance => ({ reason, verdict: "not allowed" });
+type Refusal = Extract<ActionAllowance, { reason: string }>;
+const notAllowed = (reason: string): Refusal => ({ reason, verdict: "not allowed" });
 
 function swapPrecheck(s: AgentState, l: Limits): ActionAllowance | undefined {
   if (!(l.slippage > 0 && l.slippage <= 0.01)) return notAllowed(`slippage ${l.slippage} outside (0, 1%]`);
@@ -163,12 +211,136 @@ export function allowedBridgeToBase(s: AgentState, l: Limits = DEFAULT_LIMITS): 
   return { min, max, basis: `${fees} ≤ ${l.bridgeMaxFeeShare * 100}%, Base runway ${fmt(s.baseRunwayDays, 1)} days${inFlight} < ${l.baseRunwayDaysForBridge}` };
 }
 
+type BaseCtx = { usdc: number; ethValue: number; ethUsd: number; gasPriceWei: bigint };
+
+/** Shared preconditions of the Base actions: known balances, price and gas; gas price under the max; ETH worth at least `gasUnits` of gas. */
+function basePrecheck(s: AgentState, l: Limits, gasUnits: number[], what: string): BaseCtx | Refusal {
+  if (s.base?.usdc == null) return notAllowed("Base USDC balance unknown");
+  if (s.base.eth == null) return notAllowed("Base ETH balance unknown");
+  if (s.ethUsd === null) return notAllowed("no fresh Chainlink ETH/USD price");
+  if (!s.baseGas) return notAllowed("Base gas price unknown");
+  if (s.baseGas.gasPriceGwei > l.maxBaseGasGwei) return notAllowed(`Base gas price ${fmt(s.baseGas.gasPriceGwei, 4)} gwei > ${l.maxBaseGasGwei} gwei`);
+  const gasPriceWei = BigInt(Math.round(s.baseGas.gasPriceGwei * 1e9));
+  const ethValue = s.base.eth * s.ethUsd;
+  const gasUsd = gasUnits.reduce((t, g) => t + baseTxUsd(g, gasPriceWei, s.ethUsd!), 0);
+  if (ethValue < gasUsd) return notAllowed(`no ETH for gas: ETH worth $${fmt(ethValue, 4)} < ~$${fmt(gasUsd, 4)} for the ${what}`);
+  return { usdc: s.base.usdc, ethValue, ethUsd: s.ethUsd, gasPriceWei };
+}
+
+/** Rejection when `lastAt` is within `intervalMs` of the state time. */
+function intervalCheck(s: AgentState, lastAt: string | null, intervalMs: number, what: string): ActionAllowance | undefined {
+  const last = lastAt ? Date.parse(lastAt) : NaN;
+  if (Number.isFinite(last) && Date.parse(s.at) - last < intervalMs) return notAllowed(`${what} at ${lastAt}; at most one per ${intervalMs / 3600_000} h`);
+  return undefined;
+}
+
+const aaveFlagsCheck = (f: { active: boolean; frozen: boolean; paused: boolean }): ActionAllowance | undefined =>
+  !f.active ? notAllowed("Aave USDC reserve is not active") : f.paused ? notAllowed("Aave USDC reserve is paused") : f.frozen ? notAllowed("Aave USDC reserve is frozen") : undefined;
+
+/** Base USDC to hold before supplying to / after withdrawing from Aave: `days` of spend, at least the floor. */
+const runwayTarget = (s: AgentState, days: number) => Math.max(days * s.baseSpendPerDayUsd, BASE_USDC_FLOOR_USD);
+
+/** USD aave_supply accepts right now: Base USDC above 90 days of spend, at most $50, at least the 30-day gas break-even. */
+export function allowedAaveDeposit(s: AgentState, l: Limits = DEFAULT_LIMITS): ActionAllowance {
+  if (!s.aave) return notAllowed("Aave reserve unknown");
+  const flags = aaveFlagsCheck(s.aave.flags);
+  if (flags) return flags;
+  const b = basePrecheck(s, l, [AAVE_GAS.approve, AAVE_GAS.supply], "approve + supply");
+  if ("reason" in b) return b;
+  const recent = intervalCheck(s, s.counters.lastAaveSupplyAt, l.aaveIntervalMs, "Aave supply");
+  if (recent) return recent;
+  const target = runwayTarget(s, l.aaveDepositRunwayDays);
+  const targetWhat = `the $${fmt(target, 2)} kept on Base (max of ${l.aaveDepositRunwayDays} days of $${fmt(s.baseSpendPerDayUsd, 4)}/day spend and the $${BASE_USDC_FLOOR_USD} floor)`;
+  const room = floor2(b.usdc - target);
+  if (room <= 0) return { reason: `Base USDC ${fmt(b.usdc, 2)} is not above ${targetWhat}`, verdict: "not needed" };
+  const max = Math.min(l.aaveMaxDepositUsd, room);
+  const roundTrip = s.baseGas!.aaveRoundTripUsd;
+  const min = Math.max(0.01, ceil2(minProfitableDepositUsd(roundTrip, s.aave.apr, l.aaveMinYieldDays)));
+  const be = `${l.aaveMinYieldDays}-day interest at ${pct(s.aave.apr)} APR must cover ~$${fmt(roundTrip, 4)} round-trip gas`;
+  if (min > max) return { reason: `${be}: needs at least $${fmt(min, 2)}, only $${max.toFixed(2)} above ${targetWhat}`, verdict: "not worth it" };
+  return { min, max, basis: `${be}; keeps ${targetWhat}; max $${l.aaveMaxDepositUsd} per deposit` };
+}
+
+/** USD aave_withdraw accepts right now: only below 60 days of spend, back to 90 days, capped by the Aave balance. */
+export function allowedAaveWithdraw(s: AgentState, l: Limits = DEFAULT_LIMITS): ActionAllowance {
+  if (!s.aave) return notAllowed("Aave reserve unknown");
+  if (!s.aave.flags.active) return notAllowed("Aave USDC reserve is not active");
+  if (s.aave.flags.paused) return notAllowed("Aave USDC reserve is paused");
+  const b = basePrecheck(s, l, [AAVE_GAS.withdraw], "withdraw");
+  if ("reason" in b) return b;
+  if (s.aave.valueUsd < 0.01) return { reason: "nothing supplied to Aave", verdict: "not needed" };
+  const recent = intervalCheck(s, s.counters.lastAaveWithdrawAt, l.aaveIntervalMs, "Aave withdraw");
+  if (recent) return recent;
+  const low = runwayTarget(s, l.aaveWithdrawRunwayDays);
+  if (b.usdc >= low) {
+    return { reason: `Base USDC ${fmt(b.usdc, 2)} >= $${fmt(low, 2)} (${l.aaveWithdrawRunwayDays} days of spend, at least the $${BASE_USDC_FLOOR_USD} floor)`, verdict: "not needed" };
+  }
+  const target = runwayTarget(s, l.aaveDepositRunwayDays);
+  const max = Math.min(ceil2(target - b.usdc), ceil2(s.aave.valueUsd));
+  return { min: 0.01, max, basis: `Base USDC ${fmt(b.usdc, 2)} < $${fmt(low, 2)}: back to $${fmt(target, 2)} (${l.aaveDepositRunwayDays} days of spend), capped by the $${fmt(s.aave.valueUsd, 2)} in Aave` };
+}
+
+/** USD swap_usdc_to_eth accepts right now: only while Base ETH is worth less than $0.25, $0.10 to min($1, Base USDC). */
+export function allowedEthSwap(s: AgentState, l: Limits = DEFAULT_LIMITS): ActionAllowance {
+  if (s.base?.eth != null && s.ethUsd !== null && s.base.eth * s.ethUsd >= l.ethSwapBelowUsd) {
+    return { reason: `Base ETH worth $${fmt(s.base.eth * s.ethUsd, 4)} >= $${l.ethSwapBelowUsd}`, verdict: "not needed" };
+  }
+  const b = basePrecheck(s, l, [ETH_SWAP_GAS.approve, ETH_SWAP_GAS.swap], "approve + swap");
+  if ("reason" in b) return b;
+  const recent = intervalCheck(s, s.counters.lastEthSwapAt, l.ethSwapIntervalMs, "ETH swap");
+  if (recent) return recent;
+  const max = floor2(Math.min(l.ethSwapMaxUsd, b.usdc));
+  if (max < ETH_SWAP_MIN_USD) return notAllowed(`Base USDC ${fmt(b.usdc, 4)} is below the $${ETH_SWAP_MIN_USD} minimum swap`);
+  return { min: ETH_SWAP_MIN_USD, max, basis: `Base ETH worth $${fmt(b.ethValue, 4)} < $${l.ethSwapBelowUsd}, max $${l.ethSwapMaxUsd} per swap, one per ${l.ethSwapIntervalMs / 3600_000} h` };
+}
+
+/** USDC (the USDC side) saucerswap_add_liquidity accepts right now; HBAR of the same value goes in with it. */
+export function allowedLpAdd(s: AgentState, l: Limits = DEFAULT_LIMITS): ActionAllowance {
+  if (!s.hedera) return notAllowed("Hedera balances unknown");
+  if (!s.lp) return notAllowed("LP position unknown");
+  const cl = s.prices.chainlinkHbarUsd;
+  if (cl === null) return notAllowed("no fresh Chainlink HBAR/USD price");
+  const px = s.lp.pairHbarUsd;
+  const dev = Math.abs(px - cl) / cl;
+  if (dev > l.maxPriceDeviation) return notAllowed(`V1 pair ${fmt(px, 5)} vs Chainlink ${fmt(cl, 5)} deviates ${fmt(dev * 100, 2)}% > ${l.maxPriceDeviation * 100}%`);
+  const addFee = s.fees.lp_add.hbar;
+  const usdcRoom = floor2(s.hedera.usdc - l.lpUsdcReserve);
+  if (usdcRoom <= 0) return notAllowed(`${fmt(s.hedera.usdc, 2)} USDC on Hedera leaves nothing above the ${l.lpUsdcReserve} USDC reserve`);
+  const hbarRoom = s.hedera.hbar - addFee - l.minHbarReserve;
+  if (hbarRoom <= 0) return notAllowed(`${fmt(s.hedera.hbar, 2)} HBAR leaves nothing above the ${l.minHbarReserve} HBAR reserve after the ~${fmt(addFee, 3)} HBAR fee`);
+  const max = Math.min(l.lpMaxUsd, usdcRoom, floor2(hbarRoom * px));
+  const gasUsd = (addFee + s.fees.lp_remove.hbar) * cl;
+  // Both sides earn fees: a position of `usd` USDC is worth 2 * usd.
+  const yieldPerUsd = (l.lpFeeApr * LP_YIELD_DAYS * 2) / 365;
+  const min = ceil2((l.lpYieldToGas * gasUsd) / yieldPerUsd);
+  const why = `${LP_YIELD_DAYS}-day fees at ${pct(l.lpFeeApr)} APR must reach ${l.lpYieldToGas}x the ~$${fmt(gasUsd, 3)} add + remove gas`;
+  if (min > max) return { reason: `${why}: needs at least ${fmt(min, 2)} USDC, at most ${max.toFixed(2)} USDC available`, verdict: "not worth it" };
+  return { min, max, basis: `${why}; reserves ${l.lpUsdcReserve} USDC and ${l.minHbarReserve} HBAR; max $${l.lpMaxUsd}` };
+}
+
+/** Share of the LP tokens saucerswap_remove_liquidity accepts right now. */
+export function allowedLpRemove(s: AgentState, l: Limits = DEFAULT_LIMITS): ActionAllowance {
+  if (!s.lp) return notAllowed("LP position unknown");
+  if (!s.hedera) return notAllowed("Hedera balances unknown");
+  if (BigInt(s.lp.lpAtomic) <= 0n) return notAllowed("no LP position");
+  const fee = s.fees.lp_remove.hbar;
+  if (s.hedera.hbar < fee) return notAllowed(`fee ~${fmt(fee, 3)} HBAR exceeds the ${fmt(s.hedera.hbar, 4)} HBAR on the account`);
+  return { min: 0.01, max: 1, basis: `position ${fmt(s.lp.usdc, 2)} USDC + ${fmt(s.lp.hbar, 2)} HBAR (~$${fmt(s.lp.valueUsd, 2)}, basis $${fmt(s.lp.basisUsd, 2)})` };
+}
+
 /** "allowed now for A to B unit (basis)" or "<verdict> now: <reason>"; shared by the state text and guard rejections. */
 export function allowanceText(a: ActionAllowance, unit: string): string {
   return "reason" in a ? `${a.verdict} now: ${a.reason}` : `allowed now for ${a.min.toFixed(2)} to ${a.max.toFixed(2)} ${unit} (${a.basis})`;
 }
 
 
+function rangeCheck(v: number, al: ActionAllowance, unit: string): GuardResult {
+  if (!(Number.isFinite(v) && v > 0)) return no("amount must be positive");
+  if ("reason" in al) return no(al.reason);
+  if (v >= al.min && v <= al.max) return { ok: true };
+  const why = v < al.min ? `${fmt(v, 4)} ${unit} is below the ${al.min.toFixed(2)} ${unit} minimum` : `${fmt(v, 4)} ${unit} exceeds the ${al.max.toFixed(2)} ${unit} maximum`;
+  return no(`${why}; ${allowanceText(al, unit)}`);
+}
 
 export function checkAction(a: Action, s: AgentState, l: Limits = DEFAULT_LIMITS, now = Date.now()): GuardResult {
   switch (a.type) {
@@ -222,6 +394,16 @@ export function checkAction(a: Action, s: AgentState, l: Limits = DEFAULT_LIMITS
       else why = `only ${fmt(s.hedera!.usdc, 6)} USDC on Hedera`;
       return no(`${why}; ${allowanceText(al, "USDC")}`);
     }
+    case "aave_supply":
+      return rangeCheck(a.usd, allowedAaveDeposit(s, l), "USD");
+    case "aave_withdraw":
+      return rangeCheck(a.usd, allowedAaveWithdraw(s, l), "USD");
+    case "swap_usdc_to_eth":
+      return rangeCheck(a.usd, allowedEthSwap(s, l), "USD");
+    case "saucerswap_add_liquidity":
+      return rangeCheck(a.usd, allowedLpAdd(s, l), "USDC");
+    case "saucerswap_remove_liquidity":
+      return rangeCheck(a.share, allowedLpRemove(s, l), "share");
     case "bridge_to_base": {
       if (!(Number.isFinite(a.usdc) && a.usdc > 0)) return no("amount must be positive");
       const al = allowedBridgeToBase(s, l);

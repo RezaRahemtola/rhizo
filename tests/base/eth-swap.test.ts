@@ -189,6 +189,13 @@ describe("eth swap executor", () => {
     expect(rows("swap")[0]!.amount).toBe("0.000249376558603491");
   });
 
+  it("throws and books no swap when the balance delta shows no ETH received", async () => {
+    chain.emitLogs = false;
+    chain.out = 0n;
+    await expect(make().swap(0.5)).rejects.toThrow(/delivered 0 ETH/);
+    expect(rows("swap")).toHaveLength(0);
+  });
+
   it("waits again on the same hash when a receipt wait throws", async () => {
     chain.receiptFailures = 1;
     await make().swap(0.5);

@@ -157,6 +157,7 @@ export function createEthSwapExecutor(d: EthSwapExecutorDeps): EthSwapExecutor {
       throw e;
     }
     const out = await ethReceived(res.logs, before, res.feeWei);
+    if (out <= 0n) throw new Error(`swap tx ${res.hash} delivered ${formatEther(out)} ETH`);
     const eth = formatEther(out);
     const note = `${o.auto ? "auto top-up" : "Uniswap v3 USDC->ETH"} ${formatUsdc(amount)} USDC -> ${eth} ETH; quote ${implied.toFixed(2)} USD/ETH, Chainlink ${ethUsd.toFixed(2)}, min out ${minWei}`;
     insertEntry(db, {

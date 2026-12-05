@@ -8,7 +8,7 @@ import {
 const word = (n: bigint | number | string) => encodeAbiParameters([{ type: "uint256" }], [BigInt(n)]).slice(2);
 const addr = (id: string) => `0x${longZero(id).slice(2).padStart(64, "0")}`;
 
-function fake(env: "testnet" | "mainnet", token0: string, reserves: [bigint, bigint], opts: { lpToken?: string; supply?: string; accountTokens?: any[] } = {}) {
+function fake(env: "testnet" | "mainnet", token0: string, reserves: [bigint, bigint], opts: { lpToken?: string; supply?: string | null; accountTokens?: any[] } = {}) {
   const cfg = SAUCER_V1[env];
   const fetchImpl: typeof fetch = async (url, init) => {
     const u = String(url);
@@ -19,7 +19,7 @@ function fake(env: "testnet" | "mainnet", token0: string, reserves: [bigint, big
       if (data.startsWith("0x0dfe1681")) return json({ result: addr(token0) });
       if (data.startsWith("0x5fcbd285")) return json({ result: addr(opts.lpToken ?? cfg.lpToken) });
     }
-    if (u.includes(`/api/v1/tokens/${cfg.lpToken}`)) return json({ total_supply: opts.supply ?? "1000000000" });
+    if (u.includes(`/api/v1/tokens/${cfg.lpToken}`)) return json(opts.supply === null ? {} : { total_supply: opts.supply ?? "1000000000" });
     if (u.includes("/api/v1/accounts/") && u.includes("/tokens")) return json({ tokens: opts.accountTokens ?? [] });
     return new Response("{}", { status: 404 });
   };
@@ -44,6 +44,10 @@ describe("saucerswap v1 pair", () => {
     expect(pairHbarUsd(p)).toBeCloseTo(0.045, 3);
     expect(hbarForUsdc(1_000_000n, p)).toBeGreaterThan(2_222_000_000n);
     expect(hbarForUsdc(1_000_000n, p)).toBeLessThan(2_222_400_000n);
+  });
+
+  it("throws when the LP token read has no total supply", async () => {
+    await expect(readPair("mainnet", fake("mainnet", SAUCER_V1.mainnet.usdc, [1n, 1n], { supply: null }))).rejects.toThrow(/total supply/);
   });
 
   it("throws on unknown token0 and on an unpinned lpToken", async () => {

@@ -190,7 +190,7 @@ describe("per-network counters", () => {
     insertEntry(db, { ts: t, env: "mainnet", kind: "revenue", chain: "hedera", asset: "USDC", amount: "1", usdValue: 1 });
     const s = await observe(deps({ env: "testnet", readPool: undefined, readBase: undefined, quoteBridgeFee: undefined }));
     expect(s.env).toBe("testnet");
-    expect(s.counters).toEqual({ swapsToday: 0, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: null });
+    expect(s.counters).toEqual({ swapsToday: 0, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: null, lastAaveSupplyAt: null, lastAaveWithdrawAt: null, lastEthSwapAt: null });
     expect(s.pnl24h.revenueUsd).toBe(0);
     expect(s.bridge).toBeNull();
     expect(s.prices.saucerHbarUsd).toBeNull();

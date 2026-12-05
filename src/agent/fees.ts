@@ -1,5 +1,7 @@
-export type FeeAction = "swap_hbar_to_usdc" | "swap_usdc_to_hbar" | "bridge_to_base";
-export const FEE_ACTIONS: FeeAction[] = ["swap_hbar_to_usdc", "swap_usdc_to_hbar", "bridge_to_base"];
+export type FeeAction = "swap_hbar_to_usdc" | "swap_usdc_to_hbar" | "bridge_to_base" | "lp_add" | "lp_remove";
+export const FEE_ACTIONS: FeeAction[] = ["swap_hbar_to_usdc", "swap_usdc_to_hbar", "bridge_to_base", "lp_add", "lp_remove"];
+/** LP calls need a live allowance and position, so their gas is never simulated. */
+const SIMULATED: ReadonlySet<FeeAction> = new Set(["swap_hbar_to_usdc", "swap_usdc_to_hbar", "bridge_to_base"]);
 
 export type FeeEstimate = {
   /** Expected Hedera fee of the action in HBAR: gas plus the companion USDC approve. Excludes the bridge's native fee. */
@@ -13,13 +15,20 @@ export type ActionFees = { gasPriceTinybar: number; approveHbar: number } & Reco
 /**
  * Used when neither a simulation nor a measured execution is available. HBAR -> USDC: 179,708 gas measured on mainnet.
  * USDC -> HBAR: 898,204 gas measured. Bridge: successful EtaBridge bridgeTokens calls on mainnet used 318,908-330,744 gas.
+ * LP add: SaucerSwap V1 documented gas 240k; LP remove: an estimate (its documented gas limit is 2.8M).
  */
-export const DEFAULT_GAS: Record<FeeAction, number> = { swap_hbar_to_usdc: 180_000, swap_usdc_to_hbar: 900_000, bridge_to_base: 330_000 };
+export const DEFAULT_GAS: Record<FeeAction, number> = {
+  swap_hbar_to_usdc: 180_000,
+  swap_usdc_to_hbar: 900_000,
+  bridge_to_base: 330_000,
+  lp_add: 240_000,
+  lp_remove: 300_000,
+};
 export const DEFAULT_GAS_PRICE_TINYBAR = 181;
 export const DEFAULT_APPROVE_FEE_HBAR = 1.06;
 
-/** Actions that send an exact USDC allowance approve before the contract call. */
-const NEEDS_APPROVE: Record<FeeAction, boolean> = { swap_hbar_to_usdc: false, swap_usdc_to_hbar: true, bridge_to_base: true };
+/** Actions that send an exact token allowance approve (USDC, or the LP token to remove) before the contract call. */
+const NEEDS_APPROVE: Record<FeeAction, boolean> = { swap_hbar_to_usdc: false, swap_usdc_to_hbar: true, bridge_to_base: true, lp_add: true, lp_remove: true };
 
 export type FeeDeps = {
   gasPriceTinybar?: () => Promise<number>;
@@ -48,7 +57,7 @@ function build(gasPriceTinybar: number, approveHbar: number, gas: Record<FeeActi
     ...gas[a],
     hbar: Math.round(((gas[a].gas * gasPriceTinybar) / 1e8 + (NEEDS_APPROVE[a] ? approveHbar : 0)) * 1e6) / 1e6,
   });
-  return { gasPriceTinybar, approveHbar, swap_hbar_to_usdc: est("swap_hbar_to_usdc"), swap_usdc_to_hbar: est("swap_usdc_to_hbar"), bridge_to_base: est("bridge_to_base") };
+  return { gasPriceTinybar, approveHbar, ...(Object.fromEntries(FEE_ACTIONS.map((a) => [a, est(a)])) as Record<FeeAction, FeeEstimate>) };
 }
 
 export function defaultActionFees(): ActionFees {
@@ -61,7 +70,7 @@ export async function estimateActionFees(d: FeeDeps, errors: string[] = []): Pro
   const [price, approve, ...sims] = await Promise.all([
     attempt("gas price", d.gasPriceTinybar, errors),
     attempt("approve fee", d.approveFeeHbar, errors),
-    ...FEE_ACTIONS.map((a) => attempt(`${a} gas simulation`, d.simulateGas && (() => d.simulateGas!(a)), errors)),
+    ...FEE_ACTIONS.map((a) => attempt(`${a} gas simulation`, SIMULATED.has(a) ? d.simulateGas && (() => d.simulateGas!(a)) : undefined, errors)),
   ]);
   const gas = {} as Record<FeeAction, Omit<FeeEstimate, "hbar">>;
   FEE_ACTIONS.forEach((a, i) => {

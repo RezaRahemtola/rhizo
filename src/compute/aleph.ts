@@ -79,6 +79,8 @@ export async function buyCredits(usd: number, deps: { paidFetch: PaidFetch; url:
 
 /** Largest single order. */
 export const CREDIT_MAX_USD = 5;
+/** Base USDC that compute credit purchases never touch: it pays inference upstreams. */
+export const CREDIT_FLOAT_FLOOR_ATOMIC = 1_000_000n;
 const MIN_FEE_ATOMIC = 3_000n;
 
 /** USDC atomic price of a USD credit amount: usd + max(5% of usd, $0.003), rounded up. */

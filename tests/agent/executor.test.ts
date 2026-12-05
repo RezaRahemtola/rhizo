@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { decodeFunctionData, encodeFunctionResult, getAddress } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, getAddress } from "viem";
 import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
-import { createTreasuryExecutor, type HederaOps, type TreasuryDeps } from "../../src/agent/tools.js";
+import { createTreasuryExecutor, runBaseDefi, type BaseDefi, type HederaOps, type TreasuryDeps } from "../../src/agent/tools.js";
+import { lpBasisUsd } from "../../src/db/defi.js";
+import { longZero } from "../../src/treasury/mirror.js";
+import { ROUTER_V1_ABI, SAUCER_V1 } from "../../src/treasury/saucerswap-v1.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { insertEntry, listEntries } from "../../src/db/ledger.js";
 import { lastGasUsed } from "../../src/db/gas.js";
@@ -43,6 +46,7 @@ function setup(opts: { hbar?: number; usdcAtomic?: bigint; simFails?: boolean; e
   }) as unknown as typeof fetch;
   const ops: HederaOps = {
     stake: async (n) => (events.push(`stake:${n}`), "0.0.1@1.1"),
+    associateToken: async (t) => (events.push(`associate:${t}`), "0.0.1@4.4"),
     approveToken: async (token, spender, amount) => (events.push(`approve:${token}:${spender}:${amount}`), "0.0.1@2.2"),
     contractExecute: async (p) => {
       events.push(`execute:${p.contractId}:${p.payableTinybar ?? "-"}`);
@@ -143,5 +147,179 @@ describe("bridge to Base", () => {
     await expect(setup({ hbar: 66 })(bridge, { decisionId: 1 })).rejects.toThrow(/reserve is 5 HBAR/);
     await expect(setup({ usdcAtomic: 1_000_000n })(bridge, { decisionId: 1 })).rejects.toThrow(/only 1\.000000 USDC/);
     expect(events.filter((e) => e.startsWith("approve") || e.startsWith("execute"))).toEqual([]);
+  });
+});
+
+describe("SaucerSwap V1 LP", () => {
+  const V1 = SAUCER_V1.mainnet;
+  const word = (n: bigint | number) => encodeAbiParameters([{ type: "uint256" }], [BigInt(n)]).slice(2);
+  const addr = (id: string) => `0x${longZero(id).slice(2).padStart(64, "0")}`;
+  // 1000 USDC / 20000 HBAR: 0.05 USD per HBAR; 1e9 LP tokens.
+  const RES_USDC = 1_000_000_000n;
+  const RES_TINYBAR = 2_000_000_000_000n;
+  const SUPPLY = 1_000_000_000n;
+
+  function lpSetup(o: { lpHeld?: bigint; price?: number; executeFails?: boolean } = {}) {
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      const json = (b: unknown) => new Response(JSON.stringify(b));
+      if (u.endsWith("/api/v1/contracts/call")) {
+        const body = JSON.parse(String(init?.body));
+        if (body.to === longZero(V1.pair)) {
+          if (body.data.startsWith("0x0902f1ac")) return json({ result: `0x${word(RES_USDC)}${word(RES_TINYBAR)}${word(1)}` });
+          if (body.data.startsWith("0x0dfe1681")) return json({ result: addr(V1.usdc) });
+          if (body.data.startsWith("0x5fcbd285")) return json({ result: addr(V1.lpToken) });
+        }
+        if (body.estimate) return (events.push("estimate"), json({ result: "0x493e0" }));
+        events.push("simulate");
+        simBodies.push(body);
+        return json({ result: "0x" });
+      }
+      if (u.includes(`/api/v1/tokens/${V1.lpToken}`)) return json({ total_supply: SUPPLY.toString() });
+      if (u.includes("/api/v1/accounts/0.0.1/tokens")) {
+        return json({ tokens: o.lpHeld === undefined ? [] : [{ token_id: V1.lpToken, balance: Number(o.lpHeld) }] });
+      }
+      if (u.includes("/api/v1/accounts/0.0.1")) {
+        return json({ evm_address: EVM, balance: { balance: 500 * 1e8, tokens: [{ token_id: V1.usdc, balance: 50_000_000 }] } });
+      }
+      return new Response("{}", { status: 404 });
+    }) as unknown as typeof fetch;
+    const ops: HederaOps = {
+      stake: async () => "x",
+      associateToken: async (t) => (events.push(`associate:${t}`), "0.0.1@4.4"),
+      approveToken: async (token, spender, amount) => (events.push(`approve:${token}:${spender}:${amount}`), "0.0.1@2.2"),
+      contractExecute: async (p) => {
+        events.push(`execute:${p.contractId}:${p.payableTinybar ?? "-"}`);
+        if (o.executeFails) throw new Error("CONTRACT_REVERT_EXECUTED");
+        const fn = decodeFunctionData({ abi: ROUTER_V1_ABI, data: p.data }).functionName;
+        const result =
+          fn === "addLiquidityETH"
+            ? encodeFunctionResult({ abi: ROUTER_V1_ABI, functionName: "addLiquidityETH", result: [10_000_000n, 20_000_000_000n, 10_000_000n] })
+            : encodeFunctionResult({ abi: ROUTER_V1_ABI, functionName: "removeLiquidityETH", result: [5_100_000n, 10_000_000_000n] });
+        return { txId: "0.0.1@3.3", result, gasUsed: fn === "addLiquidityETH" ? 230_000 : 280_000 };
+      },
+    };
+    return createTreasuryExecutor({
+      db,
+      env: "mainnet",
+      ops,
+      account: "0.0.1",
+      chainlink: async () => ({ price: o.price ?? 0.05, updatedAt: 0 }),
+      limits: DEFAULT_LIMITS,
+      mirror: { fetchImpl },
+      log: () => {},
+    });
+  }
+  const rows = () => listEntries(db, "mainnet", 20, 0).reverse();
+
+  it("lpAdd approves exact USDC, pays ratio-matched HBAR, books two transfers", async () => {
+    const out = await lpSetup()({ type: "saucerswap_add_liquidity", usd: 10, reason: "" }, { decisionId: 4 });
+    expect(events).toEqual([`associate:${V1.lpToken}`, `approve:${V1.usdc}:${V1.router}:10000000`, "simulate", "estimate", `execute:${V1.router}:20000000000`]);
+    expect(simBodies[0]).toMatchObject({ from: EVM, to: longZero(V1.router), value: 20_000_000_000 });
+    const call = decodeFunctionData({ abi: ROUTER_V1_ABI, data: simBodies[0].data });
+    expect(call.functionName).toBe("addLiquidityETH");
+    expect(call.args.slice(1, 4)).toEqual([10_000_000n, 9_900_000n, 19_800_000_000n]);
+    const [usdc, hbar] = rows();
+    expect(usdc).toMatchObject({ kind: "transfer", chain: "hedera", asset: "USDC", amount: "-10.000000", usdValue: -10, counterparty: V1.pair, decisionId: 4 });
+    expect(hbar).toMatchObject({ kind: "transfer", chain: "hedera", asset: "HBAR", amount: "-200.00000000", counterparty: V1.pair });
+    expect(hbar!.usdValue).toBeCloseTo(-10, 6);
+    expect(usdc!.note).toMatch(/10000000 LP/);
+    expect(lpBasisUsd(db, "mainnet", V1.pair)).toBeCloseTo(20, 6);
+    expect(lastGasUsed(db, "lp_add")).toBe(230_000);
+    expect(out).toMatch(/0\.0\.1@3\.3/);
+  });
+
+  it("lpAdd skips the association when the LP token is already associated", async () => {
+    await lpSetup({ lpHeld: 0n })({ type: "saucerswap_add_liquidity", usd: 10, reason: "" }, { decisionId: 4 });
+    expect(events.filter((e) => e.startsWith("associate"))).toEqual([]);
+  });
+
+  it("lpAdd refuses when pair price deviates >2% from Chainlink", async () => {
+    await expect(lpSetup({ price: 0.052 })({ type: "saucerswap_add_liquidity", usd: 10, reason: "" }, { decisionId: 1 })).rejects.toThrow(/deviates/);
+    expect(events).toEqual([]);
+  });
+
+  it("lpAdd revokes the USDC allowance when the call fails", async () => {
+    await expect(lpSetup({ lpHeld: 0n, executeFails: true })({ type: "saucerswap_add_liquidity", usd: 10, reason: "" }, { decisionId: 1 })).rejects.toThrow();
+    expect(events.at(-1)).toBe(`approve:${V1.usdc}:${V1.router}:0`);
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("lpRemove approves exact LP, books transfers at basis and signed yield", async () => {
+    const basis = (asset: string, amount: string) =>
+      insertEntry(db, { env: "mainnet", kind: "transfer", chain: "hedera", asset, amount, usdValue: -10, counterparty: V1.pair });
+    basis("USDC", "-10.000000");
+    basis("HBAR", "-200.00000000");
+    // 1% of the pair: 10 USDC + 200 HBAR; half of it is 5 USDC + 100 HBAR.
+    await lpSetup({ lpHeld: 10_000_000n })({ type: "saucerswap_remove_liquidity", share: 0.5, reason: "" }, { decisionId: 5 });
+    expect(events).toEqual([`approve:${V1.lpToken}:${V1.router}:5000000`, "simulate", "estimate", `execute:${V1.router}:-`]);
+    const call = decodeFunctionData({ abi: ROUTER_V1_ABI, data: simBodies[0].data });
+    expect(call.functionName).toBe("removeLiquidityETH");
+    expect(call.args.slice(1, 4)).toEqual([5_000_000n, 4_950_000n, 9_900_000_000n]);
+    const added = rows().slice(2);
+    const transfers = added.filter((r) => r.kind === "transfer");
+    expect(transfers.map((r) => [r.asset, r.amount])).toEqual([
+      ["USDC", "5.100000"],
+      ["HBAR", "100.00000000"],
+    ]);
+    expect(transfers.reduce((t, r) => t + r.usdValue, 0)).toBeCloseTo(10, 6);
+    const y = added.find((r) => r.kind === "yield")!;
+    expect(y).toMatchObject({ chain: "hedera", counterparty: V1.pair, decisionId: 5 });
+    expect(y.usdValue).toBeCloseTo(0.1, 6);
+    expect(lpBasisUsd(db, "mainnet", V1.pair)).toBeCloseTo(10, 6);
+    expect(lastGasUsed(db, "lp_remove")).toBe(280_000);
+  });
+
+  it("lpRemove books a negative yield when the position lost value", async () => {
+    insertEntry(db, { env: "mainnet", kind: "transfer", chain: "hedera", asset: "USDC", amount: "-30.000000", usdValue: -30, counterparty: V1.pair });
+    await lpSetup({ lpHeld: 10_000_000n })({ type: "saucerswap_remove_liquidity", share: 1, reason: "" }, { decisionId: 5 });
+    expect(events[0]).toBe(`approve:${V1.lpToken}:${V1.router}:10000000`);
+    // Out 5.1 USDC + 100 HBAR = 10.1 USD against a 30 USD basis.
+    expect(rows().find((r) => r.kind === "yield")!.usdValue).toBeCloseTo(-19.9, 6);
+    expect(lpBasisUsd(db, "mainnet", V1.pair)).toBeCloseTo(0, 6);
+  });
+
+  it("lpRemove revokes the LP allowance on failure and refuses without a position", async () => {
+    await expect(lpSetup({ lpHeld: 10_000_000n, executeFails: true })({ type: "saucerswap_remove_liquidity", share: 1, reason: "" }, { decisionId: 1 })).rejects.toThrow();
+    expect(events.at(-1)).toBe(`approve:${V1.lpToken}:${V1.router}:0`);
+    events = [];
+    await expect(lpSetup({ lpHeld: 0n })({ type: "saucerswap_remove_liquidity", share: 1, reason: "" }, { decisionId: 1 })).rejects.toThrow(/no LP/);
+    expect(events).toEqual([]);
+  });
+});
+
+describe("Base DeFi routing", () => {
+  const fakeDefi = (): BaseDefi =>
+    ({
+      aave: {
+        supply: async (usd: number, id?: number) => (events.push(`supply:${usd}:${id}`), "supplied"),
+        withdraw: async (usd: number | "all", o?: { decisionId?: number }) => (events.push(`withdraw:${usd}:${o?.decisionId}`), "withdrew"),
+      },
+      ethSwap: { swap: async (usd: number, o?: { decisionId?: number }) => (events.push(`eth:${usd}:${o?.decisionId}`), "swapped") },
+    }) as BaseDefi;
+
+  it("runBaseDefi routes the three Base actions and ignores the rest", async () => {
+    const d = fakeDefi();
+    expect(await runBaseDefi({ type: "aave_supply", usd: 10, reason: "" }, d, 1)).toBe("supplied");
+    expect(await runBaseDefi({ type: "aave_withdraw", usd: 2, reason: "" }, d, 2)).toBe("withdrew");
+    expect(await runBaseDefi({ type: "swap_usdc_to_eth", usd: 1, reason: "" }, d, 3)).toBe("swapped");
+    expect(runBaseDefi({ type: "hold", reason: "" }, d, 4)).toBeUndefined();
+    expect(events).toEqual(["supply:10:1", "withdraw:2:2", "eth:1:3"]);
+  });
+
+  it("the treasury executor routes Base actions to baseDefi", async () => {
+    const exec = createTreasuryExecutor({ db, env: "mainnet", ops: {} as HederaOps, account: "0.0.1", chainlink: async () => ({ price: 0.05, updatedAt: 0 }), limits: DEFAULT_LIMITS, baseDefi: fakeDefi(), log: () => {} });
+    expect(await exec({ type: "aave_supply", usd: 10, reason: "" }, { decisionId: 8 })).toBe("supplied");
+  });
+
+  it("Base actions throw when baseDefi is absent", async () => {
+    const exec = setup();
+    for (const a of [
+      { type: "aave_supply" as const, usd: 10, reason: "" },
+      { type: "aave_withdraw" as const, usd: 10, reason: "" },
+      { type: "swap_usdc_to_eth" as const, usd: 1, reason: "" },
+    ]) {
+      await expect(exec(a, { decisionId: 1 })).rejects.toThrow(/Base DeFi is not configured/);
+    }
   });
 });
