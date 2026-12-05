@@ -9,7 +9,7 @@ import { BASE_USDC } from "./balance.js";
  * agent, amount == cost, to == payTo), never on the tx sender: Permit2 or a facilitator may submit it.
  * Database only: the sale was already published to HCS once with its cost.
  */
-const TRANSFER = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
+export const TRANSFER = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
 
 const MIN_AGE_MS = 60_000;
 const MATCH_WINDOW_MS = 30 * 60_000;
@@ -23,13 +23,16 @@ const START_MARGIN_MS = 10 * 60_000;
 // behind the head so a transfer missed once is still found. Stored transfers are deduplicated.
 const RESCAN_MS = 60 * 60_000;
 const MAX_BACKOFF_MS = 30 * 60_000;
+const MIN_RANGE = 50;
 
-type TransferLog = {
+export type TransferLog = {
   blockNumber: bigint | null;
   transactionHash: `0x${string}` | null;
   logIndex: number | null;
-  args: { to?: `0x${string}`; value?: bigint };
+  args: { from?: `0x${string}`; to?: `0x${string}`; value?: bigint };
 };
+
+export type TransferFilter = { from?: `0x${string}`; to?: `0x${string}` };
 
 export type LinkerClient = {
   getBlockNumber: () => Promise<bigint>;
@@ -37,11 +40,71 @@ export type LinkerClient = {
   getLogs: (a: {
     address: `0x${string}`;
     event: typeof TRANSFER;
-    args: { from: `0x${string}` };
+    args: TransferFilter;
     fromBlock: bigint;
     toBlock: bigint;
   }) => Promise<TransferLog[]>;
 };
+
+export async function measureBlockMs(client: LinkerClient, head: number): Promise<number> {
+  try {
+    const [a, b] = await Promise.all([
+      client.getBlock({ blockNumber: BigInt(head - BLOCK_SAMPLE) }),
+      client.getBlock({ blockNumber: BigInt(head) }),
+    ]);
+    const ms = (Number(b.timestamp - a.timestamp) * 1000) / BLOCK_SAMPLE;
+    return ms > 0 ? ms : FALLBACK_BLOCK_MS;
+  } catch {
+    return FALLBACK_BLOCK_MS;
+  }
+}
+
+/** First block of a pass that resumes at `cursor`: never later than RESCAN_MS behind the head. */
+export function resumeBlock(cursor: number, head: number, blockMs: number): number {
+  return Math.max(0, Math.min(cursor, head - Math.ceil(RESCAN_MS / blockMs)));
+}
+
+/** Logs of one block range, with each log's block time in ms. */
+export type TransferChunk = { logs: (TransferLog & { tsMs: number })[]; toBlock: number };
+
+/**
+ * Reads Base USDC Transfer logs matching any of `filters` over [from, head], in ranges of at most maxRange
+ * blocks and at most maxRequests ranges per call. The range halves (down to MIN_RANGE) on a failed request,
+ * which is rethrown. `onChunk` runs once per range, in block order, before the next request: committing the
+ * rows and the cursor there keeps a failure from skipping or double counting. Returns the next unread block.
+ */
+export function createTransferScanner(client: LinkerClient, maxRange = 5000) {
+  let range = maxRange;
+  return async function scan(o: {
+    filters: TransferFilter[];
+    from: number;
+    head: number;
+    maxRequests: number;
+    onChunk: (c: TransferChunk) => void;
+  }): Promise<number> {
+    let from = o.from;
+    for (let i = 0; i < o.maxRequests && from <= o.head; i++) {
+      const to = Math.min(o.head, from + range - 1);
+      const logs: TransferLog[] = [];
+      try {
+        for (const args of o.filters) {
+          logs.push(...(await client.getLogs({ address: BASE_USDC, event: TRANSFER, args, fromBlock: BigInt(from), toBlock: BigInt(to) })));
+        }
+      } catch (err) {
+        range = Math.max(MIN_RANGE, Math.floor(range / 2));
+        throw err;
+      }
+      const blockTs = new Map<bigint, number>();
+      for (const l of logs) {
+        if (l.blockNumber == null || blockTs.has(l.blockNumber)) continue;
+        blockTs.set(l.blockNumber, Number((await client.getBlock({ blockNumber: l.blockNumber })).timestamp) * 1000);
+      }
+      o.onChunk({ logs: logs.flatMap((l) => (l.blockNumber == null ? [] : [{ ...l, tsMs: blockTs.get(l.blockNumber)! }])), toBlock: to });
+      from = to + 1;
+    }
+    return from;
+  };
+}
 
 export type LinkerDeps = {
   db: Db;
@@ -63,10 +126,8 @@ const toAtomic = (decimal: string) => BigInt(decimal.replace(".", ""));
 export function createUpstreamLinker(deps: LinkerDeps) {
   const { db, publicClient } = deps;
   const now = deps.now ?? Date.now;
-  const address = deps.address.toLowerCase();
   const maxRequests = deps.maxRequests ?? 20;
-  let range = deps.maxRange ?? 5000;
-  const minRange = 50;
+  const scan = createTransferScanner(publicClient, deps.maxRange ?? 5000);
   let failures = 0;
   let blockedUntil = 0;
   let running = false;
@@ -91,25 +152,12 @@ export function createUpstreamLinker(deps: LinkerDeps) {
     `INSERT OR IGNORE INTO base_transfers (tx_hash, log_index, block, ts, to_addr, amount) VALUES (?, ?, ?, ?, ?, ?)`,
   );
 
-  async function measureBlockMs(head: number): Promise<number> {
-    try {
-      const [a, b] = await Promise.all([
-        publicClient.getBlock({ blockNumber: BigInt(head - BLOCK_SAMPLE) }),
-        publicClient.getBlock({ blockNumber: BigInt(head) }),
-      ]);
-      const ms = (Number(b.timestamp - a.timestamp) * 1000) / BLOCK_SAMPLE;
-      return ms > 0 ? ms : FALLBACK_BLOCK_MS;
-    } catch {
-      return FALLBACK_BLOCK_MS;
-    }
-  }
-
   /** Reads transfers up to the head; true when the head was reached. */
   async function sync(pending: Sale[]): Promise<boolean> {
     const head = Number(await publicClient.getBlockNumber());
-    const blockMs = await measureBlockMs(head);
+    const blockMs = await measureBlockMs(publicClient, head);
     const cursor = getCursor();
-    let from = cursor === undefined ? undefined : Math.max(0, Math.min(cursor, head - Math.ceil(RESCAN_MS / blockMs)));
+    let from = cursor === undefined ? undefined : resumeBlock(cursor, head, blockMs);
     if (from === undefined) {
       if (pending.length === 0) {
         setCursor.run(head + 1);
@@ -118,36 +166,21 @@ export function createUpstreamLinker(deps: LinkerDeps) {
       const behind = Math.ceil((now() - pending[0]!.ts + START_MARGIN_MS) / blockMs);
       from = Math.max(0, head - behind);
     }
-    for (let i = 0; i < maxRequests && from <= head; i++) {
-      const to = Math.min(head, from + range - 1);
-      let logs;
-      try {
-        logs = await publicClient.getLogs({
-          address: BASE_USDC,
-          event: TRANSFER,
-          args: { from: deps.address },
-          fromBlock: BigInt(from),
-          toBlock: BigInt(to),
-        });
-      } catch (err) {
-        range = Math.max(minRange, Math.floor(range / 2));
-        throw err;
-      }
-      const blockTs = new Map<bigint, number>();
-      for (const l of logs) {
-        if (l.blockNumber == null || blockTs.has(l.blockNumber)) continue;
-        blockTs.set(l.blockNumber, Number((await publicClient.getBlock({ blockNumber: l.blockNumber })).timestamp) * 1000);
-      }
-      db.transaction(() => {
-        for (const l of logs) {
-          if (l.blockNumber == null || l.transactionHash == null || l.logIndex == null || l.args.to == null || l.args.value == null) continue;
-          insertTransfer.run(l.transactionHash.toLowerCase(), l.logIndex, Number(l.blockNumber), blockTs.get(l.blockNumber)!, l.args.to.toLowerCase(), l.args.value.toString());
-        }
-        setCursor.run(to + 1);
-      })();
-      from = to + 1;
-    }
-    return from > head;
+    const next = await scan({
+      filters: [{ from: deps.address }],
+      from,
+      head,
+      maxRequests,
+      onChunk: ({ logs, toBlock }) =>
+        db.transaction(() => {
+          for (const l of logs) {
+            if (l.transactionHash == null || l.logIndex == null || l.args.to == null || l.args.value == null) continue;
+            insertTransfer.run(l.transactionHash.toLowerCase(), l.logIndex, Number(l.blockNumber), l.tsMs, l.args.to.toLowerCase(), l.args.value.toString());
+          }
+          setCursor.run(toBlock + 1);
+        })(),
+    });
+    return next > head;
   }
 
   function match(pending: Sale[], caughtUp: boolean): number {

@@ -1,3 +1,5 @@
+import { createBaseCapitalDetector } from "../base/capital-detect.js";
+import type { LinkerClient } from "../base/upstream-linker.js";
 import type { Config, Env } from "../config.js";
 import { isOwner } from "../db/capital.js";
 import type { Db } from "../db/index.js";
@@ -26,6 +28,8 @@ export type CapitalDetectDeps = {
   /** Caps pages per scan; the cursor lets the next scan continue. */
   maxPages?: number;
   now?: () => number;
+  /** The agent's Base wallet; set only when mainnet is enabled. */
+  base?: { publicClient: LinkerClient; address: `0x${string}` };
 };
 
 type MirrorTx = {
@@ -176,9 +180,13 @@ export async function detectOwnerCapital(deps: CapitalDetectDeps, env: Env, acco
   return recorded;
 }
 
-/** Scans every configured network now and every 5 minutes; failures are logged, never thrown. */
+/** Scans every configured network, and Base when the wallet is set, now and every 5 minutes; failures are logged, never thrown. */
 export function startCapitalDetector(deps: CapitalDetectDeps): () => void {
   if (deps.cfg.ownerAddresses.length === 0) return () => {};
+  const base =
+    deps.base && deps.cfg.enabledNetworks.includes("mainnet")
+      ? createBaseCapitalDetector({ db: deps.db, ...deps.base, ownerAddresses: deps.cfg.ownerAddresses })
+      : undefined;
   let running = false;
   const scan = async () => {
     if (running) return;
@@ -192,6 +200,14 @@ export function startCapitalDetector(deps: CapitalDetectDeps): () => void {
           if (n > 0) console.log(`[capital] ${env}: recorded ${n} owner capital row(s)`);
         } catch (err) {
           console.error(`[capital] ${env} scan failed: ${err instanceof Error ? err.message : "unknown error"}`);
+        }
+      }
+      if (base) {
+        try {
+          const n = await base.run();
+          if (n > 0) console.log(`[capital] base: recorded ${n} owner capital row(s)`);
+        } catch (err) {
+          console.error(`[capital] base scan failed: ${err instanceof Error ? err.message.split("\n")[0] : "unknown error"}`);
         }
       }
     } finally {

@@ -70,6 +70,11 @@ CREATE TABLE IF NOT EXISTS upstream_link_cursor (
   block INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS base_capital_cursor (
+  env TEXT PRIMARY KEY CHECK (env IN ('mainnet')),
+  block INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS base_transfers (
   tx_hash TEXT NOT NULL,
   log_index INTEGER NOT NULL,

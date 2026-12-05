@@ -40,7 +40,8 @@ export function recordCapitalEntries(db: Db, raw: string | undefined): number {
     console.error("[capital] CAPITAL_ENTRIES must be a JSON array; ignored");
     return 0;
   }
-  const exists = db.prepare(`SELECT 1 FROM ledger_entries WHERE env = ? AND tx_id = ? AND asset = ? AND kind = ?`);
+  // Base hashes may be stored in another case by the Base capital detector.
+  const exists = db.prepare(`SELECT 1 FROM ledger_entries WHERE env = ? AND lower(tx_id) = lower(?) AND asset = ? AND kind = ?`);
   let inserted = 0;
   list.forEach((item, i) => {
     try {

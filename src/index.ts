@@ -118,7 +118,7 @@ const agentStops = cfg.agent.enabled
         return stop;
       })
   : [];
-const stopCapitalDetector = startCapitalDetector({ db, cfg });
+const stopCapitalDetector = startCapitalDetector({ db, cfg, base: baseWallet && { publicClient: baseWallet.publicClient, address: baseWallet.address } });
 const stopUpstreamLinker = baseWallet && startUpstreamLinker({ db, publicClient: baseWallet.publicClient, address: baseWallet.address });
 const shutdown = () => {
   for (const stop of agentStops) stop();
