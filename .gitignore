@@ -3,3 +3,5 @@ data/
 .playwright-mcp/
 node_modules/
 dist/
+tee/result*
+tee/deployments/
