@@ -35,6 +35,7 @@ import {
   flowFor,
   modelNetworks,
   hederaPaymentOf,
+  isNumericAccountId,
   networksWithAccount,
   signedPayment,
   takeUpfrontSettlement,
@@ -66,8 +67,8 @@ const CREDIT_RECENT_SPEND_MS = 120_000;
 /** A signed payment that reached LibertAI is refused for this long, beyond its validity window. */
 const CREDIT_USED_PAYMENT_TTL_MS = 10 * 60_000;
 const CREDIT_FAILED = "credit purchase failed, you were not charged";
-/** Credit sales stop while unpaid deliveries booked within CREDIT_LOSS_WINDOW_MS reach this many USD. */
-const CREDIT_UNPAID_LIMIT_USD = 5;
+/** Unpaid deliveries booked within CREDIT_LOSS_WINDOW_MS, plus purchases in flight, plus the order, may not exceed this. */
+const CREDIT_UNPAID_LIMIT_ATOMIC = 5n * BigInt(USDC_ATOMIC_PER_USD);
 const CREDIT_LOSS_WINDOW_MS = 24 * 3600_000;
 
 // Persistence hooks for request rows; omitted in tests that do not need them.
@@ -573,6 +574,8 @@ export function createApp(deps: AppDeps): Express {
   const usedPayments = new Map<string, number>();
   // Payers with an order between its purchase step and both the end of the response and LibertAI's final outcome.
   const busyPayers = new Set<string>();
+  // USD atomic of those orders: each may still become an unpaid delivery, so it counts against the loss limit.
+  let inFlightAtomic = 0n;
   type CreditState = CreditLocals & {
     usdAtomic: bigint;
     release: () => void;
@@ -584,9 +587,15 @@ export function createApp(deps: AppDeps): Express {
   };
   // Without a DB, unpaid deliveries cannot be read: every payer counts as blocked and the breaker as open.
   const payerBlocked = (payer: string) => !deps.db || hasUnpaidDelivery(deps.db, CREDIT_NETWORK, payer);
-  const lossBreakerOpen = () =>
-    !deps.db || unpaidDeliveryUsdSince(deps.db, CREDIT_NETWORK, new Date(Date.now() - CREDIT_LOSS_WINDOW_MS).toISOString()) >= CREDIT_UNPAID_LIMIT_USD;
+  const lossLimitReached = (usdAtomic: bigint) => {
+    if (!deps.db) return true;
+    const booked = unpaidDeliveryUsdSince(deps.db, CREDIT_NETWORK, new Date(Date.now() - CREDIT_LOSS_WINDOW_MS).toISOString());
+    return BigInt(Math.round(booked * USDC_ATOMIC_PER_USD)) + inFlightAtomic + usdAtomic > CREDIT_UNPAID_LIMIT_ATOMIC;
+  };
   const PAYER_REFUSED = "compute credits are not available for this payer";
+  const UNAVAILABLE = "compute credits temporarily unavailable";
+  // An alias (EVM address or key) can name an account whose 0.0.N form is blocked: only the numeric form is matched.
+  const ALIAS_PAYER = "the payment must be debited from a numeric Hedera account id (0.0.N), not an alias";
 
   const validateCredits: RequestHandler = async (req, res, next) => {
     const order = parseCreditOrder(req.body);
@@ -594,17 +603,21 @@ export function createApp(deps: AppDeps): Express {
       res.status(400).json({ error: order.error });
       return;
     }
-    if (lossBreakerOpen()) {
-      res.status(503).json({ error: "compute credits temporarily unavailable" });
+    const usdAtomic = BigInt(Math.round(order.usd * USDC_ATOMIC_PER_USD));
+    if (lossLimitReached(usdAtomic)) {
+      res.status(503).json({ error: UNAVAILABLE });
       return;
     }
     // Unverified here: a forged payer can only refuse itself. The handler checks again after verify.
     const claimed = hederaPaymentOf(req.header("payment-signature"))?.payer;
+    if (claimed && !isNumericAccountId(claimed)) {
+      res.status(400).json({ error: ALIAS_PAYER });
+      return;
+    }
     if (claimed && payerBlocked(claimed)) {
       res.status(403).json({ error: PAYER_REFUSED });
       return;
     }
-    const usdAtomic = BigInt(Math.round(order.usd * USDC_ATOMIC_PER_USD));
     const usdc = (await deps.baseBalance?.get())?.usdc;
     // A stale balance would let each expired recentSpend entry re-open the float.
     const stale = deps.baseBalance?.stale?.() ?? false;
@@ -613,7 +626,7 @@ export function createApp(deps: AppDeps): Express {
     while (recentSpend.length > 0 && now - recentSpend[0]!.at > CREDIT_RECENT_SPEND_MS) recentSpend.shift();
     const recent = recentSpend.reduce((sum, r) => sum + r.atomic, 0n);
     if (usdc == null || stale || parseUnits(usdc, 6) - reservedAtomic - recent - usdAtomic < CREDIT_FLOAT_FLOOR_ATOMIC) {
-      res.status(503).json({ error: "compute credits temporarily unavailable" });
+      res.status(503).json({ error: UNAVAILABLE });
       return;
     }
     reservedAtomic += usdAtomic;
@@ -776,6 +789,10 @@ export function createApp(deps: AppDeps): Express {
         return;
       }
       const { txId, payer } = hedera;
+      if (!isNumericAccountId(payer)) {
+        res.status(400).json({ error: ALIAS_PAYER });
+        return;
+      }
       const now = Date.now();
       for (const [k, at] of usedPayments) if (now - at > CREDIT_USED_PAYMENT_TTL_MS) usedPayments.delete(k);
       if (usedPayments.has(txId)) {
@@ -792,14 +809,22 @@ export function createApp(deps: AppDeps): Express {
         res.status(409).json({ error: "a credits order from this payer is already in progress" });
         return;
       }
+      // Other orders may have started buying during verify. Synchronous from here to inFlightAtomic += usdAtomic.
+      if (lossLimitReached(usdAtomic)) {
+        res.status(503).json({ error: UNAVAILABLE });
+        return;
+      }
       // The client left before the purchase and its reservation is gone: buy nothing.
       if (!locals.startPurchase()) return;
       usedPayments.set(txId, now);
       busyPayers.add(payer);
-      // The payer stays busy until the response is closed (so an unpaid delivery is booked) and LibertAI's outcome is known.
+      inFlightAtomic += usdAtomic;
+      // The order stays in flight until the response is closed (so an unpaid delivery is booked) and LibertAI's outcome is known.
       let waiting = 2;
       const unlock = () => {
-        if (--waiting === 0) busyPayers.delete(payer);
+        if (--waiting > 0) return;
+        busyPayers.delete(payer);
+        inFlightAtomic -= usdAtomic;
       };
       unlockPayer = unlock;
       if (res.closed) unlock();

@@ -95,12 +95,20 @@ function validAddress(a: string): boolean {
   return isAddress(a, { strict: !uniform });
 }
 
-/** Error message for an address that is not a valid 0x address (checksum mismatch or malformed), else undefined. */
+// A Hedera long-zero address (12 zero bytes, then the account number) is derived from an account id, not a key:
+// nothing can sign for it on Aleph, so credits sent there are unusable.
+const LONG_ZERO_RE = /^0x0{24}[0-9a-f]{16}$/i;
+const ZERO_RE = /^0x0{40}$/;
+
+/** Error message for an address that cannot hold usable Aleph credits, else undefined. */
 export function checkAlephAddress(address: unknown): string | undefined {
-  return typeof address === "string" && validAddress(address) ? undefined : "address must be a valid 0x address (checksum mismatch or malformed)";
+  if (typeof address !== "string" || !validAddress(address)) return "address must be a valid 0x address (checksum mismatch or malformed)";
+  if (ZERO_RE.test(address)) return "address must not be the zero address";
+  if (LONG_ZERO_RE.test(address)) return "this is a Hedera long-zero address with no key on Aleph; use the EVM address derived from an ECDSA key";
+  return undefined;
 }
 
-/** Validates a credit order body: strict EIP-55 address, number usd in range with at most 6 decimals. */
+/** Validates a credit order body: address per checkAlephAddress, number usd in range with at most 6 decimals. */
 export function parseCreditOrder(body: unknown): { address: `0x${string}`; usd: number } | { error: string } {
   const b = body as { address?: unknown; usd?: unknown } | null;
   const address = b?.address;

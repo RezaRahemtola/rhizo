@@ -31,6 +31,13 @@ describe("GET /compute/balance", () => {
     expect(res.body.error).toMatch(/address/);
   });
 
+  it("rejects a Hedera long-zero address without calling Aleph", async () => {
+    const fetchFn = vi.fn(ok);
+    const res = await request(build(fetchFn as unknown as typeof fetch)).get(`/compute/balance?address=0x${"00".repeat(12)}00000000000a1b2c`).expect(400);
+    expect(res.body.error).toMatch(/long-zero/);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("answers 502 when Aleph fails", async () => {
     const down = vi.fn(async () => json({}, 500)) as unknown as typeof fetch;
     const res = await request(build(down)).get(`/compute/balance?address=${ADDR}`).expect(502);

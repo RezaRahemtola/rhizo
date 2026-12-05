@@ -1,6 +1,6 @@
 import { getAddress } from "viem";
 import { describe, expect, it } from "vitest";
-import { creditPriceAtomic, parseCreditOrder } from "../../src/compute/aleph.js";
+import { checkAlephAddress, creditPriceAtomic, parseCreditOrder } from "../../src/compute/aleph.js";
 
 const MIXED = "0x238224C744F4b90b4494516e074D2676ECfC6803";
 
@@ -59,5 +59,22 @@ describe("parseCreditOrder", () => {
   it("accepts the range bounds", () => {
     expect(parseCreditOrder({ address: addr, usd: 0.005 })).toHaveProperty("usd", 0.005);
     expect(parseCreditOrder({ address: addr, usd: 5 })).toHaveProperty("usd", 5);
+  });
+});
+
+describe("checkAlephAddress", () => {
+  const LONG_ZERO = "0x" + "00".repeat(12) + "00000000000a1b2c";
+
+  it("rejects a Hedera long-zero address", () => {
+    expect(checkAlephAddress(LONG_ZERO)).toMatch(/long-zero/);
+    expect(parseCreditOrder({ address: LONG_ZERO, usd: 1 })).toEqual({ error: checkAlephAddress(LONG_ZERO) });
+  });
+
+  it("rejects the zero address", () => {
+    expect(checkAlephAddress("0x" + "00".repeat(20))).toMatch(/zero address/);
+  });
+
+  it("accepts an address with fewer than 12 leading zero bytes", () => {
+    expect(checkAlephAddress("0x" + "00".repeat(11) + "01" + "00".repeat(8))).toBeUndefined();
   });
 });

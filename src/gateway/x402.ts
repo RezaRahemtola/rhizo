@@ -2,6 +2,7 @@ import { HTTPFacilitatorClient, x402ResourceServer, type FacilitatorClient, type
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { paymentMiddleware } from "@x402/express";
 import { bazaarResourceServerExtension, declareDiscoveryExtension } from "@x402/extensions/bazaar";
+import { AccountId } from "@hiero-ledger/sdk";
 import { inspectHederaTransaction, normalizeHederaAccountIdentifier } from "@x402/hedera";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import type { RequestHandler } from "express";
@@ -109,6 +110,16 @@ const upfront = new Map<string, UpfrontSettlement & { at: number }>();
 
 function payloadKey(payload: unknown): string {
   return JSON.stringify(payload ?? null);
+}
+
+/** True for a shard.realm.num account id; false for an EVM-address or key alias, even one written only in digits. */
+export function isNumericAccountId(id: string): boolean {
+  try {
+    const a = AccountId.fromString(id);
+    return a.evmAddress == null && a.aliasKey == null && /^\d+\.\d+\.\d+$/.test(id);
+  } catch {
+    return false;
+  }
 }
 
 /**

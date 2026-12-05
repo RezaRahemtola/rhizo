@@ -198,10 +198,10 @@ function creditsSection(base: string): string {
   return `
 ## Compute credits
 
-POST ${base}/compute/credits with { "address": "0x...", "usd": 1 } buys Aleph Cloud credits (1 USD = 1,000,000 credits) for any EVM address; they pay that address's Aleph VPS and confidential VMs. Hedera mainnet only, x402 in USDC or HBAR like inference.
+POST ${base}/compute/credits with { "address": "0x...", "usd": 1 } buys Aleph Cloud credits (1 USD = 1,000,000 credits) for an EVM address; they pay that address's Aleph VPS and confidential VMs. Hedera mainnet only, x402 in USDC or HBAR like inference.
 
 - Price: usd + the larger of 5% of usd and $0.003, rounded up to $0.000001 (usd 1 costs $1.05). usd is a JSON number from ${CREDIT_MIN_USD} to ${CREDIT_MAX_USD} with at most 6 decimals.
-- The address must be a 0x EVM address; mixed case must match the EIP-55 checksum. Invalid requests get HTTP 400 before any payment.
+- The address must be a 0x EVM address derived from a key (not the zero address, not a Hedera long-zero address 0x000…0<account num>); mixed case must match the EIP-55 checksum. The payment must be debited from a 0.0.N account id, not an alias. Invalid requests get HTTP 400 before any payment.
 - Charged only on success: the payment is verified, Rhizo buys the credits from LibertAI, and the payment settles only if that purchase succeeds. A failure answers an error and nothing is charged. A signed payment buys once; reusing it answers HTTP 409.
 - Success answers { address, usd, credits, messageHash, alephMessageUrl, paymentTx, note }; credits arrive on the address within a few minutes. HTTP 503 means credits are temporarily unavailable.
 - Balance and runway: GET ${base}/compute/balance?address=0x... (free).

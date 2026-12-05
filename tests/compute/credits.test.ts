@@ -1,6 +1,6 @@
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
-import { AccountId, Timestamp, TransactionId, TransferTransaction } from "@hiero-ledger/sdk";
+import { AccountId, PrivateKey, Timestamp, TransactionId, TransferTransaction } from "@hiero-ledger/sdk";
 import type { AddressInfo } from "node:net";
 import request from "supertest";
 import { getAddress } from "viem";
@@ -132,7 +132,7 @@ async function challenge(app: App, body: unknown) {
 
 let nonce = 0;
 /** A frozen USDC transfer from payer to Rhizo's mainnet account, base64 like an x402 Hedera payload; validStart is unique per call. */
-function hederaTx(payer = "0.0.9"): string {
+function hederaTx(payer: string | AccountId = "0.0.9"): string {
   const tx = new TransferTransaction()
     .setTransactionId(TransactionId.withValidStart(AccountId.fromString("0.0.7"), new Timestamp(1_700_000_000, nonce++)))
     .setNodeAccountIds([new AccountId(3)])
@@ -147,7 +147,7 @@ async function signature(app: App, body: { address: string; usd: number }, paylo
   return encodePaymentSignatureHeader({ x402Version: 2, accepted, payload } as never);
 }
 
-async function buy(app: App, body: { address: string; usd: number }, payer?: string) {
+async function buy(app: App, body: { address: string; usd: number }, payer?: string | AccountId) {
   const sig = await signature(app, body, { transaction: hederaTx(payer) });
   const res = await request(app).post("/compute/credits").set("payment-signature", sig).send(body);
   return { res, sig };
@@ -536,7 +536,7 @@ describe("POST /compute/credits unpaid payers", () => {
     const old = loss(3, "unpaid delivery: h0 (payer 0.0.2)");
     db.prepare(`UPDATE ledger_entries SET ts = ? WHERE id = ?`).run(new Date(Date.now() - 25 * 3600_000).toISOString(), old);
     const { app } = await setup({ db });
-    expect((await request(app).post("/compute/credits").send(body)).status).toBe(402);
+    expect((await request(app).post("/compute/credits").send({ address: MIXED, usd: 0.01 })).status).toBe(402);
     loss(0.01, "unpaid delivery: h2 (payer 0.0.3)");
     const res = await request(app).post("/compute/credits").send(body);
     expect(res.status).toBe(503);
@@ -556,5 +556,77 @@ describe("POST /compute/credits unpaid payers", () => {
     release();
     expect((await a).res.status).toBe(200);
     expect((await buy(app, body)).res.status).toBe(200);
+  });
+});
+
+describe("POST /compute/credits in-flight losses", () => {
+  const unpaid = (db: ReturnType<typeof openDb>, usd: number) =>
+    recordUpstreamLoss(db, { env: "mainnet", requestId: "r", costAtomic: BigInt(Math.round(usd * 1e6)), note: "unpaid delivery: h (payer 0.0.1)" });
+
+  it("counts purchases in flight against the $5 unpaid-loss budget before any 402", async () => {
+    const db = openDb(":memory:");
+    unpaid(db, 3);
+    const { libertai, release } = gated();
+    const { app, credits } = await setup({ db, libertai });
+    const a = buy(app, { address: MIXED, usd: 1.5 });
+    await vi.waitFor(() => expect(credits.calls).toHaveLength(1));
+    // 3 booked + 1.5 in flight + 1 > 5
+    const over = await request(app).post("/compute/credits").send({ address: MIXED, usd: 1 });
+    expect(over.status).toBe(503);
+    expect(over.body).toEqual({ error: "compute credits temporarily unavailable" });
+    expect(over.headers["payment-required"]).toBeUndefined();
+    expect((await request(app).post("/compute/credits").send({ address: MIXED, usd: 0.5 })).status).toBe(402);
+    release();
+    expect((await a).res.status).toBe(200);
+    expect((await request(app).post("/compute/credits").send({ address: MIXED, usd: 1 })).status).toBe(402);
+  });
+
+  it("re-checks the budget after verify: an order that passed the challenge before another started buying gets 503", async () => {
+    const db = openDb(":memory:");
+    unpaid(db, 3);
+    const { libertai, release } = gated();
+    const { app, f, credits } = await setup({ db, libertai });
+    const body = { address: MIXED, usd: 1.5 };
+    let resumeVerify!: () => void;
+    const verifyGate = new Promise<void>((r) => (resumeVerify = r));
+    vi.mocked(f.mainnet.verify).mockImplementationOnce(async () => {
+      await verifyGate;
+      return { isValid: true, payer: "0.0.10" } as never;
+    });
+    const late = buy(app, body, "0.0.10");
+    await vi.waitFor(() => expect(f.mainnet.verify).toHaveBeenCalledOnce());
+    const first = buy(app, body, "0.0.9");
+    await vi.waitFor(() => expect(credits.calls).toHaveLength(1));
+    resumeVerify();
+    const res = (await late).res;
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ error: "compute credits temporarily unavailable" });
+    expect(credits.calls).toHaveLength(1);
+    release();
+    expect((await first).res.status).toBe(200);
+  });
+});
+
+describe("POST /compute/credits payer and address forms", () => {
+  const body = { address: MIXED, usd: 1 };
+
+  it.each([
+    ["EVM-address alias in digits only", AccountId.fromEvmAddress(0, 0, "0x1111111111111111111111111111111111111111")],
+    ["key alias", PrivateKey.generateECDSA().publicKey.toAccountId(0, 0)],
+  ])("answers 400 without verifying or buying when the debited account is an %s", async (_name, alias) => {
+    const { app, f, credits } = await setup();
+    const res = (await buy(app, body, alias)).res;
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/0\.0\.N/);
+    expect(f.mainnet.verify).not.toHaveBeenCalled();
+    expect(credits.calls).toHaveLength(0);
+  });
+
+  it("rejects a Hedera long-zero address before any 402", async () => {
+    const { app } = await setup();
+    const res = await request(app).post("/compute/credits").send({ address: `0x${"00".repeat(12)}00000000000a1b2c`, usd: 1 });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/long-zero/);
+    expect(res.headers["payment-required"]).toBeUndefined();
   });
 });

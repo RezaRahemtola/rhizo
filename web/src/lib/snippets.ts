@@ -144,10 +144,10 @@ export const computeOutputSnippet = `{
   "note": "credits arrive on the address within a few minutes"
 }`;
 
-/** `address` is null when the visitor has not checked one: the placeholder is a valid-format address. */
+/** `address` is null when the visitor has not checked one: the placeholder is an address the API accepts. */
 export function computeCurlSnippet(apiUrl: string, address: string | null): string {
-  const a = address ?? "0x0000000000000000000000000000000000000000";
-  const note = address ? "" : "# Replace the zero address with your EVM address\n";
+  const a = address ?? "0x1111111111111111111111111111111111111111";
+  const note = address ? "" : "# Replace 0x1111…1111 with your EVM address\n";
   return `${note}# Credits, cost and runway (free)
 curl "${apiUrl}/compute/balance?address=${a}"
 
