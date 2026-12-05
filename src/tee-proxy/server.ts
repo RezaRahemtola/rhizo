@@ -4,6 +4,7 @@ import type { Agent } from "undici";
 import type { TcbFloor } from "@libertai/confidential-inference";
 import { PinMismatchError, UpstreamConnectError, pinnedAgent, type EnclaveProof } from "./verify.js";
 import type { Target } from "./locate.js";
+import type { Provenance } from "./provenance.js";
 
 export interface Attestation extends EnclaveProof, Target {
   itemHash: string;
@@ -13,6 +14,8 @@ export interface TeeProxyOptions {
   itemHash: string;
   /** Floor `attest` enforces; reported at the attestation endpoint. */
   tcbFloor: TcbFloor;
+  /** Reported at the attestation endpoint; both null when omitted. */
+  provenance?: Provenance;
   /** Locates the enclave and proves it; rejects when it cannot. */
   attest: () => Promise<Attestation>;
   reverifyMs?: number;
@@ -23,9 +26,11 @@ export interface TeeProxyOptions {
   log?: (msg: string) => void;
 }
 
-export type TeeStatus =
-  | ({ verified: true } & Attestation)
-  | { verified: false; itemHash: string; tcbFloor: TcbFloor; error?: string; lastVerification?: Attestation };
+export type TeeStatus = Provenance &
+  (
+    | ({ verified: true } & Attestation)
+    | { verified: false; itemHash: string; tcbFloor: TcbFloor; error?: string; lastVerification?: Attestation }
+  );
 
 export interface TeeProxy {
   server: http.Server;
@@ -176,10 +181,12 @@ export function createTeeProxy(opts: TeeProxyOptions): TeeProxy {
     return inflight;
   }
 
+  const provenance: Provenance = opts.provenance ?? { sourceCommit: null, imageSha256: null };
+
   function status(): TeeStatus {
     return current
-      ? { verified: true, ...current }
-      : { verified: false, itemHash: opts.itemHash, tcbFloor: opts.tcbFloor, error: lastError, lastVerification: last };
+      ? { verified: true, ...current, ...provenance }
+      : { verified: false, itemHash: opts.itemHash, tcbFloor: opts.tcbFloor, error: lastError, lastVerification: last, ...provenance };
   }
 
   async function forward(req: IncomingMessage, res: ServerResponse, a: Attestation, dispatcher: Agent) {

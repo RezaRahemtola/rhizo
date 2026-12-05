@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 const STRINGS = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\x60(?:[^\x60\\]|\\.)*\x60`;
 const TOKEN = {
   ts: new RegExp(String.raw`(\/\/[^\n]*|${STRINGS}|\b(?:import|from|const|await|new|async|export|return|let)\b|\b\d+(?:\.\d+)?\b)`, "g"),
-  sh: new RegExp(String.raw`(#[^\n]*|${STRINGS}|\b(?:curl|pnpm|npm)\b)`, "g"),
+  sh: new RegExp(String.raw`((?<=^|\s)#[^\n]*|${STRINGS}|\b(?:curl|pnpm|npm)\b)`, "g"),
 };
 
 function highlight(code: string, lang: "ts" | "sh"): ReactNode[] {

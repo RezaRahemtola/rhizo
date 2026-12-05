@@ -1,6 +1,7 @@
 import { locate, DEFAULT_SCHEDULER } from "./locate.js";
 import { createTeeProxy, type Attestation } from "./server.js";
 import { tcbFloorFromEnv } from "./floor.js";
+import { provenanceFromEnv, type Provenance } from "./provenance.js";
 import type { TcbFloor } from "@libertai/confidential-inference";
 import { DEFAULT_ALEPH_API, expectedMeasurements, verifyEnclave } from "./verify.js";
 
@@ -12,6 +13,13 @@ if (!itemHash || !/^[0-9a-f]{64}$/.test(itemHash)) {
 let tcbFloor: TcbFloor;
 try {
   tcbFloor = tcbFloorFromEnv(process.env.TEE_TCB_FLOOR);
+} catch (e) {
+  console.error((e as Error).message);
+  process.exit(1);
+}
+let provenance: Provenance;
+try {
+  provenance = provenanceFromEnv(process.env);
 } catch (e) {
   console.error((e as Error).message);
   process.exit(1);
@@ -33,7 +41,7 @@ async function attest(): Promise<Attestation> {
   return { itemHash: itemHash!, ...target, ...proof };
 }
 
-const proxy = createTeeProxy({ itemHash, tcbFloor, attest, log: (m) => console.log(`[tee-proxy] ${m}`) });
+const proxy = createTeeProxy({ itemHash, tcbFloor, provenance, attest, log: (m) => console.log(`[tee-proxy] ${m}`) });
 proxy.server.listen(port, () =>
   console.log(`[tee-proxy] listening on :${port} for ${itemHash}, TCB floor ${JSON.stringify(tcbFloor)}`),
 );

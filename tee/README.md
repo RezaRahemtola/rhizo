@@ -62,6 +62,11 @@ and `aleph vprogram show <hash> --json`. It prints the commit, the image sha256,
 attested endpoint and the launch measurements, and keeps them (commit and image hash in
 `<stamp>-source.txt`, raw CLI JSON next to it) under `tee/deployments/`.
 
+The attesting proxy deploy sets `TEE_VPROGRAM_HASH` to the item hash, and `TEE_SOURCE_COMMIT` and
+`TEE_IMAGE_SHA256` to that file's `commit=` and `image_sha256=`. The proxy serves the last two at
+`/api/tee/attestation` so visitors can rebuild the image, and refuses to start when they are not
+40 and 64 hex characters.
+
 The CRN `685ad7a7c344` is pinned because its SEV-SNP firmware (TCB) meets the verifier's floor.
 The guest needs some seconds after `ready` before its first call succeeds.
 

@@ -12,10 +12,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { api, httpsOnly, type LedgerEntry } from "@/lib/api";
+import { httpsOnly, type LedgerEntry } from "@/lib/api";
 import { dateTime, KIND_LABEL, plainAmount, relTime, shortTx, usd, usdExact } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
-import { useTopicMessages } from "@/lib/queries";
+import { useApi, useTopicMessages } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 const PAGE = 50;
@@ -315,6 +315,7 @@ function KindFilter({ kinds, hidden, onToggle }: { kinds: string[]; hidden: Read
 }
 
 export function LedgerTable({ includeSetup, onIncludeSetupChange }: { includeSetup: boolean; onIncludeSetupChange: (on: boolean) => void }) {
+  const backend = useApi();
   const { env, network, info } = useNetwork();
   const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<string>>(new Set());
   const [chain, setChain] = useState(ALL);
@@ -328,8 +329,8 @@ export function LedgerTable({ includeSetup, onIncludeSetupChange }: { includeSet
     });
 
   const q = useInfiniteQuery({
-    queryKey: ["entries", env],
-    queryFn: ({ pageParam }) => api.entries(env, PAGE, pageParam),
+    queryKey: [backend.base, "entries", env],
+    queryFn: ({ pageParam }) => backend.entries(env, PAGE, pageParam),
     initialPageParam: 0,
     getNextPageParam: (last, pages) => (last.length < PAGE ? undefined : pages.length * PAGE),
     enabled: !!info,

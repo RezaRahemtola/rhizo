@@ -1,5 +1,5 @@
 import { MoonIcon, SunIcon } from "lucide-react";
-import { Link, NavLink } from "react-router";
+import { Link, NavLink, useLocation } from "react-router";
 import { Logo } from "@/components/logo";
 import { NetworkSwitcher } from "@/components/network-switcher";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,8 @@ const navCls = ({ isActive }: { isActive: boolean }) =>
 
 export function SiteHeader() {
   const [theme, setTheme] = useTheme();
+  // The beta page is pinned to mainnet.
+  const beta = useLocation().pathname.startsWith("/beta");
   return (
     <header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/65">
       <div className="mx-auto flex h-14 max-w-6xl items-center gap-1 px-3 sm:gap-4 sm:px-6">
@@ -31,9 +33,13 @@ export function SiteHeader() {
           <NavLink to="/agent" className={navCls}>
             Agent
           </NavLink>
+          <NavLink to="/beta" className={(s) => cn(navCls(s), "inline-flex items-center gap-1.5")}>
+            Beta
+            <span className="hidden rounded border px-1 py-px font-mono text-[10px] leading-none font-medium text-muted-foreground min-[480px]:inline">TEE</span>
+          </NavLink>
         </nav>
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
-          <NetworkSwitcher />
+          {!beta && <NetworkSwitcher />}
           <Button
             variant="ghost"
             size="icon-sm"

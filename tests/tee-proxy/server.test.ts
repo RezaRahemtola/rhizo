@@ -99,7 +99,7 @@ let base = "";
 
 async function startProxy(
   attest: () => Promise<Attestation>,
-  extra: { minReverifyIntervalMs?: number } = {},
+  extra: { minReverifyIntervalMs?: number; provenance?: { sourceCommit: string | null; imageSha256: string | null } } = {},
 ): Promise<TeeProxy> {
   proxy = createTeeProxy({ itemHash: HASH, tcbFloor: FLOOR, attest, retryMinMs: 20, retryMaxMs: 40, reverifyMs: 60_000, ...extra });
   const server: Server = proxy.server;
@@ -216,6 +216,17 @@ describe("tee proxy", () => {
       tcbFloor: FLOOR,
     });
     expect(seen).toHaveLength(0);
+  });
+
+  it("reports the image provenance, null when not configured", async () => {
+    await startProxy(async () => attestation());
+    expect(await (await fetch(`${base}/api/tee/attestation`)).json()).toMatchObject({ sourceCommit: null, imageSha256: null });
+    await proxy!.close();
+    const provenance = { sourceCommit: "c".repeat(40), imageSha256: "d".repeat(64) };
+    await startProxy(async () => {
+      throw new Error("guest still booting");
+    }, { provenance });
+    expect(await (await fetch(`${base}/api/tee/attestation`)).json()).toMatchObject({ verified: false, ...provenance });
   });
 
   it("does not re-verify because of a client's body framing", async () => {

@@ -117,7 +117,6 @@ export function AgentPage() {
   const s = useSummary();
   const fetching = useIsFetching() > 0;
   const ago = useUpdatedAgo(s.dataUpdatedAt);
-  const [includeSetup, setIncludeSetup] = useState(true);
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6 md:py-10">
@@ -143,6 +142,16 @@ export function AgentPage() {
         </p>
       </div>
       <ErrorNote error={infoError} />
+      <AgentBooks />
+    </div>
+  );
+}
+
+/** P&L, ledger, decisions and wallets of the backend and network in context. */
+export function AgentBooks() {
+  const [includeSetup, setIncludeSetup] = useState(true);
+  return (
+    <>
       <Overview includeSetup={includeSetup} />
       <LedgerTable includeSetup={includeSetup} onIncludeSetupChange={setIncludeSetup} />
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1fr_380px]">
@@ -153,6 +162,6 @@ export function AgentPage() {
         <TreasuryCard />
         <BalancesCard />
       </div>
-    </div>
+    </>
   );
 }

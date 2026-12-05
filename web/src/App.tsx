@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { AgentPage } from "@/pages/agent";
+import { BetaPage } from "@/pages/beta";
 import { ModelsPage } from "@/pages/models";
 import { NotFoundPage } from "@/pages/not-found";
 import { StorefrontPage } from "@/pages/storefront";
@@ -15,7 +16,9 @@ function Layout() {
       ? "Agent books · Rhizo"
       : pathname.startsWith("/models")
         ? "Models · Rhizo"
-        : "Rhizo · Inference paid per request on Hedera";
+        : pathname.startsWith("/beta")
+          ? "Beta (TEE) · Rhizo"
+          : "Rhizo · Inference paid per request on Hedera";
   }, [pathname]);
   return (
     <div className="flex min-h-dvh flex-col">
@@ -41,6 +44,7 @@ export function App() {
         <Route index element={<StorefrontPage />} />
         <Route path="models" element={<ModelsPage />} />
         <Route path="agent" element={<AgentPage />} />
+        <Route path="beta" element={<BetaPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>

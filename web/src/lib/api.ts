@@ -1,6 +1,11 @@
 export type Env = "testnet" | "mainnet";
 
 export const API_URL = (import.meta.env.VITE_API_URL || "https://api.rhizo.reza.dev").replace(/\/+$/, "");
+/** The TEE beta's attesting proxy. In dev with VITE_BETA_PROXY_TARGET set, the Vite server proxies /beta-api to it. */
+export const BETA_API_URL = (
+  import.meta.env.VITE_BETA_API_URL ||
+  (import.meta.env.DEV && import.meta.env.VITE_BETA_PROXY_TARGET ? "/beta-api" : "https://beta-api.rhizo.reza.dev")
+).replace(/\/+$/, "");
 export const MIRROR_OVERRIDE = import.meta.env.VITE_MIRROR_NODE_URL?.replace(/\/+$/, "") || undefined;
 
 // API- and mirror-supplied URLs become links only over https, so a bad value cannot inject javascript: or similar.
@@ -207,6 +212,8 @@ export type TreasuryState = {
   nodes: { nodeId: number; description: string; rewardRateStart: number }[];
   bestNodeId: number | null;
   bridge: { amountUsdc: number; feeHbar: number; feeUsd: number; feeShare: number; at: string } | null;
+  /** TEE only: Aleph credits of the enclave VM's owner. */
+  compute?: { credits: number; costPerHour: number; runwayDays: number | null } | null;
   counters: { swapsToday: number; lastStakeAt: string | null };
   errors: string[];
 };
@@ -261,18 +268,60 @@ async function getJson<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-export const api = {
-  info: () => getJson<Info>(`${API_URL}/api/info`),
-  summary: (env: Env) => getJson<Summary>(`${API_URL}/api/summary?env=${env}`),
-  entries: (env: Env, limit: number, offset: number) =>
-    getJson<LedgerEntry[]>(`${API_URL}/api/entries?env=${env}&limit=${limit}&offset=${offset}`),
-  pnl: (env: Env, includeSetup: boolean) => getJson<PnlSeries>(`${API_URL}/api/pnl?env=${env}&includeSetup=${includeSetup}`),
-  balances: (env: Env) => getJson<{ base: BaseBalance | null }>(`${API_URL}/api/balances?env=${env}`),
-  gas: (env: Env) => getJson<GasDetails>(`${API_URL}/api/gas?env=${env}`),
-  decisions: (env: Env, limit: number) => getJson<Decision[]>(`${API_URL}/api/decisions?env=${env}&limit=${limit}`),
-  treasury: (env: Env) => getJson<Treasury>(`${API_URL}/api/treasury?env=${env}`),
-  models: async () => (await getJson<{ data: Model[] }>(`${API_URL}/v1/models`)).data,
+/** Boot state the enclave serves at /api/tee. */
+export type TeeStatus = {
+  status: "awaiting_funding" | "starting" | "running" | "failed";
+  identity: { evmAddress: string; publicKeyHex: string; bootedAt: string };
+  account?: string;
+  topics?: { ledger: string; decisions: string };
+  measurement?: string;
+  reportHex?: string;
+  reportDataHex: string;
+  genesis?: { topic: string; seq: number };
+  error?: string;
 };
+
+/** The attesting proxy's latest verification of the enclave, at /api/tee/attestation. */
+export type TeeAttestation = {
+  verified: boolean;
+  itemHash: string;
+  host?: string;
+  port?: number;
+  measurement?: string;
+  certSpkiSha256?: string;
+  certHex?: string;
+  reportHex?: string | null;
+  verifiedAt?: string;
+  tcbFloor: { bootloader: number; tee: number; snp: number; microcode: number; fmc?: number };
+  error?: string;
+  /** Git commit and sha256 of the deployed workload image; null when the proxy was not given them. */
+  sourceCommit?: string | null;
+  imageSha256?: string | null;
+};
+
+export function createApi(base: string) {
+  return {
+    /** Prefix of every query key for this API, so two APIs never share cache entries. */
+    base,
+    info: () => getJson<Info>(`${base}/api/info`),
+    summary: (env: Env) => getJson<Summary>(`${base}/api/summary?env=${env}`),
+    entries: (env: Env, limit: number, offset: number) =>
+      getJson<LedgerEntry[]>(`${base}/api/entries?env=${env}&limit=${limit}&offset=${offset}`),
+    pnl: (env: Env, includeSetup: boolean) => getJson<PnlSeries>(`${base}/api/pnl?env=${env}&includeSetup=${includeSetup}`),
+    balances: (env: Env) => getJson<{ base: BaseBalance | null }>(`${base}/api/balances?env=${env}`),
+    gas: (env: Env) => getJson<GasDetails>(`${base}/api/gas?env=${env}`),
+    decisions: (env: Env, limit: number) => getJson<Decision[]>(`${base}/api/decisions?env=${env}&limit=${limit}`),
+    treasury: (env: Env) => getJson<Treasury>(`${base}/api/treasury?env=${env}`),
+    models: async () => (await getJson<{ data: Model[] }>(`${base}/v1/models`)).data,
+    tee: () => getJson<TeeStatus>(`${base}/api/tee`),
+    teeAttestation: () => getJson<TeeAttestation>(`${base}/api/tee/attestation`),
+  };
+}
+
+export type Api = ReturnType<typeof createApi>;
+
+export const api = createApi(API_URL);
+export const betaApi = createApi(BETA_API_URL);
 
 export type TopicMessage = {
   seq: number;
