@@ -85,6 +85,14 @@ function Overview({ includeSetup }: { includeSetup: boolean }) {
           />
         )}
         <Cell label="Agent reasoning" loading={s.isPending} value={d && usd(d.agentInferenceUsd ?? 0)} title={d && usdExact(d.agentInferenceUsd ?? 0)} hint="its own LLM calls, paid upstream at cost · in Costs" />
+        {d && d.computeCredits.count > 0 && (
+          <Cell
+            label="Compute credits"
+            value={usd(d.computeCredits.revenueUsd)}
+            title={usdExact(d.computeCredits.revenueUsd)}
+            hint={`${plural(d.computeCredits.count, "sale")} · cost ${usd(d.computeCredits.costUsd)} · margin ${usd(d.computeCredits.marginUsd, true)}`}
+          />
+        )}
         <Cell label="Hedera txs" loading={s.isPending} value={d && int(d.hederaTxCount)} hint="payments + HCS messages" />
         <Cell
           label="Owner usage"

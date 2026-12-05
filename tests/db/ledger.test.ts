@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { openDb, type Db } from "../../src/db/index.js";
 import { insertDecision, updateDecisionOutcome } from "../../src/db/decisions.js";
 import { formatUsdc, insertEntry, listEntries, setHcsSeq, summary, unpublished, type LedgerEntryInput } from "../../src/db/ledger.js";
+import { beginSale, recordFlatSale } from "../../src/db/sales.js";
 import { getRequest, insertRequest, updateRequest } from "../../src/db/requests.js";
 import { basescanTx, hashscanTx, hyperliquidTx } from "../../src/explorer.js";
 
@@ -92,6 +93,30 @@ describe("summary", () => {
     insertEntry(db, { ...base, env: "mainnet", counterparty: "0.0.5" });
     expect(summary(db, "testnet").paidRequests).toBe(0);
     expect(summary(db, "mainnet").paidRequests).toBe(1);
+  });
+});
+
+describe("summary computeCredits", () => {
+  const credit = (payer: string, tx: string, owner: boolean, paid: bigint, cost: bigint) =>
+    recordFlatSale(
+      db,
+      { env: "mainnet", payer, paidAtomic: paid, customerTx: tx, requestId: tx, model: "aleph-credits", provider: "libertai-credits", owner },
+      { costAtomic: cost },
+    );
+
+  it("sums credit sales, excluding owner sales, other models and pending sales", () => {
+    credit("0.0.1", "0.0.9@1.1", false, 10_000_000n, 8_000_000n);
+    credit("0.0.2", "0.0.9@1.2", false, 5_000_000n, 4_000_000n);
+    credit("0.0.7", "0.0.9@1.3", true, 3_000_000n, 2_000_000n);
+    recordFlatSale(db, { env: "mainnet", payer: "0.0.3", paidAtomic: 1_000_000n, customerTx: "0.0.9@1.4", requestId: "r", model: "m", provider: "blockrun", owner: false });
+    beginSale(db, { env: "mainnet", payer: "0.0.4", paidAtomic: 9_000_000n, customerTx: "0.0.9@1.5", requestId: "p", model: "aleph-credits", provider: "libertai-credits", owner: false });
+    const s = summary(db, "mainnet");
+    expect(s.computeCredits).toEqual({ count: 2, volumeUsd: 15, revenueUsd: 15, costUsd: 12, marginUsd: 3 });
+    expect(s.ownerRevenueUsd).toBe(3);
+  });
+
+  it("is zero without credit sales", () => {
+    expect(summary(db, "mainnet").computeCredits).toEqual({ count: 0, volumeUsd: 0, revenueUsd: 0, costUsd: 0, marginUsd: 0 });
   });
 });
 

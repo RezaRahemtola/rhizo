@@ -98,6 +98,17 @@ export type Summary = {
   ownerPayers: number;
   paidRequests: number;
   hederaTxCount: number;
+  /** Aleph credit sales to external payers; already part of revenueUsd and costsUsd. */
+  computeCredits: ComputeCreditsSummary;
+};
+
+export type ComputeCreditsSummary = {
+  count: number;
+  /** Paid by customers, before refunds. */
+  volumeUsd: number;
+  revenueUsd: number;
+  costUsd: number;
+  marginUsd: number;
 };
 
 // Atomic USDC (6 decimals) to a fixed 6-decimal string.
@@ -240,9 +251,20 @@ export function summary(db: Db, env: Env): Summary {
   const ownerRevenueUsd = round6(sum("kind IN ('owner_revenue', 'owner_sale')") - sumAbs(`kind = 'refund' AND ${ownerNote}`));
   const ownerCostUsd = round6(sumAbs(ownerLegacyCost) + sumText("upstream_cost", "kind = 'owner_sale'"));
   const tradingPnlUsd = round6(sum("kind IN ('trade_open','trade_close','trade_settlement')"));
+  // Pending sales hold a worst-case full refund and no cost yet, so they stay out.
+  const credits = `kind = 'sale' AND model = 'aleph-credits' AND sale_status <> 'pending'`;
+  const creditRevenueUsd = round6(sum(credits));
+  const creditCostUsd = round6(sumText("upstream_cost", credits));
   return {
     revenueUsd,
     costsUsd,
+    computeCredits: {
+      count: count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND ${credits}`),
+      volumeUsd: round6(sumText("paid_usd", credits)),
+      revenueUsd: creditRevenueUsd,
+      costUsd: creditCostUsd,
+      marginUsd: round6(creditRevenueUsd - creditCostUsd),
+    },
     agentInferenceUsd: round6(sumAbs("kind = 'agent_inference_cost'")),
     tradingPnlUsd,
     ownerRevenueUsd,

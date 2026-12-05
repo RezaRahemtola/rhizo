@@ -108,6 +108,8 @@ export type Summary = {
   ownerPayers: number;
   paidRequests: number;
   hederaTxCount: number;
+  /** Aleph credit sales to external payers; already part of revenueUsd and costsUsd. */
+  computeCredits: { count: number; volumeUsd: number; revenueUsd: number; costUsd: number; marginUsd: number };
 };
 
 export type LedgerKind =

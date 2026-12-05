@@ -37,6 +37,7 @@ describe("dashboard api", () => {
     const res = await request(build()).get("/api/summary?env=testnet");
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
+      computeCredits: { count: 0, volumeUsd: 0, revenueUsd: 0, costUsd: 0, marginUsd: 0 },
       revenueUsd: 0.002,
       costsUsd: 0,
       agentInferenceUsd: 0,
