@@ -146,6 +146,60 @@ describe("owner capital guards", () => {
   });
 });
 
+describe("alias-created account", () => {
+  // HBAR sent to an EVM alias creates the account: the mirror lists the owner's CRYPTOTRANSFER (nonce 0)
+  // and a CRYPTOCREATEACCOUNT child (nonce 1, same transaction id, consensus 1 ns earlier).
+  const PAYER = "0.0.10975873";
+  const NEW = "0.0.10978073";
+  const txSec = 1_764_900_000;
+  const txId = `${PAYER}-${txSec - 5}-123456789`;
+  const parent = {
+    name: "CRYPTOTRANSFER",
+    transaction_id: txId,
+    consensus_timestamp: `${txSec}.000000002`,
+    result: "SUCCESS",
+    nonce: 0,
+    charged_tx_fee: 228223,
+    transfers: [
+      { account: "0.0.3", amount: 9_000, is_approval: false },
+      { account: "0.0.98", amount: 219_223, is_approval: false },
+      { account: PAYER, amount: -300_228_223, is_approval: false },
+      { account: NEW, amount: 300_000_000, is_approval: false },
+    ],
+    token_transfers: [],
+  };
+  const child = {
+    name: "CRYPTOCREATEACCOUNT",
+    transaction_id: txId,
+    consensus_timestamp: `${txSec}.000000001`,
+    result: "SUCCESS",
+    nonce: 1,
+    charged_tx_fee: 0,
+    transfers: [],
+    token_transfers: [],
+  };
+  const url = `/api/v1/transactions?account.id=${NEW}&limit=100&order=asc`;
+  const aliasDeps = (db: ReturnType<typeof openDb>, nowMs: number) => ({
+    db,
+    fetchImpl: mirror({ [url]: { transactions: [child, parent], links: { next: null } } }).fetchImpl,
+    mirrorBase: { mainnet: BASE },
+    cfg: { hedera: { mainnet: { account: NEW } }, ownerAddresses: [PAYER], enabledNetworks: ["mainnet" as const] },
+    now: () => nowMs,
+  });
+
+  it("records the owner funding once as capital_in, only after the settle window", async () => {
+    const db = openDb(":memory:");
+    expect(await detectOwnerCapital(aliasDeps(db, txSec * 1000 + 60_000), "mainnet", NEW)).toBe(0);
+    expect(db.prepare(`SELECT COUNT(*) AS n FROM ledger_entries`).get()).toEqual({ n: 0 });
+
+    expect(await detectOwnerCapital(aliasDeps(db, txSec * 1000 + 5 * 60_000), "mainnet", NEW)).toBe(1);
+    const rows = db.prepare(`SELECT kind, chain, asset, amount, counterparty, tx_id FROM ledger_entries`).all();
+    expect(rows).toEqual([
+      { kind: "capital_in", chain: "hedera", asset: "HBAR", amount: "3.00000000", counterparty: PAYER, tx_id: `${PAYER}@${txSec - 5}.123456789` },
+    ]);
+  });
+});
+
 describe("CAPITAL_ENTRIES", () => {
   const entry = { env: "mainnet", chain: "base", asset: "USDC", amount: "10", tx: "0xabc", direction: "in", note: "Bybit funding" };
 
