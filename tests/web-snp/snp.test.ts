@@ -15,7 +15,7 @@ import {
 } from "../../web/src/lib/snp.js";
 
 const root = join(import.meta.dirname, "..", "..");
-const spike = JSON.parse(readFileSync(join(root, ".superpowers/sdd/2026-12-05-rhizo-tee-beta/fixtures/spike4-report.json"), "utf8")) as {
+const spike = JSON.parse(readFileSync(join(root, "tests/fixtures/snp/spike4-report.json"), "utf8")) as {
   evmAddress: string;
   reportHex: string;
   measurement: string;
