@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { TeeAttestation, TeeStatus } from "@/lib/api";
 import { dateTime, hashscan, relTime, shortId } from "@/lib/format";
 import { useTreasuryFor } from "@/lib/queries";
+import { ENTITY_ID, EVM_ADDRESS, HEX64, ok } from "@/lib/tee-values";
 import { cn } from "@/lib/utils";
 
 export type TeePhase = "loading" | "offline" | "unverified" | TeeStatus["status"];
@@ -115,9 +116,13 @@ export function TeeCard({ phase, att, tee }: { phase: Exclude<TeePhase, "offline
             )}
             {att?.itemHash && (
               <Row label="V-PROGRAM">
-                <ExternalLink href={alephMessage(att.itemHash)} title={att.itemHash}>
-                  {shortId(att.itemHash, 8, 6)}
-                </ExternalLink>
+                {ok(HEX64, att.itemHash) ? (
+                  <ExternalLink href={alephMessage(att.itemHash)} title={att.itemHash}>
+                    {shortId(att.itemHash, 8, 6)}
+                  </ExternalLink>
+                ) : (
+                  <span title={att.itemHash}>{shortId(att.itemHash, 8, 6)}</span>
+                )}
               </Row>
             )}
             {att?.verified && att.verifiedAt && (
@@ -133,22 +138,36 @@ export function TeeCard({ phase, att, tee }: { phase: Exclude<TeePhase, "offline
             {tee?.account && (
               <Row label="Hedera account">
                 <ChainIcon chain="hedera" className="mr-1" />
-                <ExternalLink href={hashscan.account("mainnet", tee.account)}>{tee.account}</ExternalLink>
+                {ok(ENTITY_ID, tee.account) ? (
+                  <ExternalLink href={hashscan.account("mainnet", tee.account)}>{tee.account}</ExternalLink>
+                ) : (
+                  <span>{tee.account}</span>
+                )}
               </Row>
             )}
             {evm && phase !== "awaiting_funding" && (
               <Row label="Base address">
                 <ChainIcon chain="base" className="mr-1" />
-                <ExternalLink href={basescanAddress(evm)} title={evm}>
-                  {shortId(evm)}
-                </ExternalLink>
+                {ok(EVM_ADDRESS, evm) ? (
+                  <ExternalLink href={basescanAddress(evm)} title={evm}>
+                    {shortId(evm)}
+                  </ExternalLink>
+                ) : (
+                  <span title={evm}>{shortId(evm)}</span>
+                )}
               </Row>
             )}
             {tee?.genesis && (
               <Row label="Genesis message">
-                <ExternalLink href={hashscanMessage(tee.genesis.topic, tee.genesis.seq)}>
-                  {tee.genesis.topic} #{tee.genesis.seq}
-                </ExternalLink>
+                {ok(ENTITY_ID, tee.genesis.topic) && Number.isSafeInteger(tee.genesis.seq) ? (
+                  <ExternalLink href={hashscanMessage(tee.genesis.topic, tee.genesis.seq)}>
+                    {tee.genesis.topic} #{tee.genesis.seq}
+                  </ExternalLink>
+                ) : (
+                  <span>
+                    {String(tee.genesis.topic)} #{String(tee.genesis.seq)}
+                  </span>
+                )}
               </Row>
             )}
             {running && (

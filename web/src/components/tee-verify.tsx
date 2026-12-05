@@ -2,9 +2,11 @@ import { ChevronRightIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { CodeBlock } from "@/components/code-block";
 import { ExternalLink } from "@/components/external-link";
+import { TeeBrowserVerify } from "@/components/tee-browser-verify";
 import { alephMessage, hashscanMessage } from "@/components/tee-card";
 import { Card } from "@/components/ui/card";
 import type { TeeAttestation, TeeStatus } from "@/lib/api";
+import { COMMIT, ENTITY_ID, EVM_ADDRESS, HEX64, ok, REPORT_DATA } from "@/lib/tee-values";
 
 function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
   return (
@@ -18,13 +20,6 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
   );
 }
 
-// API values go into commands visitors paste into a shell: each is shown only when it matches its exact format.
-const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
-const HEX64 = /^[0-9a-f]{64}$/;
-const COMMIT = /^[0-9a-f]{40}$/;
-const REPORT_DATA = /^[0-9a-f]{128}$/;
-const TOPIC_ID = /^\d+\.\d+\.\d+$/;
-const ok = (re: RegExp, v: unknown): v is string => typeof v === "string" && re.test(v);
 
 function Malformed() {
   return <p className="text-destructive">Value from the API is malformed; command omitted.</p>;
@@ -46,7 +41,7 @@ export function TeeVerify({ att, tee }: { att: TeeAttestation; tee?: TeeStatus }
   const address = ok(EVM_ADDRESS, evm) ? evm : null;
   const rd = tee?.reportDataHex;
   const reportData = ok(REPORT_DATA, rd) ? rd : null;
-  const genesis = tee?.genesis && ok(TOPIC_ID, tee.genesis.topic) && Number.isSafeInteger(tee.genesis.seq) ? tee.genesis : null;
+  const genesis = tee?.genesis && ok(ENTITY_ID, tee.genesis.topic) && Number.isSafeInteger(tee.genesis.seq) ? tee.genesis : null;
   let n = 0;
   return (
     <Card className="gap-0 p-0">
@@ -54,9 +49,12 @@ export function TeeVerify({ att, tee }: { att: TeeAttestation; tee?: TeeStatus }
         <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-5 py-4 font-semibold select-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
           <ChevronRightIcon aria-hidden="true" className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
           Verify it yourself
-          <span className="ml-auto text-xs font-normal text-muted-foreground">no trust in this site needed</span>
+          <span className="ml-auto text-xs font-normal text-muted-foreground">{rebuild ? "no trust in this site needed" : "check it yourself"}</span>
         </summary>
         <div className="flex flex-col gap-6 border-t px-5 py-5">
+          <Step n={++n} title="Check the attestation in your browser">
+            <TeeBrowserVerify att={att} tee={tee} />
+          </Step>
           <Step n={++n} title="Check the live enclave without trusting our proxy">
             <p>
               The Aleph CLI checks the AMD signature chain, the measurement against the V-PROGRAM message, the firmware floor, a fresh

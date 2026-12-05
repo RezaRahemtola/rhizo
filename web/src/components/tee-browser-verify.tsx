@@ -1,0 +1,108 @@
+import { CheckIcon, LoaderCircleIcon, XIcon } from "lucide-react";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import type { TeeAttestation, TeeStatus } from "@/lib/api";
+import type { Check, Fetchers } from "@/lib/snp";
+import { cn } from "@/lib/utils";
+
+// Dev only: Aleph's CORS admits the production origin alone, so the dev server relays /aleph-api.
+const ALEPH_BASE = import.meta.env.DEV ? "/aleph-api" : undefined;
+// Guards against the proxy pointing at another publisher's V-PROGRAM.
+const PINNED_DEPLOYER = import.meta.env.VITE_BETA_DEPLOYER?.trim() || undefined;
+
+// AMD rate-limits KDS: every URL is fetched at most once per page session. Failed fetches are forgotten so a retry can succeed.
+const cache = new Map<string, Promise<unknown>>();
+function once<T>(key: string, load: () => Promise<T>): Promise<T> {
+  let p = cache.get(key) as Promise<T> | undefined;
+  if (!p) {
+    p = load();
+    p.catch(() => cache.delete(key));
+    cache.set(key, p);
+  }
+  return p;
+}
+
+async function get(url: string): Promise<Response> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${new URL(url, location.href).host} answered ${res.status}`);
+  return res;
+}
+
+async function runChecks(att: TeeAttestation, tee: TeeStatus): Promise<Check[]> {
+  const [snp, aleph] = await Promise.all([import("@/lib/snp"), import("@/lib/aleph-message")]);
+  const fetchers: Fetchers = {
+    certChain: (product) => {
+      const url = snp.certChainUrl(product);
+      return once(url, () => get(url).then((r) => r.text()));
+    },
+    vcek: (url) => once(url, () => get(url).then(async (r) => new Uint8Array(await r.arrayBuffer()))),
+  };
+  const vprogram = await once(`aleph:${att.itemHash}`, () => aleph.vprogramMeasurements(att.itemHash, ALEPH_BASE)).catch(
+    (e: unknown) => ({ error: `V-PROGRAM message: ${e instanceof Error ? e.message : String(e)}` }),
+  );
+  return snp.verifyAttestation(
+    { reportHex: tee.reportHex ?? "", evmAddress: tee.identity.evmAddress, vprogram, pinnedSender: PINNED_DEPLOYER, tcbFloor: att.tcbFloor },
+    fetchers,
+  );
+}
+
+type State = { kind: "idle" } | { kind: "running" } | { kind: "done"; checks: Check[] } | { kind: "error"; message: string };
+
+export function TeeBrowserVerify({ att, tee }: { att: TeeAttestation; tee?: TeeStatus }) {
+  const [state, setState] = useState<State>({ kind: "idle" });
+  const ready = !!tee?.reportHex;
+  const verify = () => {
+    if (!tee) return;
+    setState({ kind: "running" });
+    runChecks(att, tee).then(
+      (checks) => setState({ kind: "done", checks }),
+      (e: unknown) => setState({ kind: "error", message: e instanceof Error ? e.message : String(e) }),
+    );
+  };
+  const passed = state.kind === "done" && state.checks.every((c) => c.ok);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="outline" size="sm" onClick={verify} disabled={!ready || state.kind === "running"}>
+          {state.kind === "running" && <LoaderCircleIcon aria-hidden="true" className="animate-spin" />}
+          Verify in my browser
+        </Button>
+        {!ready && <span className="text-xs">The enclave has not published its report yet.</span>}
+      </div>
+      <p>
+        Your browser checks AMD's signature, the firmware level and that this exact measurement is the one published on Aleph; to tie that
+        measurement to Rhizo's source code, rebuild the image (step below).
+      </p>
+      {state.kind === "error" && (
+        <p role="alert" className="text-destructive">
+          Could not run the checks: {state.message}
+        </p>
+      )}
+      {state.kind === "done" && (
+        <div aria-live="polite" className="flex flex-col gap-1.5 rounded-lg border p-3">
+          <ul className="flex flex-col gap-1.5">
+            {state.checks.map((c) => (
+              <li key={c.id} className="flex items-start gap-2">
+                {c.ok ? (
+                  <CheckIcon aria-label="passed" className="mt-0.5 size-4 shrink-0 text-positive" />
+                ) : (
+                  <XIcon aria-label="failed" className="mt-0.5 size-4 shrink-0 text-negative" />
+                )}
+                <span className="min-w-0">
+                  <span className="text-foreground">{c.label}</span>
+                  <span className="break-words"> · {c.reason}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className={cn("mt-1 border-t pt-2 font-medium", passed ? "text-positive" : "text-negative")}>
+            {passed
+              ? "Verified: an AMD-genuine, non-debug enclave running the measurement published in this V-PROGRAM created this address."
+              : "Not verified: at least one check failed."}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
