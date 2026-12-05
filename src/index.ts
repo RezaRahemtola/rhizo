@@ -6,7 +6,7 @@ import { backfillCapitalRows } from "./db/capital-backfill.js";
 import { recordCapitalEntries } from "./db/capital-entries.js";
 import { startCapitalDetector } from "./dashboard/capital-detect.js";
 import { formatUsdc } from "./db/ledger.js";
-import { beginSale, finalizeSale, markPendingSalesOwed, recordFlatSale } from "./db/sales.js";
+import { beginSale, finalizeSale, markPendingSalesOwed, recordFlatSale, recordUpstreamLoss } from "./db/sales.js";
 import { insertRequest, updateRequest } from "./db/requests.js";
 import { baseAccount } from "./base/wallet.js";
 import { createBaseBalanceReader } from "./base/balance.js";
@@ -80,6 +80,9 @@ const app = createApp({
       insertRequest(db, { id: r.id, env: r.env, model: r.model, provider: r.provider, price: formatUsdc(r.priceAtomic) }),
     finish: (id, r) => updateRequest(db, id, r),
   },
+  onCreditLoss: (e) => {
+    recordUpstreamLoss(db, e);
+  },
   // Must stay synchronous: app.ts guards it with a try/catch that an async handler would escape.
   onSettled: (e) => {
     recordFlatSale(db, {
@@ -93,7 +96,7 @@ const app = createApp({
       provider: e.provider,
       ...(e.note ? { note: e.note } : {}),
       owner: isOwner(cfg.ownerAddresses, e.payer),
-    });
+    }, e.upstream);
     updateRequest(db, e.requestId, { payer: e.payer, settleTx: e.txId });
     log.info(`[settled] ${e.network} request=${e.requestId} payer=${e.payer} tx=${e.txId} amount=${e.nativeAtomic} ${e.asset}`);
   },

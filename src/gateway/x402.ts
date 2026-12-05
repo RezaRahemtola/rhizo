@@ -1,4 +1,4 @@
-import { HTTPFacilitatorClient, x402ResourceServer, type FacilitatorClient } from "@x402/core/server";
+import { HTTPFacilitatorClient, x402ResourceServer, type FacilitatorClient, type RouteConfig } from "@x402/core/server";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { paymentMiddleware } from "@x402/express";
 import { bazaarResourceServerExtension, declareDiscoveryExtension } from "@x402/extensions/bazaar";
@@ -13,6 +13,7 @@ import { catalogQuote, type Quote } from "./quote.js";
 import { HBAR_ASSET, usdToTinybars, type HbarRateSource } from "./hbar.js";
 import { findModel, kindOf, type ModelSpec } from "./models.js";
 import { log } from "../log.js";
+import { creditPriceAtomic, parseCreditOrder } from "../compute/aleph.js";
 
 export type PaidAsset = "USDC" | "HBAR";
 
@@ -30,6 +31,8 @@ export type SettledPayment = {
   model: string;
   provider: string;
   note?: string;
+  /** Set for resold purchases (compute credits): what Rhizo paid its supplier on Base. */
+  upstream?: { costAtomic: bigint; payTo?: string; tx?: string };
 };
 
 export const USDC_ID: Record<Env, string> = { testnet: "0.0.429274", mainnet: "0.0.456858" };
@@ -74,6 +77,25 @@ const bazaar = {
     },
     output: { example: { contentType: "audio/mpeg", body: "<binary audio bytes>" } },
   }),
+  credits: declareDiscoveryExtension({
+    bodyType: "json",
+    input: { address: "0x1234567890AbcdEF1234567890aBcdef12345678", usd: 1 },
+    inputSchema: {
+      properties: { address: { type: "string" }, usd: { type: "number", minimum: 0.005, maximum: 5 } },
+      required: ["address", "usd"],
+    },
+    output: {
+      example: {
+        address: "0x1234567890AbcdEF1234567890aBcdef12345678",
+        usd: 1,
+        credits: 1_000_000,
+        messageHash: "<aleph message item_hash>",
+        alephMessageUrl: "https://api2.aleph.im/api/v0/messages/<item_hash>",
+        paymentTx: "<Base transaction of the LibertAI payment, or null>",
+        note: "credits arrive on the address within a few minutes",
+      },
+    },
+  }),
 };
 
 export type UpfrontSettlement = { network: Env; payer: string; txId: string; amountAtomic: bigint };
@@ -86,6 +108,16 @@ const upfront = new Map<string, UpfrontSettlement & { at: number }>();
 
 function payloadKey(payload: unknown): string {
   return JSON.stringify(payload ?? null);
+}
+
+/** Identity of the signed payment in a PAYMENT-SIGNATURE header (its payload), or undefined if it does not decode. */
+export function paymentPayloadKey(paymentSignatureHeader: string | undefined): string | undefined {
+  if (!paymentSignatureHeader) return undefined;
+  try {
+    return payloadKey(decodePaymentSignatureHeader(paymentSignatureHeader).payload);
+  } catch {
+    return undefined;
+  }
 }
 
 export function rememberUpfrontSettlement(payload: unknown, s: UpfrontSettlement): void {
@@ -158,6 +190,12 @@ export function signedPayment(paymentSignatureHeader: string | undefined): Signe
 
 // res.locals keys set by the validation middleware in app.ts.
 export type GatewayLocals = { body: GatewayBody; model: ModelSpec; requestId: string };
+
+/** res.locals of a validated POST /compute/credits; its presence routes the request to the mainnet authorization middleware. */
+export type CreditLocals = { creditOrder: { address: `0x${string}`; usd: number }; requestId: string };
+
+/** The only network compute credits are sold on. */
+export const CREDIT_NETWORK: Env = "mainnet";
 
 /** Normalizes a body of any route; the route itself was checked against the model's kind by app.ts. */
 export function normalizeAnyBody(raw: unknown, networks: Env | readonly Env[]): { body: GatewayBody; model: ModelSpec } {
@@ -284,6 +322,32 @@ async function buildDispatchUnsafe(
         },
       })),
     );
+    // Compute credits: authorization flow only (settled after the LibertAI purchase succeeds), mainnet only.
+    const creditAccepts = assets.map((asset) => ({
+      scheme: "exact",
+      network: CAIP2[CREDIT_NETWORK],
+      payTo: cfg.hedera[CREDIT_NETWORK]!.account,
+      price: async (ctx: { adapter: { getBody?(): unknown } }) => {
+        const order = parseCreditOrder(ctx.adapter.getBody?.());
+        if ("error" in order) throw new Error(order.error);
+        const usd = creditPriceAtomic(order.usd);
+        if (asset === "USDC") return { amount: usd.toString(), asset: USDC_ID[CREDIT_NETWORK] };
+        const rate = hbarRate!.peek();
+        if (!rate) throw new Error("HBAR rate unavailable");
+        return { amount: usdToTinybars(usd, rate).toString(), asset: HBAR_ASSET, extra: { [USD_EXTRA]: usd.toString() } };
+      },
+    }));
+    const creditRoute: Record<string, RouteConfig> =
+      flow === "authorization" && set.includes(CREDIT_NETWORK)
+        ? {
+            "POST /compute/credits": {
+              accepts: creditAccepts,
+              description: "Aleph Cloud compute credits delivered to any EVM address, charged only on success",
+              extensions: bazaar.credits,
+              mimeType: "application/json",
+            },
+          }
+        : {};
     bySet.set(
       `${flow}:${assets.join("+")}:${set.join(",")}`,
       paymentMiddleware(
@@ -291,6 +355,7 @@ async function buildDispatchUnsafe(
           "POST /v1/chat/completions": { accepts, description: "OpenAI-compatible chat completion", extensions: bazaar.chat, mimeType: "application/json" },
           "POST /v1/images/generations": { accepts, description: "OpenAI-compatible image generation", extensions: bazaar.images, mimeType: "application/json" },
           "POST /v1/audio/speech": { accepts, description: "OpenAI-compatible text-to-speech", extensions: bazaar.speech, mimeType: "audio/mpeg" },
+          ...creditRoute,
         },
         server,
         undefined,
@@ -357,12 +422,15 @@ export async function buildPaymentMiddleware(
   const handler: RequestHandler = async (req, res, next) => {
     const { available, bySet } = current;
     const model = (res.locals as Partial<GatewayLocals>).model;
-    const set = available.filter((n) => !model || model.networks.includes(n));
+    const credit = (res.locals as Partial<CreditLocals>).creditOrder !== undefined;
+    const set = credit ? available.filter((n) => n === CREDIT_NETWORK) : available.filter((n) => !model || model.networks.includes(n));
     // Without a fresh rate only USDC is offered, never a stale HBAR price.
     const assets = hbarRate && (await hbarRate.get()) ? "USDC+HBAR" : "USDC";
-    const mw = bySet.get(`${model ? flowFor(model) : "authorization"}:${assets}:${set.join(",")}`);
+    const flow = !credit && model ? flowFor(model) : "authorization";
+    const mw = bySet.get(`${flow}:${assets}:${set.join(",")}`);
     if (!mw) {
-      res.status(503).json({ error: { message: "no payment network available for this model", type: "service_unavailable" } });
+      if (credit) res.status(503).json({ error: "compute credits temporarily unavailable" });
+      else res.status(503).json({ error: { message: "no payment network available for this model", type: "service_unavailable" } });
       return;
     }
     return mw(req, res, next);

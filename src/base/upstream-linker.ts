@@ -6,7 +6,7 @@ import { log } from "../log.js";
 
 /**
  * Links computed-cost sales and agent inference costs (x402 `upto` settles in the background, so no upstream tx is known at
- * sale time), and Aleph credit purchases (the credits endpoint returns no settle tx), to the Base USDC transfer that paid them. Matching is on the Transfer event (from the
+ * sale time), and Aleph credit purchases and their upstream_cost losses (the credits endpoint returns no settle tx), to the Base USDC transfer that paid them. Matching is on the Transfer event (from the
  * agent, amount == cost, to == payTo), never on the tx sender: Permit2 or a facilitator may submit it.
  * Database only: the sale was already published to HCS once with its cost.
  */
@@ -14,6 +14,8 @@ export const TRANSFER = parseAbiItem("event Transfer(address indexed from, addre
 
 const MIN_AGE_MS = 60_000;
 const MATCH_WINDOW_MS = 30 * 60_000;
+// Credit purchases and their losses are paid on Base before the row is booked.
+const PAID_FIRST_LEAD_MS = 5 * 60_000;
 const UNMATCHED_AFTER_MS = 24 * 3600_000;
 const KEEP_TRANSFERS_MS = 3 * 24 * 3600_000;
 // Block time is measured on-chain (Base produced 2 s blocks, then 200 ms ones); this is only the fallback.
@@ -119,7 +121,7 @@ export type LinkerDeps = {
   now?: () => number;
 };
 
-type Sale = { id: number; ts: number; cost: bigint; payTo: string | null };
+type Sale = { id: number; ts: number; cost: bigint; payTo: string | null; paidFirst: boolean };
 type Transfer = { tx_hash: string; log_index: number; ts: number; to_addr: string; amount: string };
 
 const toAtomic = (decimal: string) => BigInt(decimal.replace(".", ""));
@@ -136,13 +138,13 @@ export function createUpstreamLinker(deps: LinkerDeps) {
   const pendingSales = (): Sale[] => {
     const rows = db
       .prepare(
-        `SELECT id, ts, upstream_cost AS cost, upstream_pay_to AS payTo FROM ledger_entries
-         WHERE env = 'mainnet' AND kind IN ('sale', 'owner_sale', 'agent_inference_cost', 'compute_cost') AND upstream_link = 'pending'
+        `SELECT id, ts, upstream_cost AS cost, upstream_pay_to AS payTo, (kind = 'upstream_cost' OR model = 'aleph-credits') AS paidFirst FROM ledger_entries
+         WHERE env = 'mainnet' AND kind IN ('sale', 'owner_sale', 'agent_inference_cost', 'compute_cost', 'upstream_cost') AND upstream_link = 'pending'
            AND CAST(upstream_cost AS REAL) > 0 AND upstream_tx IS NULL
          ORDER BY ts, id`,
       )
-      .all() as { id: number; ts: string; cost: string; payTo: string | null }[];
-    return rows.map((r) => ({ id: r.id, ts: Date.parse(r.ts), cost: toAtomic(r.cost), payTo: r.payTo?.toLowerCase() ?? null }));
+      .all() as { id: number; ts: string; cost: string; payTo: string | null; paidFirst: number }[];
+    return rows.map((r) => ({ id: r.id, ts: Date.parse(r.ts), cost: toAtomic(r.cost), payTo: r.payTo?.toLowerCase() ?? null, paidFirst: r.paidFirst === 1 }));
   };
 
   const getCursor = () => (db.prepare(`SELECT block FROM upstream_link_cursor WHERE env = 'mainnet'`).get() as { block: number } | undefined)?.block;
@@ -164,7 +166,7 @@ export function createUpstreamLinker(deps: LinkerDeps) {
         setCursor.run(head + 1);
         return true;
       }
-      const behind = Math.ceil((now() - pending[0]!.ts + START_MARGIN_MS) / blockMs);
+      const behind = Math.ceil((now() - pending[0]!.ts + START_MARGIN_MS + PAID_FIRST_LEAD_MS) / blockMs);
       from = Math.max(0, head - behind);
     }
     const next = await scan({
@@ -198,8 +200,8 @@ export function createUpstreamLinker(deps: LinkerDeps) {
     const used = new Set<string>();
     const link = db.prepare(
       `UPDATE ledger_entries SET upstream_tx = @tx, upstream_explorer_url = @url, upstream_link = 'linked', link_status = 'linked',
-         tx_id = CASE WHEN kind IN ('agent_inference_cost', 'compute_cost') THEN @tx ELSE tx_id END,
-         explorer_url = CASE WHEN kind IN ('agent_inference_cost', 'compute_cost') THEN @url ELSE explorer_url END
+         tx_id = CASE WHEN kind IN ('agent_inference_cost', 'compute_cost', 'upstream_cost') THEN @tx ELSE tx_id END,
+         explorer_url = CASE WHEN kind IN ('agent_inference_cost', 'compute_cost', 'upstream_cost') THEN @url ELSE explorer_url END
        WHERE id = @id`,
     );
     const unmatched = db.prepare(`UPDATE ledger_entries SET upstream_link = 'unmatched' WHERE id = ?`);
@@ -209,7 +211,7 @@ export function createUpstreamLinker(deps: LinkerDeps) {
         (t) =>
           !used.has(t.tx_hash) &&
           BigInt(t.amount) === s.cost &&
-          t.ts >= s.ts &&
+          t.ts >= s.ts - (s.paidFirst ? PAID_FIRST_LEAD_MS : 0) &&
           t.ts <= s.ts + MATCH_WINDOW_MS &&
           (s.payTo ? t.to_addr === s.payTo : true),
       );

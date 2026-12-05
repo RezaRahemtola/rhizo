@@ -16,6 +16,7 @@ import {
 import { MAX_TOKENS_BILLED_DEFAULT, priceAtomic } from "./pricing.js";
 import { HBAR_ASSET, HBAR_MARGIN_BPS } from "./hbar.js";
 import { FACILITATOR_URL, USDC_ID } from "./x402.js";
+import { CREDIT_MAX_USD, CREDIT_MIN_USD } from "../compute/aleph.js";
 
 function usd(atomic: bigint): string {
   return (Number(atomic) / 1e6).toString();
@@ -93,7 +94,7 @@ Free upstream models are served through BlockRun and resold at a flat price. Met
 A free model may be served by another free model when the requested one is saturated, by Rhizo's fallback or by BlockRun itself; the response "model" field and the x-rhizo-served-model header say which.
 
 ${models.map((m) => priceLine(m, cfg.enabledNetworks)).join("\n")}
-${images.length > 0 ? imagesSection(api, images) : ""}${speech.length > 0 ? speechSection(api, speech) : ""}
+${images.length > 0 ? imagesSection(api, images) : ""}${speech.length > 0 ? speechSection(api, speech) : ""}${cfg.enabledNetworks.includes("mainnet") ? creditsSection(base) : ""}
 ## Client example
 
 Needs a Hedera ${net} account funded with USDC (token ${USDC_ID[net]}) and associated to it.
@@ -189,6 +190,31 @@ import OpenAI from "openai";
 const openai = new OpenAI({ baseURL: "${api}", apiKey: "x402", fetch: pay });
 const audio = await openai.audio.speech.create({ model: "${example.id}", input: "Hello from Rhizo.", ${voice}response_format: "${sp.formats[0]}" });
 fs.writeFileSync("hello.${sp.formats[0]}", Buffer.from(await audio.arrayBuffer()));
+\`\`\`
+`;
+}
+
+function creditsSection(base: string): string {
+  return `
+## Compute credits
+
+POST ${base}/compute/credits with { "address": "0x...", "usd": 1 } buys Aleph Cloud credits (1 USD = 1,000,000 credits) for any EVM address; they pay that address's Aleph VPS and confidential VMs. Hedera mainnet only, x402 in USDC or HBAR like inference.
+
+- Price: usd + the larger of 5% of usd and $0.003, rounded up to $0.000001 (usd 1 costs $1.05). usd is a JSON number from ${CREDIT_MIN_USD} to ${CREDIT_MAX_USD} with at most 6 decimals.
+- The address must be a 0x EVM address; mixed case must match the EIP-55 checksum. Invalid requests get HTTP 400 before any payment.
+- Charged only on success: the payment is verified, Rhizo buys the credits from LibertAI, and the payment settles only if that purchase succeeds. A failure answers an error and nothing is charged. A signed payment buys once; reusing it answers HTTP 409.
+- Success answers { address, usd, credits, messageHash, alephMessageUrl, paymentTx, note }; credits arrive on the address within a few minutes. HTTP 503 means credits are temporarily unavailable.
+- Balance and runway: GET ${base}/compute/balance?address=0x... (free).
+
+Example with the paying fetch \`pay\` from the client example below (Hedera mainnet account):
+
+\`\`\`ts
+const res = await pay("${base}/compute/credits", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ address: "0xYourAlephAddress", usd: 1 }),
+});
+console.log(res.status, await res.json());
 \`\`\`
 `;
 }

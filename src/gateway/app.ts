@@ -1,4 +1,4 @@
-import { parseUnits } from "viem";
+import { getAddress, parseUnits } from "viem";
 import { randomUUID } from "node:crypto";
 import { decodePaymentResponseHeader, decodePaymentSignatureHeader } from "@x402/core/http";
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
@@ -7,11 +7,11 @@ import type { BaseBalanceReader } from "../base/balance.js";
 import type { GasByEnv } from "../dashboard/gas.js";
 import { corsFor, dashboardRoutes } from "../dashboard/routes.js";
 import type { Db } from "../db/index.js";
-import { SaleReplayError, type SaleFinal, type SaleStart } from "../db/sales.js";
+import { SaleReplayError, type SaleFinal, type SaleStart, type UpstreamLoss } from "../db/sales.js";
 import { HttpError } from "./errors.js";
 import { buildAgentCard } from "./agent-card.js";
 import { buildLlmsTxt } from "./llms.js";
-import { PriceCeilingError, signedPaymentOf, type PayScheme } from "../base/x402client.js";
+import { paidFetch, PriceCeilingError, signedPaymentOf, type PaidFetch, type PayScheme } from "../base/x402client.js";
 import { imagesOf, normalizeImageBody, toOpenAiImages, type ImageBody } from "./images.js";
 import { MODELS, kindOf, servedMatches, toOpenRouterModel, type ModelKind, type ModelSpec } from "./models.js";
 import { failureAmounts, freeFallbacks, maxUpstreamFor, normalizeBody, settleAmounts, usageCostAtomic, type ChatBody } from "./pricing.js";
@@ -23,12 +23,15 @@ import { IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, type Upstream
 import { refundTinybars } from "./hbar.js";
 import { getTeeStatus } from "../tee/state.js";
 import {
+  CREDIT_NETWORK,
   flowFor,
   modelNetworks,
+  paymentPayloadKey,
   networksWithAccount,
   signedPayment,
   takeUpfrontSettlement,
   takeVerifiedPayer,
+  type CreditLocals,
   type GatewayLocals,
   type SignedPayment,
   type SettledPayment,
@@ -36,6 +39,7 @@ import {
 } from "./x402.js";
 import { log } from "../log.js";
 import { computeRoutes } from "../compute/routes.js";
+import { buyCredits, CREDITS_PER_USD, paymentOf, parseCreditOrder, USDC_ATOMIC_PER_USD, type CreditBuy } from "../compute/aleph.js";
 
 export const REFUND_TX_HEADER = "X-Rhizo-Refund-Tx";
 /** In the paid asset's smallest unit: atomic USDC, or tinybars for HBAR. */
@@ -44,6 +48,16 @@ export const REFUND_ASSET_HEADER = "X-Rhizo-Refund-Asset";
 /** Set, with SERVED_MODEL_HEADER, only when another model than the requested free one answered. */
 export const REQUESTED_MODEL_HEADER = "x-rhizo-requested-model";
 export const SERVED_MODEL_HEADER = "x-rhizo-served-model";
+
+/** Upper bound on one LibertAI credits purchase; past it the purchase counts as failed and the customer is not charged. */
+export const CREDIT_TIMEOUT_MS = 60_000;
+/** Base USDC that compute credit purchases never touch: it pays inference upstreams. */
+export const CREDIT_FLOAT_FLOOR_ATOMIC = 1_000_000n;
+/** A purchase's cost counts against the float for this long, beyond the Base balance cache TTL (60 s) that hides it. */
+const CREDIT_RECENT_SPEND_MS = 120_000;
+/** A signed payment that reached LibertAI is refused for this long, beyond its validity window. */
+const CREDIT_USED_PAYMENT_TTL_MS = 10 * 60_000;
+const CREDIT_FAILED = "credit purchase failed, you were not charged";
 
 // Persistence hooks for request rows; omitted in tests that do not need them.
 export type RequestRecorder = {
@@ -69,6 +83,11 @@ export type AppDeps = {
   payment: RequestHandler;
   /** Flat-priced payments, once settled (on response finish). */
   onSettled: (e: SettledPayment) => void;
+  /**
+   * A credit purchase Rhizo pays without a sale: LibertAI kept our Base payment without delivering, or delivered
+   * and the customer's payment did not settle. Must stay synchronous.
+   */
+  onCreditLoss?: (e: UpstreamLoss) => void;
   requests?: RequestRecorder;
   /** Prices a validated request; must match the payment middleware's price. Defaults to catalog prices. */
   quote?: Quote;
@@ -91,6 +110,10 @@ export type AppDeps = {
   fetchImage?: typeof fetch;
   /** Downloads the audio of upstream speech answers that carry a URL. */
   fetchAudio?: typeof fetch;
+  /** x402 Base client for one LibertAI credits purchase, refusing any requirement above maxAtomic. Defaults to paidFetch. */
+  creditsFetch?: (maxAtomic: bigint) => PaidFetch;
+  /** Defaults to CREDIT_TIMEOUT_MS. */
+  creditTimeoutMs?: number;
 };
 
 function openAiError(res: express.Response, status: number, message: string, type: string) {
@@ -530,6 +553,230 @@ export function createApp(deps: AppDeps): Express {
   app.post("/v1/chat/completions", validateFor("chat"), deps.payment, serve);
   app.post("/v1/images/generations", validateFor("image"), deps.payment, serve);
   app.post("/v1/audio/speech", validateFor("speech"), deps.payment, serve);
+
+  // Compute credits: verify, buy from LibertAI, then the middleware settles only on a status < 400.
+  // reservedAtomic covers purchases in flight; recentSpend covers settled ones the cached Base balance does not show yet.
+  let reservedAtomic = 0n;
+  const recentSpend: { atomic: bigint; at: number }[] = [];
+  // Signed payloads that reached the purchase step, whatever its outcome: one payload buys at most once.
+  const usedPayments = new Map<string, number>();
+  type CreditState = CreditLocals & {
+    usdAtomic: bigint;
+    release: () => void;
+    paid?: SignedPayment;
+    bought?: CreditBuy;
+  };
+
+  const validateCredits: RequestHandler = async (req, res, next) => {
+    const order = parseCreditOrder(req.body);
+    if ("error" in order) {
+      res.status(400).json({ error: order.error });
+      return;
+    }
+    const usdAtomic = BigInt(Math.round(order.usd * USDC_ATOMIC_PER_USD));
+    const usdc = (await deps.baseBalance?.get())?.usdc;
+    // A stale balance would let each expired recentSpend entry re-open the float.
+    const stale = deps.baseBalance?.stale?.() ?? false;
+    // Synchronous from here to the reservation, so concurrent requests see each other's reservations.
+    const now = Date.now();
+    while (recentSpend.length > 0 && now - recentSpend[0]!.at > CREDIT_RECENT_SPEND_MS) recentSpend.shift();
+    const recent = recentSpend.reduce((sum, r) => sum + r.atomic, 0n);
+    if (usdc == null || stale || parseUnits(usdc, 6) - reservedAtomic - recent - usdAtomic < CREDIT_FLOAT_FLOOR_ATOMIC) {
+      res.status(503).json({ error: "compute credits temporarily unavailable" });
+      return;
+    }
+    reservedAtomic += usdAtomic;
+    let held = true;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      reservedAtomic -= usdAtomic;
+    };
+    // Covers responses that never reach the handler (402, verify failure, client gone).
+    res.on("close", release);
+    const locals = res.locals as CreditState;
+    locals.creditOrder = { address: getAddress(order.address), usd: order.usd };
+    locals.requestId = randomUUID();
+    locals.usdAtomic = usdAtomic;
+    locals.release = release;
+    res.on("finish", () => {
+      const bought = locals.bought;
+      if (!bought) return;
+      const { address, usd } = locals.creditOrder;
+      let settled: ReturnType<typeof decodePaymentResponseHeader> | undefined;
+      try {
+        const header = res.getHeader("PAYMENT-RESPONSE");
+        settled = typeof header === "string" ? decodePaymentResponseHeader(header) : undefined;
+      } catch {
+        settled = undefined;
+      }
+      if (res.statusCode >= 400 || !settled?.success) {
+        log.error(
+          `[compute] UNPAID delivery request=${locals.requestId}: ${usd} USD of credits went to ${address} (message ${bought.messageHash}, LibertAI tx ${bought.tx ?? "unknown"}) but the customer's payment did not settle (status ${res.statusCode})`,
+        );
+        unpaidDelivery(locals.requestId, bought);
+        return;
+      }
+      const amountAtomic = locals.paid?.usdAtomic ?? 0n;
+      try {
+        deps.onSettled({
+          network: String(settled.network).endsWith("mainnet") ? "mainnet" : "testnet",
+          payer: settled.payer ?? "",
+          txId: settled.transaction,
+          amountAtomic,
+          asset: locals.paid?.asset ?? "USDC",
+          nativeAtomic: locals.paid?.nativeAtomic ?? amountAtomic,
+          requestId: locals.requestId,
+          model: "aleph-credits",
+          provider: "libertai-credits",
+          note: `Aleph credits to ${address}: ${bought.messageHash}`,
+          upstream: { costAtomic: locals.usdAtomic, ...(bought.payTo ? { payTo: bought.payTo } : {}), ...(bought.tx ? { tx: bought.tx } : {}) },
+        });
+      } catch (err) {
+        log.error(
+          `[compute] recording failed request=${locals.requestId} tx=${settled.transaction} payer=${settled.payer ?? "unknown"} credits to ${address} message ${bought.messageHash}: ${err instanceof Error ? err.message : "unknown error"}`,
+        );
+      }
+    });
+    next();
+  };
+
+  const bookCreditLoss = (e: Omit<UpstreamLoss, "env">) => {
+    try {
+      if (!deps.onCreditLoss) throw new Error("no credit loss recorder configured");
+      deps.onCreditLoss({ env: CREDIT_NETWORK, ...e });
+    } catch (err) {
+      log.error(
+        `[compute] booking loss failed request=${e.requestId} cost=${e.costAtomic} tx=${e.tx ?? "unknown"} (${e.note}): ${err instanceof Error ? err.message : "unknown error"}`,
+      );
+    }
+  };
+  const unpaidDelivery = (requestId: string, bought: CreditBuy) =>
+    bookCreditLoss({
+      requestId,
+      costAtomic: bought.paidAtomic,
+      ...(bought.payTo ? { payTo: bought.payTo } : {}),
+      ...(bought.tx ? { tx: bought.tx } : {}),
+      note: `unpaid delivery: ${bought.messageHash}`,
+    });
+  const owedByLibertai = (requestId: string, err: unknown): boolean => {
+    const p = paymentOf(err);
+    if (!p) return false;
+    const why = err instanceof Error ? err.message : "unknown error";
+    bookCreditLoss({
+      requestId,
+      costAtomic: p.amountAtomic,
+      ...(p.payTo ? { payTo: p.payTo } : {}),
+      ...(p.transaction ? { tx: p.transaction } : {}),
+      note: `owed by LibertAI: ${why.slice(0, 200)}`,
+    });
+    return true;
+  };
+
+  class CreditTimeoutError extends Error {
+    constructor() {
+      super("LibertAI credits purchase timed out");
+      this.name = "CreditTimeoutError";
+    }
+  }
+
+  // Rejects with CreditTimeoutError past the timeout; a later outcome of the purchase is only logged.
+  async function buyCreditsTimed(usd: number, address: string, requestId: string): Promise<{ out?: CreditBuy; err?: unknown; signed: boolean }> {
+    const ceiling = BigInt(Math.round(usd * USDC_ATOMIC_PER_USD));
+    const pf = (deps.creditsFetch ?? ((max: bigint) => paidFetch(cfg, { maxAtomic: max })))(ceiling);
+    const abort = new AbortController();
+    const timed = Object.assign((input: Parameters<typeof fetch>[0], init?: RequestInit) => pf(input, { ...init, signal: abort.signal }), {
+      takePayment: () => pf.takePayment(),
+      signedPayTo: () => pf.signedPayTo(),
+    }) as PaidFetch;
+    const buy = buyCredits(usd, { paidFetch: timed, url: cfg.libertaiCreditsUrl, owner: address });
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        reject(new CreditTimeoutError());
+      }, deps.creditTimeoutMs ?? CREDIT_TIMEOUT_MS);
+    });
+    try {
+      return { out: await Promise.race([buy, timeout]), signed: true };
+    } catch (err) {
+      if (err instanceof CreditTimeoutError) {
+        buy.then(
+          (late) => {
+            log.error(`[compute] request=${requestId} LibertAI answered after the timeout: credits ${late.messageHash} delivered to ${address} unpaid`);
+            unpaidDelivery(requestId, late);
+          },
+          (lateErr) => {
+            if (owedByLibertai(requestId, lateErr)) log.error(`[compute] request=${requestId} LibertAI took our payment and failed after the timeout, owed by LibertAI`);
+          },
+        );
+      }
+      return { err, signed: pf.signedPayTo() !== undefined || paymentOf(err) !== undefined };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const sellCredits: RequestHandler = async (req, res) => {
+    const locals = res.locals as CreditState;
+    const { creditOrder, requestId, usdAtomic } = locals;
+    try {
+      const signature = req.header("payment-signature");
+      const key = paymentPayloadKey(signature);
+      if (!key) {
+        res.status(400).json({ error: "unreadable payment signature" });
+        return;
+      }
+      const now = Date.now();
+      for (const [k, at] of usedPayments) if (now - at > CREDIT_USED_PAYMENT_TTL_MS) usedPayments.delete(k);
+      if (usedPayments.has(key)) {
+        log.warn(`[compute] request=${requestId} refused a payment already used for a credits purchase`);
+        res.status(409).json({ error: "this payment was already used" });
+        return;
+      }
+      usedPayments.set(key, now);
+      locals.paid = signedPayment(signature);
+      const payer = verifiedPayer(signature) ?? "unknown";
+      const { out, err, signed } = await buyCreditsTimed(creditOrder.usd, creditOrder.address, requestId);
+      // Any signed upstream payment may have settled: count it against the float until the balance shows it.
+      if (signed) recentSpend.push({ atomic: usdAtomic, at: Date.now() });
+      if (!out) {
+        const p = paymentOf(err);
+        const why = err instanceof Error ? err.message : "unknown error";
+        if (p) {
+          log.error(
+            `[compute] request=${requestId} payer=${payer} purchase failed after LibertAI took ${p.amountAtomic} atomic USDC (tx ${p.transaction ?? "unknown"}, payTo ${p.payTo ?? "unknown"}), owed by LibertAI: ${why}`,
+          );
+          owedByLibertai(requestId, err);
+        } else {
+          log.error(`[compute] request=${requestId} payer=${payer} purchase of ${creditOrder.usd} USD for ${creditOrder.address} failed: ${why}`);
+        }
+        res.status(502).json({ error: CREDIT_FAILED });
+        return;
+      }
+      locals.bought = out;
+      log.info(`[compute] request=${requestId} payer=${payer} bought ${creditOrder.usd} USD of credits for ${creditOrder.address}: ${out.messageHash}`);
+      res.status(200).json({
+        address: creditOrder.address,
+        usd: creditOrder.usd,
+        credits: Math.round(creditOrder.usd * CREDITS_PER_USD),
+        messageHash: out.messageHash,
+        alephMessageUrl: `${cfg.alephApiBase}/api/v0/messages/${out.messageHash}`,
+        paymentTx: out.tx ?? null,
+        note: "credits arrive on the address within a few minutes",
+      });
+    } finally {
+      locals.release();
+    }
+  };
+
+  if (cfg.enabledNetworks.includes(CREDIT_NETWORK)) {
+    app.post("/compute/credits", validateCredits, deps.payment, sellCredits);
+  } else {
+    app.post("/compute/credits", (_req, res) => {
+      res.status(404).json({ error: "compute credits are sold on mainnet only" });
+    });
+  }
 
   const onError: ErrorRequestHandler = (err, _req, res, _next) => {
     if (err instanceof HttpError) {

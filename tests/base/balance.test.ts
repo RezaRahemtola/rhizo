@@ -39,6 +39,23 @@ describe("base balance reader", () => {
     expect(await broken.get()).toMatchObject({ address: ADDR, usdc: null, eth: null });
     err.mockRestore();
   });
+
+  it("is stale once no read succeeded for twice the TTL", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    let now = 0;
+    const readContract = vi.fn().mockResolvedValueOnce(1_000_000n).mockRejectedValue(new Error("rpc down"));
+    const r = createBaseBalanceReader({ address: ADDR, publicClient: { readContract, getBalance: vi.fn(async () => 0n) } as never, now: () => now });
+    expect(r.stale!()).toBe(true);
+    await r.get();
+    expect(r.stale!()).toBe(false);
+    now = 61_000;
+    await r.get();
+    expect(r.stale!()).toBe(false);
+    now = 121_000;
+    await r.get();
+    expect(r.stale!()).toBe(true);
+    err.mockRestore();
+  });
 });
 
 describe("/api/balances", () => {

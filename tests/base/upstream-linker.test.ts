@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { openDb, type Db } from "../../src/db/index.js";
 import { createUpstreamLinker, type LinkerClient } from "../../src/base/upstream-linker.js";
-import { beginSale, finalizeSale } from "../../src/db/sales.js";
+import { beginSale, finalizeSale, recordUpstreamLoss } from "../../src/db/sales.js";
 import { recordInferenceCost } from "../../src/agent/llm.js";
 
 const AGENT = "0x8a78f67eFf03A5900fc2A156A5F0E71247F8FF51" as const;
@@ -66,6 +66,23 @@ describe("upstream linker", () => {
     expect(r).toEqual({ tx_id: hash(7), explorer_url: `https://basescan.org/tx/${hash(7)}` });
   });
 
+  it("links a pending upstream_cost loss and sets its own tx", async () => {
+    const id = recordUpstreamLoss(db, { env: "mainnet", requestId: "r1", costAtomic: 5555n, payTo: PAY_TO, note: "unpaid delivery: h" });
+    db.prepare(`UPDATE ledger_entries SET ts = ? WHERE id = ?`).run(new Date(T0).toISOString(), id);
+    const { client } = stub([{ block: 950, tsMs: T0 + 60_000, hash: hash(8), value: 5555n }]);
+    expect(await linker(client).run()).toBe(1);
+    expect(row(id)).toMatchObject({ tx: hash(8), link: "linked", ls: "linked" });
+    expect((db.prepare(`SELECT tx_id FROM ledger_entries WHERE id = ?`).get(id) as any).tx_id).toBe(hash(8));
+  });
+
+  it("never gives a sale the transfer an upstream_cost loss already holds", async () => {
+    recordUpstreamLoss(db, { env: "mainnet", requestId: "r2", costAtomic: 800n, payTo: PAY_TO, tx: hash(9), note: "owed by LibertAI: x" });
+    const id = sale({ id: "1796000100", costAtomic: 800n, atMs: T0, payTo: PAY_TO });
+    const { client } = stub([{ block: 950, tsMs: T0 + 60_000, hash: hash(9), value: 800n }]);
+    expect(await linker(client).run()).toBe(0);
+    expect(row(id).link).toBe("pending");
+  });
+
   it("ignores transfers outside [ts, ts + 30 min]", async () => {
     const id = sale({ id: "1796000001", costAtomic: 500n, atMs: T0 });
     nowMs = T0 + 50 * 60_000;
@@ -75,6 +92,19 @@ describe("upstream linker", () => {
     ]);
     expect(await linker(client).run()).toBe(0);
     expect(row(id).link).toBe("pending");
+  });
+
+  it("links a credit sale booked 40 s after its transfer; an inference sale in that spot stays pending", async () => {
+    const credit = sale({ id: "1796000010", costAtomic: 700n, atMs: T0 + 40_000, payTo: PAY_TO });
+    db.prepare(`UPDATE ledger_entries SET model = 'aleph-credits' WHERE id = ?`).run(credit);
+    const inference = sale({ id: "1796000011", costAtomic: 900n, atMs: T0 + 40_000, payTo: PAY_TO });
+    const { client } = stub([
+      { block: 940, tsMs: T0, hash: hash(1), value: 700n },
+      { block: 941, tsMs: T0, hash: hash(2), value: 900n },
+    ]);
+    expect(await linker(client).run()).toBe(1);
+    expect(row(credit)).toMatchObject({ tx: hash(1), link: "linked" });
+    expect(row(inference).link).toBe("pending");
   });
 
   it("skips sales younger than a minute", async () => {

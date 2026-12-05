@@ -3,7 +3,7 @@ import { basescanTx, hashscanTx } from "../explorer.js";
 import { OWNER_PAYMENT_NOTE } from "./capital.js";
 import type { Db } from "./index.js";
 import { formatHbar } from "../gateway/hbar.js";
-import { formatUsdc } from "./ledger.js";
+import { formatUsdc, insertEntry } from "./ledger.js";
 
 /**
  * One ledger row per paid request (kind `sale`, or `owner_sale` for owner payers): the customer
@@ -76,10 +76,10 @@ function insertSale(db: Db, s: SaleStart, status: SaleStatus, final?: SaleFinal)
     .prepare(
       `INSERT INTO ledger_entries
          (ts, env, kind, chain, asset, amount, paid_usd, usd_value, counterparty, tx_id, explorer_url, link_status, request_id, note,
-          model, upstream_provider, upstream_cost, upstream_tx, upstream_explorer_url, upstream_link,
+          model, upstream_provider, upstream_cost, upstream_tx, upstream_explorer_url, upstream_link, upstream_pay_to,
           refund_amount, refund_tx, refund_explorer_url, margin, sale_status)
        VALUES (@ts, @env, @kind, 'hedera', @asset, @amount, @paidUsd, @usdValue, @payer, @tx, @explorer, @link, @requestId, @note,
-          @model, @provider, @cost, @upTx, @upUrl, @upLink, @refund, @refundTx, @refundUrl, @margin, @status)`,
+          @model, @provider, @cost, @upTx, @upUrl, @upLink, @upPayTo, @refund, @refundTx, @refundUrl, @margin, @status)`,
     )
     .run({
       ts: new Date().toISOString(),
@@ -101,6 +101,7 @@ function insertSale(db: Db, s: SaleStart, status: SaleStatus, final?: SaleFinal)
       upTx: final?.upstreamTx ?? null,
       upUrl: final?.upstreamTx ? basescanTx(final.upstreamTx) : null,
       upLink: cost === 0n ? null : final?.upstreamTx ? "linked" : "pending",
+      upPayTo: final?.upstreamPayTo?.toLowerCase() ?? null,
       refund: native.format(refundNative),
       refundTx: final?.refundTx ?? null,
       refundUrl: final?.refundTx ? hashscanTx(s.env, final.refundTx) : null,
@@ -159,9 +160,47 @@ export function finalizeSale(db: Db, id: number, f: SaleFinal): void {
   );
 }
 
-/** A sale with no upstream cost and no refund (flat-priced models), final at once. */
-export function recordFlatSale(db: Db, s: SaleStart): number {
-  return insertSale(db, s, "final", { upstreamCostAtomic: 0n, refundAtomic: 0n });
+/**
+ * A sale with no refund, final at once: flat-priced models (no upstream cost), or a resold purchase whose
+ * upstream cost is known (upstream_link 'pending' until the linker finds its Base transfer when no tx is given).
+ */
+export function recordFlatSale(db: Db, s: SaleStart, upstream?: { costAtomic: bigint; payTo?: string; tx?: string }): number {
+  return insertSale(db, s, "final", {
+    upstreamCostAtomic: upstream?.costAtomic ?? 0n,
+    refundAtomic: 0n,
+    ...(upstream?.tx ? { upstreamTx: upstream.tx } : {}),
+    ...(upstream?.payTo ? { upstreamPayTo: upstream.payTo } : {}),
+  });
+}
+
+export type UpstreamLoss = { env: Env; requestId: string; costAtomic: bigint; payTo?: string; tx?: string; note: string };
+
+/**
+ * An upstream payment no sale covers, booked as a negative `upstream_cost` row on Base. With a tx, upstream_tx keeps
+ * the upstream linker from giving that transfer to a sale; without one, the row is upstream_link 'pending' with its
+ * pay-to so the linker can attach the transfer.
+ */
+export function recordUpstreamLoss(db: Db, e: UpstreamLoss): number {
+  return db.transaction(() => {
+    const id = insertEntry(db, {
+      env: e.env,
+      kind: "upstream_cost",
+      chain: "base",
+      asset: "USDC",
+      amount: formatUsdc(-e.costAtomic),
+      usdValue: -Number(e.costAtomic) / 1e6,
+      counterparty: e.payTo,
+      txId: e.tx,
+      explorerUrl: e.tx ? basescanTx(e.tx) : undefined,
+      linkStatus: e.tx ? "linked" : "pending",
+      requestId: e.requestId,
+      note: e.note,
+    });
+    db.prepare(
+      `UPDATE ledger_entries SET upstream_cost = ?, upstream_pay_to = ?, upstream_tx = ?, upstream_explorer_url = ?, upstream_link = ? WHERE id = ?`,
+    ).run(formatUsdc(e.costAtomic), e.payTo?.toLowerCase() ?? null, e.tx ?? null, e.tx ? basescanTx(e.tx) : null, e.tx ? "linked" : "pending", id);
+    return id;
+  })();
 }
 
 export type StaleSale = { id: number; ts: string; env: Env; txId: string; payer: string; asset: string; amount: string };

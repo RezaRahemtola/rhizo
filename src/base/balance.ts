@@ -12,7 +12,11 @@ export type BaseBalance = {
   explorerUrl: string;
 };
 
-export type BaseBalanceReader = { get: () => Promise<BaseBalance> };
+export type BaseBalanceReader = {
+  get: () => Promise<BaseBalance>;
+  /** True when no read succeeded within twice the TTL: get() then serves a value that may hide recent spends. */
+  stale?: () => boolean;
+};
 
 type Deps = {
   address: `0x${string}`;
@@ -27,6 +31,7 @@ export function createBaseBalanceReader(deps: Deps): BaseBalanceReader {
   const now = deps.now ?? Date.now;
   let last: BaseBalance = { address: deps.address, usdc: null, eth: null, explorerUrl: `https://basescan.org/address/${deps.address}` };
   let at = -Infinity;
+  let goodAt = -Infinity;
   let inFlight: Promise<void> | undefined;
 
   const read = async () => {
@@ -36,6 +41,7 @@ export function createBaseBalanceReader(deps: Deps): BaseBalanceReader {
         deps.publicClient.getBalance({ address: deps.address }),
       ]);
       last = { ...last, usdc: formatUnits(usdc as bigint, 6), eth: formatEther(eth) };
+      goodAt = now();
     } catch (err) {
       log.error(`[base] balance read failed: ${err instanceof Error ? err.message.split("\n")[0] : "unknown error"}`);
     }
@@ -52,5 +58,6 @@ export function createBaseBalanceReader(deps: Deps): BaseBalanceReader {
       }
       return last;
     },
+    stale: () => now() - goodAt > 2 * ttl,
   };
 }

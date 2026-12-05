@@ -2,6 +2,7 @@ import request from "supertest";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { createApp } from "../../src/gateway/app.js";
+import { buildLlmsTxt } from "../../src/gateway/llms.js";
 import { MODELS, SPEECH_MODELS } from "../../src/gateway/models.js";
 
 const cfg = loadConfig({
@@ -101,5 +102,16 @@ describe("GET /.well-known/agent.json", () => {
   it("omits the UAID until configured and is linked from llms.txt", async () => {
     expect((await request(app).get("/.well-known/agent.json")).body).not.toHaveProperty("uaid");
     expect((await request(app).get("/llms.txt")).text).toContain("https://rhizo.example.org/.well-known/agent.json");
+  });
+});
+
+describe("llms.txt compute credits", () => {
+  it("documents compute credits on mainnet only", () => {
+    const mainnet = loadConfig({ AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`, PUBLIC_URL: "https://rhizo.example.org", ENABLED_NETWORKS: "mainnet" });
+    const text = buildLlmsTxt(mainnet);
+    expect(text).toContain("## Compute credits");
+    expect(text).toContain("POST https://rhizo.example.org/compute/credits");
+    expect(text).toContain("from 0.005 to 5");
+    expect(buildLlmsTxt(cfg)).not.toContain("## Compute credits");
   });
 });

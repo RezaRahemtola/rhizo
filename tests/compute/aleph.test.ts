@@ -16,6 +16,10 @@ describe("creditPriceAtomic", () => {
     expect(creditPriceAtomic(usd)).toBe(atomic);
   });
 
+  it("prices 4.999999 USD with the 5% fee rounded up", () => {
+    expect(creditPriceAtomic(4.999999)).toBe(4_999_999n + 250_000n);
+  });
+
   it("rounds the 5% fee up to the atomic unit", () => {
     expect(creditPriceAtomic(0.123457)).toBe(123_457n + 6_173n);
   });
@@ -42,6 +46,14 @@ describe("parseCreditOrder", () => {
 
   it.each([0.0049, 5.000001, "1", 1.0000001, NaN, Infinity])("rejects usd %s", (usd) => {
     expect(parseCreditOrder({ address: addr, usd })).toHaveProperty("error");
+  });
+
+  it("rejects a 0X prefix", () => {
+    expect(parseCreditOrder({ address: "0X" + addr.slice(2).toLowerCase(), usd: 1 })).toHaveProperty("error");
+  });
+
+  it.each([0.3, 1.000001])("accepts usd %s", (usd) => {
+    expect(parseCreditOrder({ address: addr, usd })).toHaveProperty("usd", usd);
   });
 
   it("accepts the range bounds", () => {

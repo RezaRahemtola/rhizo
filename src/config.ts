@@ -32,6 +32,8 @@ export type Config = {
   /** Raw CAPITAL_ENTRIES JSON; validated at boot by recordCapitalEntries, never here. */
   capitalEntries?: string;
   alephApiBase: string;
+  /** LibertAI x402 endpoint selling Aleph credits (USDC on Base). */
+  libertaiCreditsUrl: string;
   /** Set when running inside the TEE beta enclave (TEE_MODE=true). */
   tee?: { alephOwner: `0x${string}`; alephApiBase: string; creditsUrl: string };
   hcs: {
@@ -139,6 +141,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ownerAddresses: e.OWNER_ADDRESSES.split(",").map((a) => a.trim()).filter(Boolean),
     capitalEntries: e.CAPITAL_ENTRIES,
     alephApiBase: e.ALEPH_API_BASE,
+    libertaiCreditsUrl: e.LIBERTAI_CREDITS_URL,
     tee,
     hcs,
   };
