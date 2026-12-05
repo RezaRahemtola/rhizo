@@ -7,6 +7,7 @@ import { log as logger } from "../log.js";
 import { minOut } from "../treasury/saucerswap.js";
 import { bookBaseGas, waitForBaseReceipt, type BaseGasReceipt, type BaseWallet } from "./aave-exec.js";
 import { BASE_USDC } from "./balance.js";
+import { createBaseTxQueue, type BaseTxQueue } from "./tx-queue.js";
 
 /** Uniswap v3 on Base: SwapRouter02, QuoterV2, WETH9 and the USDC/WETH 0.05% pool (token0 = WETH). */
 export const UNI = {
@@ -69,6 +70,8 @@ export type EthSwapExecutorDeps = {
   wallet: BaseWallet;
   limits: { maxBaseGasGwei: number; maxPriceDeviation: number; slippage: number };
   ethUsd: () => Promise<number>;
+  /** Shared with every other executor of the same Base key; a private queue by default. */
+  queue?: BaseTxQueue;
   log?: (line: string) => void;
 };
 
@@ -89,12 +92,7 @@ export function createEthSwapExecutor(d: EthSwapExecutorDeps): EthSwapExecutor {
   const pc = wallet.publicClient;
   const maxFeeWei = parseGwei(d.limits.maxBaseGasGwei.toFixed(9));
   const log = d.log ?? ((l: string) => logger.info(`[eth-swap] ${l}`));
-  let queue: Promise<unknown> = Promise.resolve();
-  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = queue.then(fn, fn);
-    queue = run.catch(() => undefined);
-    return run;
-  };
+  const serial = d.queue ?? createBaseTxQueue();
 
   /** Sends one allowlisted call capped at maxBaseGasGwei, books its gas, throws on a reverted receipt. `onSent` runs once the tx is broadcast. */
   async function send(w: Write, ethUsd: number, decisionId?: number, onSent?: () => void): Promise<{ hash: `0x${string}`; logs: Log[]; feeWei: bigint }> {

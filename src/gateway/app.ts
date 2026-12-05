@@ -125,7 +125,16 @@ export type AppDeps = {
   creditsFetch?: (maxAtomic: bigint) => PaidFetch;
   /** Defaults to CREDIT_TIMEOUT_MS. */
   creditTimeoutMs?: number;
+  /**
+   * Refills Base USDC (Aave auto-withdraw). Awaited, up to `topUpTimeoutMs`, only when an upfront request or a credit
+   * order would get a 503 for lack of Base USDC; the balance is then read once more.
+   */
+  topUpBase?: () => Promise<unknown>;
+  /** Defaults to TOP_UP_TIMEOUT_MS. */
+  topUpTimeoutMs?: number;
 };
+
+export const TOP_UP_TIMEOUT_MS = 30_000;
 
 function openAiError(res: express.Response, status: number, message: string, type: string) {
   res.status(status).json({ error: { message, type } });
@@ -183,6 +192,17 @@ export function createApp(deps: AppDeps): Express {
       fn();
     } catch (err) {
       log.error(`[requests] ${err instanceof Error ? err.message : "unknown error"}`);
+    }
+  };
+  /** Never throws; returns once `refill` settles or the timeout passes, whichever comes first. */
+  const topUpBase = async (refill: () => Promise<unknown>) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([refill(), new Promise((r) => (timer = setTimeout(r, deps.topUpTimeoutMs ?? TOP_UP_TIMEOUT_MS)))]);
+    } catch (err) {
+      log.warn(`[base] top-up failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    } finally {
+      clearTimeout(timer);
     }
   };
   const app = express();
@@ -250,8 +270,13 @@ export function createApp(deps: AppDeps): Express {
     if (flowFor(model) === "upfront") {
       locals.amountAtomic = await quote(body, model, "mainnet");
       // Checked before the customer pays: an upstream payment the Base wallet cannot cover would fail after settlement.
-      const usdc = (await deps.baseBalance?.get())?.usdc;
-      if (usdc != null && parseUnits(usdc, 6) < maxUpstreamFor(locals.amountAtomic)) {
+      const short = (usdc: string | null | undefined) => usdc != null && parseUnits(usdc, 6) < maxUpstreamFor(locals.amountAtomic);
+      let usdc = (await deps.baseBalance?.get())?.usdc;
+      if (short(usdc) && deps.topUpBase) {
+        await topUpBase(deps.topUpBase);
+        usdc = (await deps.baseBalance?.get())?.usdc;
+      }
+      if (short(usdc)) {
         const lower = { chat: "lower max_tokens", image: "lower n", speech: "shorten the input" }[kindOf(model)];
         throw new HttpError(503, `this model is temporarily unavailable, retry later or ${lower}`, "service_unavailable");
       }
@@ -617,14 +642,27 @@ export function createApp(deps: AppDeps): Express {
       res.status(403).json({ error: PAYER_REFUSED });
       return;
     }
-    const usdc = (await deps.baseBalance?.get())?.usdc;
+    const floatShort = (usdc: string) => {
+      const now = Date.now();
+      while (recentSpend.length > 0 && now - recentSpend[0]!.at > CREDIT_RECENT_SPEND_MS) recentSpend.shift();
+      const recent = recentSpend.reduce((sum, r) => sum + r.atomic, 0n);
+      return parseUnits(usdc, 6) - reservedAtomic - recent - usdAtomic < CREDIT_FLOAT_FLOOR_ATOMIC;
+    };
+    let usdc = (await deps.baseBalance?.get())?.usdc;
     // A stale balance would let each expired recentSpend entry re-open the float.
-    const stale = deps.baseBalance?.stale?.() ?? false;
+    let stale = deps.baseBalance?.stale?.() ?? false;
+    if (usdc != null && !stale && floatShort(usdc) && deps.topUpBase) {
+      let gone = false;
+      const onClose = () => (gone = true);
+      res.once("close", onClose);
+      await topUpBase(deps.topUpBase);
+      usdc = (await deps.baseBalance?.get())?.usdc;
+      stale = deps.baseBalance?.stale?.() ?? false;
+      res.off("close", onClose);
+      if (gone) return;
+    }
     // Synchronous from here to the reservation, so concurrent requests see each other's reservations.
-    const now = Date.now();
-    while (recentSpend.length > 0 && now - recentSpend[0]!.at > CREDIT_RECENT_SPEND_MS) recentSpend.shift();
-    const recent = recentSpend.reduce((sum, r) => sum + r.atomic, 0n);
-    if (usdc == null || stale || parseUnits(usdc, 6) - reservedAtomic - recent - usdAtomic < CREDIT_FLOAT_FLOOR_ATOMIC) {
+    if (usdc == null || stale || floatShort(usdc)) {
       res.status(503).json({ error: UNAVAILABLE });
       return;
     }

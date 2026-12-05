@@ -16,6 +16,8 @@ export type BaseBalanceReader = {
   get: () => Promise<BaseBalance>;
   /** True when no read succeeded within twice the TTL: get() then serves a value that may hide recent spends. */
   stale?: () => boolean;
+  /** Makes the next get() read the chain, e.g. after a tx moved funds. */
+  invalidate?: () => void;
 };
 
 type Deps = {
@@ -59,5 +61,8 @@ export function createBaseBalanceReader(deps: Deps): BaseBalanceReader {
       return last;
     },
     stale: () => now() - goodAt > 2 * ttl,
+    invalidate: () => {
+      at = -Infinity;
+    },
   };
 }

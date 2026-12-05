@@ -10,7 +10,7 @@ vi.mock("../../src/gateway/upstream.js", async (orig) => ({
 import { toolsFor } from "../../src/agent/actions.js";
 import { runCycle } from "../../src/agent/loop.js";
 import { stateText, systemPrompt } from "../../src/agent/prompt.js";
-import { createAgentRuntime } from "../../src/agent/runtime.js";
+import { createAgentRuntime, runtimeUpkeep } from "../../src/agent/runtime.js";
 import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
 import { loadConfig } from "../../src/config.js";
 import { listDecisions } from "../../src/db/decisions.js";
@@ -135,6 +135,58 @@ describe("createAgentRuntime", () => {
   it("builds a real baseDefi for mainnet and the tee, none for testnet", () => {
     expect(runtime("mainnet").baseDefi).toBeDefined();
     expect(runtime("testnet").baseDefi).toBeUndefined();
+  });
+
+  it("has a Base upkeep on mainnet and the tee when the Base balance is read, none on testnet", () => {
+    const baseBalance = { get: async () => ({ address: "0x0", usdc: "1", eth: "1", explorerUrl: "" }) };
+    const mk = (over: Record<string, string>, env: "mainnet" | "testnet") => {
+      const r = createAgentRuntime(loadConfig({ ...base, ...over }), db, env, { publish: async (id) => id, dryRun: true, baseBalance });
+      closers.push(r.close);
+      return r;
+    };
+    expect(mk({}, "mainnet").upkeep).toBeDefined();
+    expect(mk({ TEE_MODE: "true", ENABLED_NETWORKS: "mainnet", ALEPH_CREDITS_OWNER: `0x${"cd".repeat(20)}` }, "mainnet").upkeep).toBeDefined();
+    expect(mk({}, "testnet").upkeep).toBeUndefined();
+    expect(runtime("mainnet").upkeep).toBeUndefined();
+  });
+
+  it("runtimeUpkeep withdraws and buys through the runtime's baseDefi as auto moves and invalidates the balance", async () => {
+    const calls: string[] = [];
+    const baseDefi = {
+      aave: { supply: async () => "no", withdraw: async (usd: number | "all", o?: { auto?: boolean }) => (calls.push(`withdraw ${usd} auto=${o?.auto}`), "withdrew") },
+      ethSwap: { swap: async (usd: number, o?: { auto?: boolean }) => (calls.push(`eth ${usd} auto=${o?.auto}`), "swapped") },
+    };
+    const balance = { usdc: "6.5", eth: "0.00002" };
+    const invalidate = vi.fn(() => void (balance.usdc = "5.5"));
+    const baseBalance = { get: async () => ({ address: "0x0", ...balance, explorerUrl: "" }), stale: () => false, invalidate };
+    const u = runtimeUpkeep({
+      db,
+      env: "mainnet",
+      limits: DEFAULT_LIMITS,
+      baseDefi,
+      baseBalance,
+      reads: { readATokenUsd: async () => 20, ethUsd: async () => 2500, gasUsd: async () => ({ withdraw: 0.004, swap: 0.007 }) },
+      log: () => {},
+    });
+    await u.tick();
+    expect(calls).toEqual(["eth 1 auto=true", "withdraw 0.5 auto=true"]);
+    expect(invalidate).toHaveBeenCalled();
+  });
+
+  it("runtimeUpkeep treats a stale Base balance as unknown", async () => {
+    const baseDefi = { aave: { supply: vi.fn(), withdraw: vi.fn() }, ethSwap: { swap: vi.fn() } };
+    const u = runtimeUpkeep({
+      db,
+      env: "mainnet",
+      limits: DEFAULT_LIMITS,
+      baseDefi: baseDefi as never,
+      baseBalance: { get: async () => ({ address: "0x0", usdc: "1", eth: "0", explorerUrl: "" }), stale: () => true },
+      reads: { readATokenUsd: async () => 20, ethUsd: async () => 2500, gasUsd: async () => ({ withdraw: 0.004, swap: 0.007 }) },
+      log: () => {},
+    });
+    await u.tick();
+    expect(baseDefi.aave.withdraw).not.toHaveBeenCalled();
+    expect(baseDefi.ethSwap.swap).not.toHaveBeenCalled();
   });
 
   it("needs the network's account", () => {

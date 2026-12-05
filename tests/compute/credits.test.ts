@@ -77,7 +77,7 @@ function fakeCreditsFetch(libertai: Libertai) {
 const RATE: HbarRate = { cents: 10n, hbars: 1n };
 
 async function setup(
-  opts: { networks?: string; libertai?: Libertai; usdc?: string | null; timeoutMs?: number; baseBalance?: BaseBalanceReader; db?: ReturnType<typeof openDb> } = {},
+  opts: { networks?: string; libertai?: Libertai; usdc?: string | null; timeoutMs?: number; baseBalance?: BaseBalanceReader; db?: ReturnType<typeof openDb>; topUpBase?: () => Promise<unknown> } = {},
 ) {
   const cfg = config(opts.networks ?? "mainnet");
   const f = { testnet: stubFacilitator("hedera:testnet"), mainnet: stubFacilitator("hedera:mainnet") };
@@ -118,6 +118,7 @@ async function setup(
     baseBalance: opts.baseBalance ?? { get: async () => ({ address: "0xbase", usdc: balance.usdc, eth: "1", explorerUrl: "" }) },
     creditsFetch: credits.factory,
     creditTimeoutMs: opts.timeoutMs ?? 2000,
+    topUpBase: opts.topUpBase,
   });
   return { app, f, db, onSettled, settled, credits, balance };
 }
@@ -443,6 +444,31 @@ describe("POST /compute/credits stale Base balance", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("POST /compute/credits Base top-up", () => {
+  it("serves the order when the top-up raises the float", async () => {
+    const box: { balance?: { usdc: string | null } } = {};
+    const topUpBase = vi.fn(async () => void (box.balance!.usdc = "10"));
+    const { app, balance } = await setup({ usdc: "1.5", topUpBase });
+    box.balance = balance;
+    expect((await request(app).post("/compute/credits").send({ address: MIXED, usd: 1 })).status).toBe(402);
+    expect(topUpBase).toHaveBeenCalledOnce();
+  });
+
+  it("answers 503 when the top-up leaves the float short", async () => {
+    const topUpBase = vi.fn(async () => {});
+    const { app } = await setup({ usdc: "1.5", topUpBase });
+    expect((await request(app).post("/compute/credits").send({ address: MIXED, usd: 1 })).status).toBe(503);
+    expect(topUpBase).toHaveBeenCalledOnce();
+  });
+
+  it("never calls the top-up when the float covers the order or the balance is unknown", async () => {
+    const topUpBase = vi.fn(async () => {});
+    expect((await request((await setup({ topUpBase })).app).post("/compute/credits").send({ address: MIXED, usd: 1 })).status).toBe(402);
+    expect((await request((await setup({ usdc: null, topUpBase })).app).post("/compute/credits").send({ address: MIXED, usd: 1 })).status).toBe(503);
+    expect(topUpBase).not.toHaveBeenCalled();
   });
 });
 

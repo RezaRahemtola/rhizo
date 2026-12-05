@@ -289,6 +289,46 @@ describe("metered models (upfront, one sale row)", () => {
     expect((await request(app).post("/v1/chat/completions").send(haiku)).status).toBe(status);
   });
 
+  describe("Base top-up before an upfront 503", () => {
+    const appWith = (balance: { usdc: string }, topUpBase?: () => Promise<unknown>, topUpTimeoutMs?: number) =>
+      createApp({
+        cfg,
+        upstream: vi.fn(),
+        payment: (_req, res) => void res.status(402).json({}),
+        onSettled: () => {},
+        quote: Object.assign(vi.fn(async () => PRICE), { invalidate: vi.fn() }),
+        baseBalance: { get: async () => ({ address: "0x0", usdc: balance.usdc, eth: null, explorerUrl: "" }) },
+        topUpBase,
+        topUpTimeoutMs,
+      });
+    const send = (app: ReturnType<typeof appWith>) => request(app).post("/v1/chat/completions").send(haiku);
+
+    it("serves the request when the top-up raises the balance", async () => {
+      const balance = { usdc: "0.006" };
+      const topUpBase = vi.fn(async () => void (balance.usdc = "5"));
+      expect((await send(appWith(balance, topUpBase))).status).toBe(402);
+      expect(topUpBase).toHaveBeenCalledOnce();
+    });
+
+    it("answers 503 without a top-up hook", async () => {
+      expect((await send(appWith({ usdc: "0.006" }))).status).toBe(503);
+    });
+
+    it("answers 503 when the top-up leaves the balance short, fails or times out", async () => {
+      expect((await send(appWith({ usdc: "0.006" }, async () => {}))).status).toBe(503);
+      expect((await send(appWith({ usdc: "0.006" }, async () => Promise.reject(new Error("boom"))))).status).toBe(503);
+      const balance = { usdc: "0.006" };
+      const late = () => new Promise<void>((r) => setTimeout(() => r(void (balance.usdc = "5")), 200));
+      expect((await send(appWith(balance, late, 20))).status).toBe(503);
+    });
+
+    it("never calls the top-up when the balance covers the request", async () => {
+      const topUpBase = vi.fn(async () => {});
+      expect((await send(appWith({ usdc: "5" }, topUpBase))).status).toBe(402);
+      expect(topUpBase).not.toHaveBeenCalled();
+    });
+  });
+
   it("rate limits metered requests that miss the quote cache, payment-signature or not", async () => {
     const quote = Object.assign(vi.fn(async () => 7527n), { invalidate: vi.fn() });
     const app = createApp({

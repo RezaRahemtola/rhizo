@@ -4,9 +4,12 @@ import type { BaseBalanceReader } from "../base/balance.js";
 import type { GasSource } from "../dashboard/gas.js";
 import { hederaClient } from "../hcs/client.js";
 import { baseAccount } from "../base/wallet.js";
-import { readAavePosition, readEthUsd } from "../base/aave.js";
+import { AAVE_GAS, baseTxUsd, readAavePosition, readEthUsd } from "../base/aave.js";
 import { createAaveExecutor } from "../base/aave-exec.js";
-import { createEthSwapExecutor } from "../base/eth-swap.js";
+import { createEthSwapExecutor, ETH_SWAP_GAS } from "../base/eth-swap.js";
+import { createBaseTxQueue } from "../base/tx-queue.js";
+import { createBaseUpkeep, type BaseUpkeep, type BaseUpkeepDeps } from "../base/upkeep.js";
+import { baseOutflowPerDayUsd, lastAutoEthTopUpAt } from "../db/defi.js";
 import { paidFetch, type PaidFetch } from "../base/x402client.js";
 import { USDC_ATOMIC_PER_USD, readCompute } from "../compute/aleph.js";
 import { executeCreditBuy } from "../tee/credits.js";
@@ -37,8 +40,11 @@ import type { AgentState } from "./state.js";
 import { createTreasuryExecutor, runBaseDefi, sdkOps, type BaseDefi, type Executor } from "./tools.js";
 import { log } from "../log.js";
 
-/** `baseDefi` is set where the agent runs Aave and the ETH swap (mainnet and the TEE). */
-export type AgentRuntime = { deps: LoopDeps; observe: () => Promise<AgentState>; close: () => void; baseDefi?: BaseDefi };
+/**
+ * `baseDefi` is set where the agent runs Aave and the ETH swap (mainnet and the TEE); `upkeep` there too when the
+ * runtime reads the Base balance. The upkeep moves funds through `baseDefi`, never through executors of its own.
+ */
+export type AgentRuntime = { deps: LoopDeps; observe: () => Promise<AgentState>; close: () => void; baseDefi?: BaseDefi; upkeep?: BaseUpkeep };
 
 /** Fees in the last 24 h from the gas tracker's per-transaction detail; null before its first read. */
 export function gasUsdSince(gas: GasSource | undefined, sinceMs: number): number | null {
@@ -58,20 +64,69 @@ export function cachedAsync<T>(f: () => Promise<T>, ttlMs: number, now: () => nu
   };
 }
 
-/** Aave and ETH swap executors on the agent's Base wallet, and the observe reader of their position, gas price and ETH/USD. */
-export function buildBaseDefi(cfg: Config, db: Db, env: Env, limits: Limits): { baseDefi: BaseDefi; readBaseDefi: NonNullable<ObserveDeps["readBaseDefi"]> } {
+type UpkeepReads = Pick<BaseUpkeepDeps, "readATokenUsd" | "ethUsd" | "gasUsd">;
+
+/**
+ * Aave and ETH swap executors on the agent's Base wallet, sharing one tx queue; the observe reader of their position,
+ * gas price and ETH/USD; and the chain reads of the Base upkeep.
+ */
+export function buildBaseDefi(
+  cfg: Config,
+  db: Db,
+  env: Env,
+  limits: Limits,
+): { baseDefi: BaseDefi; readBaseDefi: NonNullable<ObserveDeps["readBaseDefi"]>; upkeepReads: UpkeepReads } {
   const wallet = baseAccount(cfg);
   const pc = wallet.publicClient;
   const ethUsd = cachedAsync(() => readEthUsd(pc), 60_000);
+  const queue = createBaseTxQueue();
   const baseDefi: BaseDefi = {
-    aave: createAaveExecutor({ db, env, wallet, limits, ethUsd }),
-    ethSwap: createEthSwapExecutor({ db, env, wallet, limits, ethUsd }),
+    aave: createAaveExecutor({ db, env, wallet, limits, ethUsd, queue }),
+    ethSwap: createEthSwapExecutor({ db, env, wallet, limits, ethUsd, queue }),
   };
   const readBaseDefi = async () => {
     const [position, gasPriceWei, price] = await Promise.all([readAavePosition(pc, wallet.address), pc.getGasPrice(), ethUsd()]);
     return { position, gasPriceWei, ethUsd: price };
   };
-  return { baseDefi, readBaseDefi };
+  const upkeepReads: UpkeepReads = {
+    readATokenUsd: async () => Number((await readAavePosition(pc, wallet.address)).aTokenAtomic) / 1e6,
+    ethUsd,
+    gasUsd: async () => {
+      const [gasPriceWei, price] = await Promise.all([pc.getGasPrice(), ethUsd()]);
+      return {
+        withdraw: baseTxUsd(AAVE_GAS.withdraw, gasPriceWei, price),
+        swap: baseTxUsd(ETH_SWAP_GAS.approve, gasPriceWei, price) + baseTxUsd(ETH_SWAP_GAS.swap, gasPriceWei, price),
+      };
+    },
+  };
+  return { baseDefi, readBaseDefi, upkeepReads };
+}
+
+/** Base upkeep of a runtime: wallet from its Base balance reader (stale counts as unknown), funds moved by its baseDefi. */
+export function runtimeUpkeep(d: {
+  db: Db;
+  env: Env;
+  limits: Limits;
+  baseDefi: BaseDefi;
+  baseBalance: BaseBalanceReader;
+  reads: UpkeepReads;
+  log?: (line: string) => void;
+}): BaseUpkeep {
+  const num = (v: string | null) => (v == null ? null : Number(v));
+  return createBaseUpkeep({
+    ...d.reads,
+    readWallet: async () => {
+      const b = await d.baseBalance.get();
+      return d.baseBalance.stale?.() ? { usdc: null, eth: null } : { usdc: num(b.usdc), eth: num(b.eth) };
+    },
+    spendPerDayUsd: () => baseOutflowPerDayUsd(d.db, d.env, Date.now()),
+    lastTopUpAt: () => lastAutoEthTopUpAt(d.db, d.env),
+    withdraw: (usd) => d.baseDefi.aave.withdraw(usd, { auto: true }),
+    buyEth: (usd) => d.baseDefi.ethSwap.swap(usd, { auto: true }),
+    afterChange: () => d.baseBalance.invalidate?.(),
+    limits: d.limits,
+    log: d.log,
+  });
 }
 
 /**
@@ -181,7 +236,8 @@ function teeRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
     tools: toolsFor("tee"),
     maxSteps: cfg.agent.maxSteps,
   };
-  return { deps, observe: observeFn, close: () => client.close(), baseDefi };
+  const upkeep = opts.baseBalance && runtimeUpkeep({ db, env, limits, baseDefi, baseBalance: opts.baseBalance, reads: built.upkeepReads });
+  return { deps, observe: observeFn, close: () => client.close(), baseDefi, upkeep };
 }
 
 /**
@@ -322,5 +378,6 @@ function mainnetRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
     limits,
     maxSteps: cfg.agent.maxSteps,
   };
-  return { deps, observe: observeFn, close: () => client.close(), baseDefi };
+  const upkeep = opts.baseBalance && runtimeUpkeep({ db, env, limits, baseDefi, baseBalance: opts.baseBalance, reads: built.upkeepReads });
+  return { deps, observe: observeFn, close: () => client.close(), baseDefi, upkeep };
 }

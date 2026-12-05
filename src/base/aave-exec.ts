@@ -19,6 +19,7 @@ import { formatUsdc, insertEntry } from "../db/ledger.js";
 import { basescanTx } from "../explorer.js";
 import { log as logger } from "../log.js";
 import { AAVE_POOL, BASE_USDC, POOL_ABI, readAavePosition } from "./aave.js";
+import { createBaseTxQueue, type BaseTxQueue } from "./tx-queue.js";
 
 /** Shape of `baseAccount(cfg)`. */
 export type BaseWallet = {
@@ -73,6 +74,8 @@ export type AaveExecutorDeps = {
   wallet: BaseWallet;
   limits: { maxBaseGasGwei: number };
   ethUsd: () => Promise<number>;
+  /** Shared with every other executor of the same Base key; a private queue by default. */
+  queue?: BaseTxQueue;
   log?: (line: string) => void;
 };
 
@@ -91,12 +94,7 @@ export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
   const pc = wallet.publicClient;
   const maxFeeWei = parseGwei(d.limits.maxBaseGasGwei.toFixed(9));
   const log = d.log ?? ((l: string) => logger.info(`[aave] ${l}`));
-  let queue: Promise<unknown> = Promise.resolve();
-  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = queue.then(fn, fn);
-    queue = run.catch(() => undefined);
-    return run;
-  };
+  const serial = d.queue ?? createBaseTxQueue();
 
   const usdcBalance = () => pc.readContract({ address: BASE_USDC, abi: erc20Abi, functionName: "balanceOf", args: [wallet.address] });
 
