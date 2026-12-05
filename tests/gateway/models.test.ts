@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { MAX_IMAGES, MODELS, findModel, imageCostAtomic, kindOf, servedMatches, toOpenRouterModel } from "../../src/gateway/models.js";
 
 describe("models", () => {
-  it("has the 4 free blockrun models, flat priced", () => {
+  it("has the 9 free blockrun models, flat priced", () => {
     const free = MODELS.filter((m) => m.billing === "flat");
-    expect(free).toHaveLength(4);
+    expect(free).toHaveLength(9);
     for (const m of free) {
       expect(m.upstream).toBe("blockrun");
       expect(m.billing).toBe("flat");

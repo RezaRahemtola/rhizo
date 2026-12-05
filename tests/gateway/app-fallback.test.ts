@@ -106,15 +106,16 @@ describe("free model fallback", () => {
   it("skips text-only models for a request with image input", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const up = upstreamBy({ [SUPER]: limited(), [BOLT]: limited() });
+    const imageCapable = FREE_FALLBACK_ORDER.filter((id) => MODELS.find((m) => m.id === id)!.inputModalities?.includes("image"));
+    const up = upstreamBy(Object.fromEntries(imageCapable.map((id) => [id, limited()])));
     const messages = [{ role: "user", content: [{ type: "image_url", image_url: { url: "https://example.com/a.png" } }] }];
     await request(build(up).app).post("/v1/chat/completions").send({ ...body, messages }).expect(429);
-    expect(called(up)).toEqual([SUPER, BOLT]);
+    expect(called(up)).toEqual(imageCapable.includes(SUPER) ? [SUPER, ...imageCapable.filter((id) => id !== SUPER)] : imageCapable);
   });
 
   it("answers 429 with the largest Retry-After when every free model is rate limited", async () => {
     const err = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const up = upstreamBy({ [SUPER]: limited(10), [BOLT]: limited(45), [LAGUNA]: limited(), [MINIMAX]: limited(20) });
+    const up = upstreamBy({ ...Object.fromEntries(FREE_FALLBACK_ORDER.map((id) => [id, limited()])), [SUPER]: limited(10), [BOLT]: limited(45), [MINIMAX]: limited(20) });
     const { app, onSettled, requests } = build(up);
     const res = await request(app).post("/v1/chat/completions").send(body).expect(429);
     expect(called(up)).toEqual([SUPER, ...FREE_FALLBACK_ORDER.filter((id) => id !== SUPER)]);

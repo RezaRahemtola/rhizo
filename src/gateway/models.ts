@@ -309,6 +309,31 @@ export const MODELS: ModelSpec[] = [
     supportedParameters: BASE_PARAMS,
     description: "Text-only coding model with tool calling.",
   }),
+  free("stepfun/step-5-preview", "Step 5 Preview", 1048576, {
+    inputModalities: ["text", "image"],
+    supportedParameters: [...BASE_PARAMS, "reasoning"],
+    description: "Reasoning model with text and image input, tool calling and a 1M token context window.",
+  }, 32768),
+  free("nvidia/nemotron-3.5-lightning", "Nemotron 3.5 Lightning", 1000000, {
+    inputModalities: ["text"],
+    supportedParameters: [...BASE_PARAMS, "reasoning"],
+    description: "Text-only reasoning model with a 1M token context window and tool calling.",
+  }),
+  free("thinkingmachines/inkling-2-small", "Inkling 2 Small", 1048576, {
+    inputModalities: ["text", "image"],
+    supportedParameters: [...NO_TOOL_PARAMS, "reasoning"],
+    description: "Small fast reasoning model with text and image input and a 1M token context window.",
+  }, 32768),
+  free("nvidia/nemotron-3-ultra-550b", "Nemotron 3 Ultra 550B", 1000000, {
+    inputModalities: ["text"],
+    supportedParameters: [...NO_TOOL_PARAMS, "reasoning"],
+    description: "Text-only 550B reasoning model with a 1M token context window.",
+  }),
+  free("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "Nemotron 3 Nano Omni 30B", 256000, {
+    inputModalities: ["text", "image"],
+    supportedParameters: [...NO_TOOL_PARAMS, "reasoning"],
+    description: "Multimodal reasoning model with text and image input.",
+  }),
   paid("libertai", "zai/glm-5.3-flash", "glm-5.3-flash", "GLM-5.3 Flash", {
     inPrice: 1.5e-7,
     outPrice: 5e-7,
@@ -1267,12 +1292,18 @@ export const MODELS: ModelSpec[] = [
 /**
  * Free chat models that may answer for one another when BlockRun rate limits the requested one, in
  * preference order. They share one flat price, so a substitution never changes what the customer pays.
+ * Models without verified tool calling come last.
  */
 export const FREE_FALLBACK_ORDER: readonly string[] = [
   "nvidia/nemotron-3.5-bolt",
   "poolside/laguna-xs-2.1",
   "nvidia/nemotron-3-super-120b",
   "nvidia/minimax-m3.1-flash",
+  "stepfun/step-5-preview",
+  "nvidia/nemotron-3.5-lightning",
+  "thinkingmachines/inkling-2-small",
+  "nvidia/nemotron-3-ultra-550b",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
 ];
 
 const DATE_SUFFIX = /^-\d{4}-?\d{2}-?\d{2}$/;
