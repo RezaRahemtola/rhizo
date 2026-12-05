@@ -1,11 +1,14 @@
 import type { Env } from "../config.js";
-import { baseOutflowPerDayUsd, lastDefiAt } from "../db/defi.js";
+import { aavePrincipalUsd, aaveYieldUsd, baseOutflowPerDayUsd, lastDefiAt, lpBasisUsd } from "../db/defi.js";
+import { aaveRoundTripGasUsd, baseTxUsd, type AavePosition } from "../base/aave.js";
+import { ETH_SWAP_GAS } from "../base/eth-swap.js";
 import type { Db } from "../db/index.js";
 import { BRIDGE_PCT_FEE, bridgeEconomics, type BridgeQuote } from "../treasury/bridge.js";
 import type { ChainlinkReader } from "../treasury/chainlink.js";
 import { bestNode, type AccountInfo, type NodeInfo, type RewardPayout, type StakeNetwork } from "../treasury/mirror.js";
 import { stakingFacts } from "../treasury/staking.js";
 import { midHbarUsd, type PoolState } from "../treasury/saucerswap.js";
+import { pairHbarUsd, SAUCER_V1, type LpPosition, type PairState } from "../treasury/saucerswap-v1.js";
 import type { Compute } from "../compute/aleph.js";
 import { defaultActionFees, type ActionFees } from "./fees.js";
 import type { AgentState } from "./state.js";
@@ -27,6 +30,10 @@ export type ObserveDeps = {
   readPool?: () => Promise<PoolState>;
   chainlink: ChainlinkReader;
   readBase?: () => Promise<{ usdc: string | null; eth: string | null }>;
+  /** Aave position, Base gas price and Chainlink ETH/USD on Base; absent where the agent has no Base DeFi. */
+  readBaseDefi?: () => Promise<{ position: AavePosition; gasPriceWei: bigint; ethUsd: number }>;
+  /** SaucerSwap V1 USDC-HBAR pair and the account's LP position; absent where the agent does not provide liquidity. */
+  readLp?: () => Promise<{ pair: PairState; position: LpPosition }>;
   /** TEE only: Aleph credits of the VM owner. */
   readCompute?: () => Promise<Compute>;
   /** Native bridge fee in tinybars for this amount and receiver. */
@@ -60,7 +67,7 @@ export function ledgerWindow(db: Db, env: Env, sinceIso: string) {
   const one = (sql: string) => (db.prepare(sql).get(env, sinceIso) as { v: number | null }).v ?? 0;
   const where = `env = ? AND ts >= ?`;
   const revenue =
-    one(`SELECT SUM(usd_value) AS v FROM ledger_entries WHERE ${where} AND kind IN ('revenue','sale','owner_revenue','owner_sale')`) -
+    one(`SELECT SUM(usd_value) AS v FROM ledger_entries WHERE ${where} AND kind IN ('revenue','sale','owner_revenue','owner_sale','yield')`) -
     one(`SELECT SUM(ABS(usd_value)) AS v FROM ledger_entries WHERE ${where} AND kind = 'refund'`);
   const upstream =
     one(`SELECT SUM(CAST(upstream_cost AS REAL)) AS v FROM ledger_entries WHERE ${where} AND kind IN ('sale','owner_sale')`) +
@@ -116,7 +123,7 @@ export function decisionCounters(db: Db, env: Env, nowMs: number): AgentState["c
 export async function observe(deps: ObserveDeps): Promise<AgentState> {
   const now = (deps.now ?? Date.now)();
   const errors: string[] = [];
-  const [acct, nodes, pool, cl, base, network, lastReward, changeFee, estFees, compute] = await Promise.all([
+  const [acct, nodes, pool, cl, base, network, lastReward, changeFee, estFees, compute, defi, lpRead] = await Promise.all([
     settle("hedera account", deps.readAccount(), errors),
     settle("node list", deps.readNodes(), errors),
     settle("saucerswap pool", deps.readPool?.(), errors),
@@ -127,6 +134,8 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
     settle("staking change fee", deps.readStakeChangeFee?.(), errors),
     settle("fee estimate", deps.estimateFees?.(), errors),
     settle("aleph compute", deps.readCompute?.(), errors),
+    settle("base defi", deps.readBaseDefi?.(), errors),
+    settle("saucerswap v1 lp", deps.readLp?.(), errors),
   ]);
   const fees = estFees ?? defaultActionFees();
 
@@ -160,6 +169,39 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
     bridge = { ...bridge, feeShare: bridgeEconomics(bridge.amountUsdc, bridge.feeUsd + fees.bridge_to_base.hbar * chainlinkHbarUsd).feeShare };
   }
 
+  const ethUsd = defi?.ethUsd ?? null;
+  const baseGas = defi
+    ? {
+        gasPriceGwei: Number(defi.gasPriceWei) / 1e9,
+        aaveRoundTripUsd: round6(aaveRoundTripGasUsd(defi.gasPriceWei, defi.ethUsd)),
+        ethSwapUsd: round6(baseTxUsd(ETH_SWAP_GAS.approve, defi.gasPriceWei, defi.ethUsd) + baseTxUsd(ETH_SWAP_GAS.swap, defi.gasPriceWei, defi.ethUsd)),
+      }
+    : null;
+  let aave: AgentState["aave"] = null;
+  if (defi) {
+    const valueUsd = Number(defi.position.aTokenAtomic) / 1e6;
+    const principalUsd = round6(aavePrincipalUsd(deps.db, deps.env));
+    // Realized interest plus what the aToken holds above the booked principal.
+    const earnedUsd = round6(aaveYieldUsd(deps.db, deps.env) + valueUsd - principalUsd);
+    aave = { principalUsd, valueUsd, earnedUsd, apr: defi.position.apr, flags: defi.position.flags };
+  }
+  let lp: AgentState["lp"] = null;
+  if (lpRead) {
+    const usdc = Number(lpRead.position.usdcAtomic) / 1e6;
+    const hbar = Number(lpRead.position.tinybar) / 1e8;
+    const pairPx = pairHbarUsd(lpRead.pair);
+    lp = {
+      lpAtomic: lpRead.position.lpAtomic.toString(),
+      usdc,
+      hbar,
+      // HBAR valued at Chainlink when fresh, else at the pair price.
+      valueUsd: round6(usdc + hbar * (chainlinkHbarUsd ?? pairPx)),
+      basisUsd: round6(lpBasisUsd(deps.db, deps.env, SAUCER_V1[deps.env].pair)),
+      pairHbarUsd: pairPx,
+      associated: lpRead.position.associated,
+    };
+  }
+
   return {
     at: new Date(now).toISOString(),
     env: deps.env,
@@ -188,10 +230,10 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
     fees,
     compute: compute ?? null,
     baseSpendPerDayUsd: round6(baseOutflowPerDayUsd(deps.db, deps.env, now)),
-    ethUsd: null,
-    baseGas: null,
-    aave: null,
-    lp: null,
+    ethUsd,
+    baseGas,
+    aave,
+    lp,
     counters: decisionCounters(deps.db, deps.env, now),
     errors,
   };

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decide, decideWithEscalation, decideWithFallback, type Completion, type DecideDeps, type DecideInput } from "../../src/agent/llm.js";
-import type { ToolDef } from "../../src/agent/actions.js";
+import { TOOL_DEFS, type ToolDef } from "../../src/agent/actions.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { listEntries } from "../../src/db/ledger.js";
 
@@ -202,8 +202,30 @@ describe("decideWithEscalation", () => {
         second: (i) => decide(i, { complete: p.secondComplete, model: STRONG, db, env: "mainnet" }),
       },
     );
-    expect(r.escalation?.reason).toMatch(/proposed bridge_to_base; only the stronger model may swap or bridge/);
+    expect(r.escalation?.reason).toMatch(/proposed bridge_to_base; only the stronger model may move funds/);
     for (const c of [p.first[0], p.second[0]]) expect(c.messages.slice(1, 3)).toEqual(history);
+  });
+
+  it.each([
+    ["aave_supply", '{"usd":10,"reason":"r"}'],
+    ["aave_withdraw", '{"usd":5,"reason":"r"}'],
+    ["swap_usdc_to_eth", '{"usd":1,"reason":"r"}'],
+    ["saucerswap_add_liquidity", '{"usd":40,"reason":"r"}'],
+    ["saucerswap_remove_liquidity", '{"share":0.5,"reason":"r"}'],
+  ])("forces an escalation when the first pass proposes %s", async (name, args) => {
+    const p = passes(completion({ content: "move funds", tool_calls: [toolCall(name, args)] }));
+    const r = await decideWithEscalation(
+      { ...input, tools: TOOL_DEFS },
+      {
+        firstModel: FREE,
+        secondModel: STRONG,
+        first: (i) => decide(i, { complete: p.firstComplete, model: FREE, db, env: "mainnet" }),
+        second: (i) => decide(i, { complete: p.secondComplete, model: STRONG, db, env: "mainnet" }),
+      },
+    );
+    expect(p.second).toHaveLength(1);
+    expect(r.escalation?.reason).toMatch(new RegExp(`proposed ${name}; only the stronger model may move funds`));
+    expect(r.model).toBe(STRONG);
   });
 
   it("escalates when the free model fails or returns unusable output", async () => {

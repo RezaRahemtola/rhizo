@@ -290,7 +290,7 @@ describe("swap and bridge allowances", () => {
     expect(text).toContain("Bridge Hedera->Base native fee (quoted 2026-12-04T12:00:00.000Z): 61.3 HBAR, plus gas and 0.5% of the amount");
     expect(text).not.toMatch(/needs at least/);
     expect(stateText(state({ hedera: { hbar: 40, usdc: 0 } }))).toMatch(/^Swap HBAR->USDC: allowed now for 17\.50 to 34\.65 HBAR \(fee ~0\.35 HBAR ≤ 2%, reserve 5 HBAR, max \$20 per swap\)$/m);
-    expect(systemPrompt(DEFAULT_LIMITS)).toContain("Only call a swap or bridge tool when the state says it is allowed now, with an amount inside the stated range; otherwise do not consider it.");
+    expect(systemPrompt(DEFAULT_LIMITS)).toContain("Only call a swap, bridge, Aave or liquidity tool when the state says it is allowed now, with an amount inside the stated range; otherwise do not consider it.");
   });
 });
 
@@ -432,5 +432,53 @@ describe("Base DeFi and LP allowances", () => {
     expect(TEE_TOOL_DEFS.map((t) => t.name)).toEqual(["stake_hbar", "buy_compute_credits", "aave_supply", "aave_withdraw", "swap_usdc_to_eth", "hold"]);
     expect(TOOL_DEFS.map((t) => t.name)).toEqual(expect.arrayContaining(["aave_supply", "aave_withdraw", "swap_usdc_to_eth", "saucerswap_add_liquidity", "saucerswap_remove_liquidity"]));
     expect(STAKING_TOOL_DEFS.map((t) => t.name)).toEqual(["stake_hbar", "hold"]);
+  });
+});
+
+describe("Base DeFi and LP state text and prompts", () => {
+  const defi = (over: Parameters<typeof state>[0] = {}) => state({ base: { usdc: 40, eth: 0.001 }, baseSpendPerDayUsd: 0.1, aave: aave(), lp: lp(), ...over });
+
+  it("mainnet state text shows Aave, Base ETH and LP lines with their allowances", () => {
+    const text = stateText(defi());
+    expect(text).toContain("Aave v3 (Base): principal $20, value $20.1, earned $0.1, APR 2.9%");
+    expect(text).toMatch(/^Aave deposit: allowed now for 8\.40 to 31\.00 USD/m);
+    expect(text).toMatch(/^Aave withdraw: not needed now: /m);
+    expect(text).toMatch(/^Base ETH for gas: not needed now: Base ETH worth \$3 >= \$0\.25$/m);
+    expect(text).toContain("SaucerSwap V1 LP: no position");
+    expect(text).toMatch(/^LP add: not worth it now: /m);
+    expect(text).toMatch(/^LP remove: not allowed now: no LP position$/m);
+    expect(text).toMatch(/Base gas 0\.006 gwei: Aave round trip ~\$0\.02, ETH swap ~\$0\.01/);
+  });
+
+  it("mainnet state text shows a held LP position and unknown reads", () => {
+    const held = stateText(defi({ lp: lp({ lpAtomic: "12345", usdc: 2, hbar: 40, valueUsd: 4, basisUsd: 3.9, associated: true }) }));
+    expect(held).toContain("SaucerSwap V1 LP: 2 USDC + 40 HBAR (~$4, basis $3.9)");
+    const unknown = stateText(defi({ aave: null, lp: null }));
+    expect(unknown).toContain("Aave v3 (Base): unknown");
+    expect(unknown).toContain("SaucerSwap V1 LP: unknown");
+    expect(unknown).toMatch(/^Aave deposit: not allowed now: Aave reserve unknown$/m);
+  });
+
+  it("tee state text has the Aave and Base ETH lines and no LP", () => {
+    const text = stateText(defi(), DEFAULT_LIMITS, true);
+    expect(text).toContain("Aave v3 (Base): principal $20");
+    expect(text).toMatch(/^Aave deposit: /m);
+    expect(text).toMatch(/^Aave withdraw: /m);
+    expect(text).toMatch(/^Base ETH for gas: /m);
+    expect(text).not.toMatch(/LP/);
+  });
+
+  it("system prompts state the Base DeFi rules and the automatic upkeep", () => {
+    const upkeep = "below $6 Base USDC the system withdraws from Aave, and below $0.10 of ETH it buys ETH, without you";
+    const main = systemPrompt(DEFAULT_LIMITS);
+    expect(main).toContain(upkeep);
+    expect(main).toMatch(/aave_supply.*at most \$50 per deposit/);
+    expect(main).toMatch(/swap_usdc_to_eth.*less than \$0\.25.*at most \$1/);
+    expect(main).toMatch(/saucerswap_add_liquidity.*at most \$20/);
+    const tee = systemPrompt(DEFAULT_LIMITS, 1, "tee");
+    expect(tee).toContain(upkeep);
+    expect(tee).toContain("There are no Hedera swaps and no bridge");
+    expect(tee).toMatch(/aave_supply/);
+    expect(tee).not.toMatch(/saucerswap|liquidity/);
   });
 });

@@ -1,8 +1,41 @@
 import type { Env } from "../config.js";
 import type { NodeFacts, StakingFacts } from "../treasury/staking.js";
 import { CREDITS_PER_USD } from "../compute/aleph.js";
-import { allowanceText, allowedBridgeToBase, allowedCreditBuyUsd, allowedSwapHbarToUsdc, allowedSwapUsdcToHbar, DEFAULT_LIMITS, type Limits } from "./guards.js";
+import {
+  allowanceText,
+  allowedAaveDeposit,
+  allowedAaveWithdraw,
+  allowedBridgeToBase,
+  allowedCreditBuyUsd,
+  allowedEthSwap,
+  allowedLpAdd,
+  allowedLpRemove,
+  allowedSwapHbarToUsdc,
+  allowedSwapUsdcToHbar,
+  BASE_USDC_FLOOR_USD,
+  DEFAULT_LIMITS,
+  type Limits,
+} from "./guards.js";
 import type { AgentState } from "./state.js";
+
+const hours = (ms: number) => `${ms / 3600_000} h`;
+
+function baseDefiRules(l: Limits): string[] {
+  return [
+    `- aave_supply: Aave v3 USDC on Base, only the Base USDC above ${l.aaveDepositRunwayDays} days of spend (at least $${BASE_USDC_FLOOR_USD} stays), at most $${l.aaveMaxDepositUsd} per deposit and one per ${hours(l.aaveIntervalMs)}, and only when ${l.aaveMinYieldDays} days of interest cover the round-trip gas;`,
+    `- aave_withdraw: only while Base USDC is below ${l.aaveWithdrawRunwayDays} days of spend (or the $${BASE_USDC_FLOOR_USD} floor), back up to ${l.aaveDepositRunwayDays} days, one per ${hours(l.aaveIntervalMs)};`,
+    `- swap_usdc_to_eth: Base ETH pays Base gas; only while it is worth less than $${l.ethSwapBelowUsd}, at most $${l.ethSwapMaxUsd} and one per ${hours(l.ethSwapIntervalMs)}, Uniswap within ${l.maxPriceDeviation * 100}% of Chainlink ETH/USD; Base gas price at most ${l.maxBaseGasGwei} gwei for any Base action;`,
+  ];
+}
+
+function lpRules(l: Limits): string[] {
+  return [
+    `- saucerswap_add_liquidity (usd = the USDC side; HBAR of equal value goes in with it) and saucerswap_remove_liquidity (share 0-1 of the LP tokens): SaucerSwap V1 USDC-HBAR pool, at most $${l.lpMaxUsd} per add, ${l.lpUsdcReserve} USDC and the HBAR reserve stay out, pair within ${l.maxPriceDeviation * 100}% of Chainlink, only when 30 days of fees at ${l.lpFeeApr * 100}% APR reach ${l.lpYieldToGas}x the add + remove gas.`,
+  ];
+}
+
+const upkeepNote = (l: Limits) =>
+  `Upkeep outside your control: below $${BASE_USDC_FLOOR_USD} Base USDC the system withdraws from Aave, and below $${l.ethAutoTopUpBelowUsd.toFixed(2)} of ETH it buys ETH, without you.`;
 
 function testnetSystemPrompt(maxSteps: number): string {
   return [
@@ -24,10 +57,13 @@ function teeSystemPrompt(l: Limits, maxSteps: number): string {
     "Goals, in order: keep the VM paid with compute credits; earn staking yield on your HBAR; avoid needless fees.",
     "Rules enforced in code (a call breaking them is rejected and logged):",
     "- staking: a listed node other than the current one, at most once per day; no lock-up, it moves no HBAR. The Staking lines are computed facts;",
-    `- buy_compute_credits: at most ${l.maxCreditBuyUsd} USD per buy and ${l.maxCreditBuysPerDay} per UTC day, only while compute runway is below ${l.creditRunwayDaysToBuy} days, and at least ${l.minBaseUsdcAfterBuy} USDC must stay on Base.`,
+    `- buy_compute_credits: at most ${l.maxCreditBuyUsd} USD per buy and ${l.maxCreditBuysPerDay} per UTC day, only while compute runway is below ${l.creditRunwayDaysToBuy} days, and at least ${l.minBaseUsdcAfterBuy} USDC must stay on Base;`,
+    ...baseDefiRules(l),
+    upkeepNote(l),
     "When the state says to buy credits, call buy_compute_credits with an amount up to the stated maximum; never above it.",
+    "Only call an Aave or ETH swap tool when the state says it is allowed now, with an amount inside the stated range.",
     "Staking: if the state shows you already staked to the best node, do not call stake_hbar.",
-    "There are no swaps and no bridge: your tools are stake_hbar, buy_compute_credits and hold.",
+    "There are no Hedera swaps and no bridge: your tools are stake_hbar, buy_compute_credits, aave_supply, aave_withdraw, swap_usdc_to_eth and hold.",
     ...(maxSteps > 1 ? [`A cycle has up to ${maxSteps} steps: after your tools run you see their results and the updated state. Call hold when done.`] : []),
     "Write two to four sentences of reasoning citing the numbers, then call at least one tool. Holding is a fine outcome.",
   ].join("\n");
@@ -45,11 +81,14 @@ export function systemPrompt(l: Limits, maxSteps = 1, env: Env | "tee" = "mainne
     `- swaps: at most ${l.maxSwapUsd} USD each and ${l.maxSwapsPerDay} per UTC day, SaucerSwap within ${l.maxPriceDeviation * 100}% of Chainlink, and the estimated fee of the swap must be at most ${l.maxSwapGasShare * 100}% of the swap value (small swaps are rejected);`,
     `- exception: while Hedera HBAR is below the ${l.minHbarReserve} HBAR reserve, swap_usdc_to_hbar is allowed whatever its fee share, as long as the HBAR received exceeds the fee and the price check passes;`,
     "- staking: a listed node other than the current one, at most once per day; no lock-up, it moves no HBAR. The Staking lines are computed facts;",
-    `- bridge_to_base: a flat native fee (about 61 HBAR, quoted in the state, paid on top of the reserve) plus 0.5%, so it only pays for large amounts: fee share at most ${l.bridgeMaxFeeShare * 100}%, only when Base runway is below ${l.baseRunwayDaysForBridge} days, and at most ${l.maxBridgesPerDay} per UTC day; USDC bridged in the last 6 hours counts as already on Base.`,
+    `- bridge_to_base: a flat native fee (about 61 HBAR, quoted in the state, paid on top of the reserve) plus 0.5%, so it only pays for large amounts: fee share at most ${l.bridgeMaxFeeShare * 100}%, only when Base runway is below ${l.baseRunwayDaysForBridge} days, and at most ${l.maxBridgesPerDay} per UTC day; USDC bridged in the last 6 hours counts as already on Base;`,
+    ...baseDefiRules(l),
+    ...lpRules(l),
+    upkeepNote(l),
     ...(maxSteps > 1
       ? [`A cycle has up to ${maxSteps} steps: after your tools run you see their results and the updated state and can act again (e.g. swap HBAR to USDC, then bridge it). Call hold when done.`]
       : []),
-    "Only call a swap or bridge tool when the state says it is allowed now, with an amount inside the stated range; otherwise do not consider it.",
+    "Only call a swap, bridge, Aave or liquidity tool when the state says it is allowed now, with an amount inside the stated range; otherwise do not consider it.",
     "Write two to four sentences of reasoning citing the numbers, then call at least one tool. Holding is a fine outcome.",
   ].join("\n");
 }
@@ -82,6 +121,35 @@ function computeLine(s: AgentState, l: Limits): string {
   return `${base} — below the ${l.creditRunwayDaysToBuy}-day threshold: buy credits now, up to $${a.maxUsd.toFixed(2)} (${a.basis})`;
 }
 
+function baseGasLine(s: AgentState): string {
+  const g = s.baseGas;
+  if (!g) return "Base gas: unknown";
+  return `Base gas ${n(g.gasPriceGwei, 4)} gwei: Aave round trip ~$${n(g.aaveRoundTripUsd, 4)}, ETH swap ~$${n(g.ethSwapUsd, 4)}; ETH/USD ${n(s.ethUsd, 2)} (Chainlink)`;
+}
+
+function aaveLines(s: AgentState, l: Limits): string[] {
+  const a = s.aave;
+  return [
+    a
+      ? `Aave v3 (Base): principal $${n(a.principalUsd, 4)}, value $${n(a.valueUsd, 4)}, earned $${n(a.earnedUsd, 4)}, APR ${n(a.apr * 100, 2)}%`
+      : "Aave v3 (Base): unknown",
+    `Aave deposit: ${allowanceText(allowedAaveDeposit(s, l), "USD")}`,
+    `Aave withdraw: ${allowanceText(allowedAaveWithdraw(s, l), "USD")}`,
+    `Base ETH for gas: ${allowanceText(allowedEthSwap(s, l), "USD")}`,
+    baseGasLine(s),
+  ];
+}
+
+function lpLines(s: AgentState, l: Limits): string[] {
+  const p = s.lp;
+  const pos = !p
+    ? "unknown"
+    : BigInt(p.lpAtomic) > 0n
+      ? `${n(p.usdc, 4)} USDC + ${n(p.hbar, 4)} HBAR (~$${n(p.valueUsd, 4)}, basis $${n(p.basisUsd, 4)})`
+      : "no position";
+  return [`SaucerSwap V1 LP: ${pos}`, `LP add: ${allowanceText(allowedLpAdd(s, l), "USDC")}`, `LP remove: ${allowanceText(allowedLpRemove(s, l), "share")}`];
+}
+
 function teeStateText(s: AgentState, l: Limits): string {
   const p = s.pnl24h;
   const lines = [
@@ -94,6 +162,7 @@ function teeStateText(s: AgentState, l: Limits): string {
     `HBAR/USD: ${n(s.prices.chainlinkHbarUsd, 6)} (Chainlink)`,
     ...stakingLines(s.stakingFacts),
     `Est. fees: staking change ${n(s.stakingFacts?.changeFeeHbar ?? 0.0046, 4)} HBAR`,
+    ...aaveLines(s, l),
     `Today: ${s.counters.creditBuysToday} credit buys attempted; last staking change: ${s.counters.lastStakeAt ?? "never"}`,
   ];
   if (s.errors.length) lines.push(`Observation errors: ${s.errors.join("; ")}`);
@@ -129,6 +198,8 @@ export function stateText(s: AgentState, l: Limits = DEFAULT_LIMITS, tee = false
   lines.push(`Swap HBAR->USDC: ${allowanceText(allowedSwapHbarToUsdc(s, l), "HBAR")}`);
   lines.push(`Swap USDC->HBAR: ${allowanceText(allowedSwapUsdcToHbar(s, l), "USDC")}`);
   lines.push(`Bridge to Base: ${allowanceText(allowedBridgeToBase(s, l), "USDC")}`);
+  lines.push(...aaveLines(s, l));
+  lines.push(...lpLines(s, l));
   lines.push(costLine(s));
   lines.push(`Today: ${s.counters.swapsToday} swaps, ${s.counters.bridgesToday} bridges executed; last staking change: ${s.counters.lastStakeAt ?? "never"}`);
   if (s.errors.length) lines.push(`Observation errors: ${s.errors.join("; ")}`);
@@ -139,7 +210,7 @@ export function stateText(s: AgentState, l: Limits = DEFAULT_LIMITS, tee = false
 export function costLine(s: AgentState): string {
   const px = s.prices.chainlinkHbarUsd ?? 0;
   const c = (h: number) => `${n(h, 3)} HBAR ($${n(h * px, 3)})`;
-  return `Est. fees: swap HBAR->USDC ${c(s.fees.swap_hbar_to_usdc.hbar)}, swap USDC->HBAR ${c(s.fees.swap_usdc_to_hbar.hbar)} incl. approve, bridge ${c(s.fees.bridge_to_base.hbar)} + native fee; staking change ${n(s.stakingFacts?.changeFeeHbar ?? 0.0046, 4)} HBAR`;
+  return `Est. fees: swap HBAR->USDC ${c(s.fees.swap_hbar_to_usdc.hbar)}, swap USDC->HBAR ${c(s.fees.swap_usdc_to_hbar.hbar)} incl. approve, bridge ${c(s.fees.bridge_to_base.hbar)} + native fee, LP add ${c(s.fees.lp_add.hbar)} and LP remove ${c(s.fees.lp_remove.hbar)} incl. approve; staking change ${n(s.stakingFacts?.changeFeeHbar ?? 0.0046, 4)} HBAR`;
 }
 
 const node = (f: NodeFacts) =>

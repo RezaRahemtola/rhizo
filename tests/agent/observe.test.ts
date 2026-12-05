@@ -7,6 +7,9 @@ import { fees } from "./fixtures.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { insertDecision } from "../../src/db/decisions.js";
 import { insertEntry } from "../../src/db/ledger.js";
+import { AAVE_POOL, aaveRoundTripGasUsd, baseTxUsd } from "../../src/base/aave.js";
+import { ETH_SWAP_GAS } from "../../src/base/eth-swap.js";
+import { SAUCER_V1 } from "../../src/treasury/saucerswap-v1.js";
 
 const NOW = Date.parse("2026-12-04T12:00:00.000Z");
 const SQRT = 0x2def5a895875d8842e99d1207dn;
@@ -196,5 +199,74 @@ describe("per-network counters", () => {
     expect(s.prices.saucerHbarUsd).toBeNull();
     const m = await observe(deps());
     expect(m.counters).toMatchObject({ swapsToday: 1, lastStakeAt: t });
+  });
+});
+
+describe("Base DeFi and LP observation", () => {
+  const t = (h: number) => new Date(NOW - h * 3600_000).toISOString();
+  const flags = { active: true, frozen: false, paused: false };
+  const baseDefi = async () => ({ position: { aTokenAtomic: 20_100_000n, apr: 0.029, flags }, gasPriceWei: 6_000_000n, ethUsd: 3000 });
+  const readLp = async () => ({
+    pair: { usdcAtomic: 1_000_000_000n, tinybar: 2_000_000_000_000n, lpSupply: 50_000n },
+    position: { lpAtomic: 100n, usdcAtomic: 2_000_000n, tinybar: 4_000_000_000n, associated: true },
+  });
+
+  it("fills Aave with realized plus unrealized earnings, ETH/USD, Base gas and the LP position", async () => {
+    insertEntry(db, { ts: t(48), env: "mainnet", kind: "transfer", chain: "base", asset: "USDC", amount: "-20", usdValue: -20, counterparty: AAVE_POOL });
+    insertEntry(db, { ts: t(24), env: "mainnet", kind: "yield", chain: "base", asset: "USDC", amount: "0.05", usdValue: 0.05, counterparty: AAVE_POOL });
+    insertEntry(db, { ts: t(10), env: "mainnet", kind: "transfer", chain: "hedera", asset: "USDC", amount: "-2", usdValue: -2, counterparty: SAUCER_V1.mainnet.pair });
+    insertEntry(db, { ts: t(10), env: "mainnet", kind: "transfer", chain: "hedera", asset: "HBAR", amount: "-40", usdValue: -1.9, counterparty: SAUCER_V1.mainnet.pair });
+    const s = await observe(deps({ readBaseDefi: baseDefi, readLp }));
+    expect(s.errors).toEqual([]);
+    expect(s.aave).toEqual({ principalUsd: 20, valueUsd: 20.1, earnedUsd: 0.15, apr: 0.029, flags });
+    expect(s.ethUsd).toBe(3000);
+    expect(s.baseGas!.gasPriceGwei).toBeCloseTo(0.006, 9);
+    expect(s.baseGas!.aaveRoundTripUsd).toBeCloseTo(aaveRoundTripGasUsd(6_000_000n, 3000), 9);
+    expect(s.baseGas!.ethSwapUsd).toBeCloseTo(baseTxUsd(ETH_SWAP_GAS.approve, 6_000_000n, 3000) + baseTxUsd(ETH_SWAP_GAS.swap, 6_000_000n, 3000), 9);
+    expect(s.lp).toEqual({ lpAtomic: "100", usdc: 2, hbar: 40, valueUsd: 3.896, basisUsd: 3.9, pairHbarUsd: 0.05, associated: true });
+  });
+
+  it("leaves Aave, ETH/USD, Base gas and LP null when their reads fail", async () => {
+    const s = await observe(
+      deps({
+        readBaseDefi: async () => {
+          throw new Error("rpc down");
+        },
+        readLp: async () => {
+          throw new Error("mirror down");
+        },
+      }),
+    );
+    expect(s.aave).toBeNull();
+    expect(s.ethUsd).toBeNull();
+    expect(s.baseGas).toBeNull();
+    expect(s.lp).toBeNull();
+    expect(s.errors).toEqual(expect.arrayContaining(["base defi: rpc down", "saucerswap v1 lp: mirror down"]));
+  });
+
+  it("averages every Base USDC outflow of the last 7 days, compute included", async () => {
+    insertEntry(db, { ts: t(48), env: "mainnet", kind: "upstream_cost", chain: "base", asset: "USDC", amount: "-0.7", usdValue: -0.7 });
+    insertEntry(db, { ts: t(120), env: "mainnet", kind: "compute_cost", chain: "base", asset: "USDC", amount: "-1.4", usdValue: -1.4 });
+    insertEntry(db, { ts: t(24), env: "mainnet", kind: "agent_inference_cost", chain: "base", asset: "USDC", amount: "-0.7", usdValue: -0.7 });
+    insertEntry(db, { ts: t(200), env: "mainnet", kind: "compute_cost", chain: "base", asset: "USDC", amount: "-5", usdValue: -5 });
+    const s = await observe(deps());
+    expect(s.baseSpendPerDayUsd).toBeCloseTo(0.4, 6);
+  });
+
+  it("takes the latest executed or failed Aave supply and ETH swap", async () => {
+    insertDecision(db, { cycleId: "c", ts: t(30), env: "mainnet", action: "aave_supply", outcome: "executed: x" });
+    insertDecision(db, { cycleId: "c", ts: t(5), env: "mainnet", action: "aave_supply", outcome: "failed: reverted" });
+    insertDecision(db, { cycleId: "c", ts: t(1), env: "mainnet", action: "aave_supply", outcome: "dry run: not executed" });
+    insertDecision(db, { cycleId: "c", ts: t(2), env: "mainnet", action: "swap_usdc_to_eth", outcome: "executed: y" });
+    const s = await observe(deps());
+    expect(s.counters).toMatchObject({ lastAaveSupplyAt: t(5), lastEthSwapAt: t(2), lastAaveWithdrawAt: null });
+  });
+
+  it("counts yield rows of the last 24 h as revenue", async () => {
+    insertEntry(db, { ts: t(2), env: "mainnet", kind: "yield", chain: "base", asset: "USDC", amount: "0.05", usdValue: 0.05, counterparty: AAVE_POOL });
+    insertEntry(db, { ts: t(3), env: "mainnet", kind: "yield", chain: "hedera", asset: "USDC", amount: "-0.01", usdValue: -0.01 });
+    const s = await observe(deps({ gasUsd24h: () => 0 }));
+    expect(s.pnl24h.revenueUsd).toBeCloseTo(0.04, 6);
+    expect(s.pnl24h.netUsd).toBeCloseTo(0.04, 6);
   });
 });

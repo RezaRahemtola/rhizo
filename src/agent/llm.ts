@@ -201,12 +201,22 @@ export type EscalatingDeps = {
 };
 
 const FIRST_PASS_NOTE =
-  "If you are unsure, the numbers are borderline, or you would swap or bridge, call escalate instead of acting: a stronger model then decides. Swaps and bridges you propose are never executed without it.";
+  "If you are unsure, the numbers are borderline, or you would move funds (swap, bridge, Aave, liquidity), call escalate instead of acting: a stronger model then decides. Fund moves you propose are never executed without it.";
 
-const movesFunds = (a: Action) => a.type === "swap_hbar_to_usdc" || a.type === "swap_usdc_to_hbar" || a.type === "bridge_to_base";
+const FUND_MOVES = new Set<Action["type"]>([
+  "swap_hbar_to_usdc",
+  "swap_usdc_to_hbar",
+  "bridge_to_base",
+  "aave_supply",
+  "aave_withdraw",
+  "swap_usdc_to_eth",
+  "saucerswap_add_liquidity",
+  "saucerswap_remove_liquidity",
+]);
+const movesFunds = (a: Action) => FUND_MOVES.has(a.type);
 
 /**
- * Free first pass; a second pass with the stronger model when the first escalates, proposes a swap or bridge, fails or
+ * Free first pass; a second pass with the stronger model when the first escalates, proposes a fund move (swap, bridge, Aave, LP), fails or
  * returns unusable output. On escalation the first pass's actions are discarded. Never throws.
  */
 export async function decideWithEscalation(input: DecideInput, deps: EscalatingDeps): Promise<AgentDecision> {
@@ -217,7 +227,7 @@ export async function decideWithEscalation(input: DecideInput, deps: EscalatingD
     const swaps = first.actions.filter(movesFunds);
     if (first.escalate !== undefined) reason = first.escalate;
     else if (first.issue) reason = `first pass output unusable: ${first.issue}`;
-    else if (swaps.length > 0) reason = `first pass proposed ${swaps.map((a) => a.type).join(", ")}; only the stronger model may swap or bridge`;
+    else if (swaps.length > 0) reason = `first pass proposed ${swaps.map((a) => a.type).join(", ")}; only the stronger model may move funds`;
   } catch (e) {
     reason = `first pass failed: ${errMsg(e)}`;
   }

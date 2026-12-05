@@ -108,6 +108,35 @@ describe("createAgentRuntime", () => {
     expect(listEntries(db, "mainnet", 10, 0)).toMatchObject([{ kind: "compute_cost", amount: "-1.500000", txId: "0xtx" }]);
   });
 
+  it("tee and mainnet executors route Base DeFi actions to the runtime's baseDefi", async () => {
+    const calls: string[] = [];
+    const baseDefi = {
+      aave: { supply: async (usd: number, id?: number) => (calls.push(`supply ${usd} ${id}`), "supplied"), withdraw: async (usd: number | "all") => (calls.push(`withdraw ${usd}`), "withdrew") },
+      ethSwap: { swap: async (usd: number) => (calls.push(`eth ${usd}`), "swapped") },
+    };
+    const tee = createAgentRuntime(loadConfig({ ...base, TEE_MODE: "true", ENABLED_NETWORKS: "mainnet", ALEPH_CREDITS_OWNER: `0x${"cd".repeat(20)}` }), db, "mainnet", {
+      publish: async (id) => id,
+      dryRun: true,
+      baseDefi,
+    });
+    closers.push(tee.close);
+    expect(tee.baseDefi).toBe(baseDefi);
+    expect(await tee.deps.execute({ type: "aave_supply", usd: 10, reason: "" }, { decisionId: 7 })).toBe("supplied");
+    expect(await tee.deps.execute({ type: "aave_withdraw", usd: 2, reason: "" }, { decisionId: 8 })).toBe("withdrew");
+    expect(await tee.deps.execute({ type: "swap_usdc_to_eth", usd: 1, reason: "" }, { decisionId: 9 })).toBe("swapped");
+    await expect(tee.deps.execute({ type: "saucerswap_add_liquidity", usd: 1, reason: "" }, { decisionId: 10 })).rejects.toThrow(/not available in the TEE/);
+    const m = createAgentRuntime(loadConfig(base), db, "mainnet", { publish: async (id) => id, dryRun: true, baseDefi });
+    closers.push(m.close);
+    expect(m.baseDefi).toBe(baseDefi);
+    expect(await m.deps.execute({ type: "aave_supply", usd: 3, reason: "" }, { decisionId: 11 })).toBe("supplied");
+    expect(calls).toEqual(["supply 10 7", "withdraw 2", "eth 1", "supply 3 11"]);
+  });
+
+  it("builds a real baseDefi for mainnet and the tee, none for testnet", () => {
+    expect(runtime("mainnet").baseDefi).toBeDefined();
+    expect(runtime("testnet").baseDefi).toBeUndefined();
+  });
+
   it("needs the network's account", () => {
     expect(() => createAgentRuntime(loadConfig({ ...base, HEDERA_TESTNET_ACCOUNT: "" }), db, "testnet", { publish: async (id) => id })).toThrow(/HEDERA_TESTNET_ACCOUNT/);
   });
