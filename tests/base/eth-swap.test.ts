@@ -51,7 +51,8 @@ function fake(chain: Chain, calls: string[], sent: { data?: readonly unknown[] }
     },
   };
   const walletClient = {
-    writeContract: async (a: { address: string; functionName: string; args: readonly unknown[] }) => {
+    writeContract: async (a: { address: string; functionName: string; args: readonly unknown[]; maxFeePerGas?: bigint }) => {
+      fees.push(a.maxFeePerGas);
       const label = a.functionName === "approve" ? `approve:${a.args[0] === UNI.router ? "router" : a.args[0]}:${a.args[1]}` : a.functionName;
       calls.push(label);
       const hash = `0x${(++n).toString(16).padStart(64, "0")}` as `0x${string}`;
@@ -90,6 +91,7 @@ let chain: Chain;
 let calls: string[];
 let sent: { data?: readonly unknown[] };
 let logs: string[];
+let fees: (bigint | undefined)[];
 const rows = (kind: string) => listEntries(db, "mainnet", 100, 0).filter((r) => r.kind === kind).reverse();
 const make = () =>
   createEthSwapExecutor({
@@ -116,6 +118,7 @@ beforeEach(() => {
   calls = [];
   sent = {};
   logs = [];
+  fees = [];
 });
 
 describe("ethSwapCalldata", () => {
@@ -192,6 +195,32 @@ describe("eth swap executor", () => {
     expect(calls).toEqual(["approve:router:500000", "multicall"]);
     expect(rows("swap")).toHaveLength(1);
     expect(logs.some((l) => l.startsWith("ALERT"))).toBe(false);
+  });
+
+  it("resets the allowance when the approve receipt never arrives", async () => {
+    chain.receiptFailures = 3;
+    await expect(make().swap(0.5)).rejects.toThrow(/Timed out/);
+    expect(calls).toEqual(["approve:router:500000", "approve:router:0"]);
+    expect(rows("swap")).toHaveLength(0);
+  });
+
+  it("books the swap and its gas when the swap receipt arrives on a retry", async () => {
+    let waits = 0;
+    const w = fake(chain, calls, sent);
+    const inner = w.publicClient.waitForTransactionReceipt;
+    (w.publicClient as { waitForTransactionReceipt: typeof inner }).waitForTransactionReceipt = (async (a: { hash: `0x${string}` }) => {
+      if (++waits === 2) throw new Error("Timed out while waiting for transaction");
+      return inner(a);
+    }) as typeof inner;
+    await createEthSwapExecutor({ db, env: "mainnet", wallet: w, limits: { maxBaseGasGwei: 0.05, maxPriceDeviation: 0.02, slippage: 0.01 }, ethUsd: async () => ETH_USD, log: (l) => logs.push(l) }).swap(0.5);
+    expect(calls).toEqual(["approve:router:500000", "multicall"]);
+    expect(rows("swap")).toHaveLength(1);
+    expect(rows("trading_fee")).toHaveLength(2);
+  });
+
+  it("caps maxFeePerGas at maxBaseGasGwei", async () => {
+    await make().swap(0.5);
+    expect(fees).toEqual([50_000_000n, 50_000_000n]);
   });
 
   it("notes an auto top-up", async () => {

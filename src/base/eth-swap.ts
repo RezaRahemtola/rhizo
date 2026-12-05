@@ -1,4 +1,4 @@
-import { encodeFunctionData, erc20Abi, formatEther, getAddress, parseAbi, parseEventLogs, type Log, type PublicClient } from "viem";
+import { encodeFunctionData, erc20Abi, formatEther, getAddress, parseAbi, parseGwei, parseEventLogs, type Log, type PublicClient } from "viem";
 import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { formatUsdc, insertEntry } from "../db/ledger.js";
@@ -87,6 +87,7 @@ const msg = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0] : Str
 export function createEthSwapExecutor(d: EthSwapExecutorDeps): EthSwapExecutor {
   const { db, env, wallet } = d;
   const pc = wallet.publicClient;
+  const maxFeeWei = parseGwei(d.limits.maxBaseGasGwei.toFixed(9));
   const log = d.log ?? ((l: string) => logger.info(`[eth-swap] ${l}`));
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -95,14 +96,15 @@ export function createEthSwapExecutor(d: EthSwapExecutorDeps): EthSwapExecutor {
     return run;
   };
 
-  /** Sends one allowlisted call, books its gas, throws on a reverted receipt. */
-  async function send(w: Write, ethUsd: number, decisionId?: number): Promise<{ hash: `0x${string}`; logs: Log[]; feeWei: bigint }> {
+  /** Sends one allowlisted call capped at maxBaseGasGwei, books its gas, throws on a reverted receipt. `onSent` runs once the tx is broadcast. */
+  async function send(w: Write, ethUsd: number, decisionId?: number, onSent?: () => void): Promise<{ hash: `0x${string}`; logs: Log[]; feeWei: bigint }> {
     if (!TARGETS.has(getAddress(w.address))) throw new Error(`target ${w.address} is not allowlisted`);
     if (w.functionName === "approve" && getAddress(w.args[0]) !== getAddress(UNI.router)) {
       throw new Error(`approve spender ${w.args[0]} is not the Uniswap router`);
     }
     const abi = w.functionName === "approve" ? erc20Abi : ROUTER_ABI;
-    const hash = await wallet.walletClient.writeContract({ address: w.address, abi, functionName: w.functionName, args: w.args } as never);
+    const hash = await wallet.walletClient.writeContract({ address: w.address, abi, functionName: w.functionName, args: w.args, maxFeePerGas: maxFeeWei } as never);
+    onSent?.();
     const receipt = (await waitForBaseReceipt(pc, hash, log)) as unknown as BaseGasReceipt & { status: string; logs: Log[] };
     bookBaseGas(db, env, receipt, ethUsd, "swap gas", decisionId);
     if (receipt.status !== "success") throw new Error(`${w.functionName} tx ${hash} reverted`);
@@ -138,12 +140,15 @@ export function createEthSwapExecutor(d: EthSwapExecutorDeps): EthSwapExecutor {
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 600);
     const legs = swapLegs({ usdcAtomic: amount, minWei, recipient: wallet.address, deadline });
 
-    await send({ address: BASE_USDC, functionName: "approve", args: [UNI.router, amount] }, ethUsd, o.decisionId);
-    const before = await pc.getBalance({ address: wallet.address });
+    let approved = false;
+    let before: bigint;
     let res: { hash: `0x${string}`; logs: Log[]; feeWei: bigint };
     try {
+      await send({ address: BASE_USDC, functionName: "approve", args: [UNI.router, amount] }, ethUsd, o.decisionId, () => (approved = true));
+      before = await pc.getBalance({ address: wallet.address });
       res = await send({ address: UNI.router, functionName: "multicall", args: [deadline, legs] }, ethUsd, o.decisionId);
     } catch (e) {
+      if (!approved) throw e;
       try {
         await send({ address: BASE_USDC, functionName: "approve", args: [UNI.router, 0n] }, ethUsd, o.decisionId);
       } catch (r) {

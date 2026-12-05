@@ -54,7 +54,8 @@ function fake(chain: Chain, calls: string[]): BaseWallet {
     },
   };
   const walletClient = {
-    writeContract: async (a: { address: string; functionName: string; args: readonly unknown[] }) => {
+    writeContract: async (a: { address: string; functionName: string; args: readonly unknown[]; maxFeePerGas?: bigint }) => {
+      fees.push(a.maxFeePerGas);
       let label: string;
       if (a.functionName === "approve") label = `approve:${a.args[0] === AAVE_POOL ? "pool" : a.args[0]}:${a.args[1]}`;
       else label = `${a.functionName}:${a.args[1] === maxUint256 ? "max" : a.args[1]}`;
@@ -93,6 +94,7 @@ let db: Db;
 let chain: Chain;
 let calls: string[];
 let logs: string[];
+let fees: (bigint | undefined)[];
 const rows = (kind: string) => listEntries(db, "mainnet", 100, 0).filter((r) => r.kind === kind).reverse();
 const make = () =>
   createAaveExecutor({ db, env: "mainnet", wallet: fake(chain, calls), limits: { maxBaseGasGwei: 0.05 }, ethUsd: async () => ETH_USD, log: (l) => logs.push(l) });
@@ -102,6 +104,7 @@ beforeEach(() => {
   chain = { usdc: 50_000_000n, aToken: 0n, config: 1n << 56n, gasPrice: 6_000_000n, revert: new Set(), throwOn: new Set(), emitLogs: false, inflow: 0n, receiptFailures: 0, withdrawNoop: false };
   calls = [];
   logs = [];
+  fees = [];
 });
 
 describe("aave supply", () => {
@@ -293,6 +296,25 @@ describe("fix round 1", () => {
     await expect(ex.withdraw(5)).rejects.toThrow(/delivered/);
     expect(rows("transfer")).toHaveLength(1);
     expect(rows("yield")).toHaveLength(0);
+  });
+});
+
+describe("fix round 1: allowance and fee cap", () => {
+  it("resets the allowance when the approve receipt never arrives", async () => {
+    chain.receiptFailures = 3;
+    await expect(make().supply(10)).rejects.toThrow(/Timed out/);
+    expect(calls).toEqual(["approve:pool:10000000", "approve:pool:0"]);
+  });
+
+  it("sends no reset when the approve is never broadcast", async () => {
+    chain.throwOn.add("approve:10000000");
+    await expect(make().supply(10)).rejects.toThrow(/approve/);
+    expect(calls).toEqual(["approve:pool:10000000"]);
+  });
+
+  it("caps maxFeePerGas at maxBaseGasGwei", async () => {
+    await make().supply(10);
+    expect(fees).toEqual([50_000_000n, 50_000_000n]);
   });
 });
 

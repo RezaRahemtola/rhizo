@@ -2,6 +2,7 @@ import {
   erc20Abi,
   formatEther,
   getAddress,
+  parseGwei,
   maxUint256,
   parseEventLogs,
   type Account,
@@ -88,6 +89,7 @@ const TARGETS = new Set([getAddress(AAVE_POOL), getAddress(BASE_USDC)]);
 export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
   const { db, env, wallet } = d;
   const pc = wallet.publicClient;
+  const maxFeeWei = parseGwei(d.limits.maxBaseGasGwei.toFixed(9));
   const log = d.log ?? ((l: string) => logger.info(`[aave] ${l}`));
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -107,14 +109,15 @@ export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
     return d.ethUsd();
   }
 
-  /** Sends one allowlisted call, books its gas, throws on a reverted receipt. */
-  async function send(w: Write, ethUsd: number, decisionId?: number): Promise<{ hash: `0x${string}`; logs: Log[] }> {
+  /** Sends one allowlisted call capped at maxBaseGasGwei, books its gas, throws on a reverted receipt. `onSent` runs once the tx is broadcast. */
+  async function send(w: Write, ethUsd: number, decisionId?: number, onSent?: () => void): Promise<{ hash: `0x${string}`; logs: Log[] }> {
     if (!TARGETS.has(getAddress(w.address))) throw new Error(`target ${w.address} is not allowlisted`);
     if (w.functionName === "approve" && getAddress(w.args[0] as string) !== getAddress(AAVE_POOL)) {
       throw new Error(`approve spender ${String(w.args[0])} is not the Aave pool`);
     }
     const abi = w.functionName === "approve" ? erc20Abi : POOL_ABI;
-    const hash = await wallet.walletClient.writeContract({ address: w.address, abi, functionName: w.functionName, args: w.args } as never);
+    const hash = await wallet.walletClient.writeContract({ address: w.address, abi, functionName: w.functionName, args: w.args, maxFeePerGas: maxFeeWei } as never);
+    onSent?.();
     const receipt = await waitForBaseReceipt(pc, hash, log);
     bookBaseGas(db, env, receipt as BaseGasReceipt, ethUsd, "Aave gas", decisionId);
     if (receipt.status !== "success") throw new Error(`${w.functionName} tx ${hash} reverted`);
@@ -132,11 +135,13 @@ export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
     const held = await usdcBalance();
     if (held < amount) throw new Error(`only ${formatUsdc(held)} USDC on the Base wallet`);
 
-    await send({ address: BASE_USDC, functionName: "approve", args: [AAVE_POOL, amount] }, ethUsd, decisionId);
+    let approved = false;
     let hash: `0x${string}`;
     try {
+      await send({ address: BASE_USDC, functionName: "approve", args: [AAVE_POOL, amount] }, ethUsd, decisionId, () => (approved = true));
       ({ hash } = await send({ address: AAVE_POOL, functionName: "supply", args: [BASE_USDC, amount, wallet.address, 0] }, ethUsd, decisionId));
     } catch (e) {
+      if (!approved) throw e;
       try {
         await send({ address: BASE_USDC, functionName: "approve", args: [AAVE_POOL, 0n] }, ethUsd, decisionId);
       } catch (r) {
