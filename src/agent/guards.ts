@@ -56,6 +56,25 @@ function priceGuard(s: AgentState, l: Limits): GuardResult | undefined {
   return undefined;
 }
 
+export type CreditBuyAllowance = { maxUsd: number; basis: string } | { reason: string };
+
+/** Largest credit buy the guard accepts right now; the agent state text and the guard both read it. */
+export function allowedCreditBuyUsd(s: AgentState, l: Limits = DEFAULT_LIMITS): CreditBuyAllowance {
+  if (s.compute?.runwayDays == null) return { reason: "compute runway unknown" };
+  if (s.base?.usdc == null) return { reason: "Base USDC balance unknown" };
+  if (s.counters.creditBuysToday >= l.maxCreditBuysPerDay) {
+    return { reason: `${s.counters.creditBuysToday} credit buy today, max ${l.maxCreditBuysPerDay} per UTC day` };
+  }
+  if (s.compute.runwayDays >= l.creditRunwayDaysToBuy) {
+    return { reason: `compute runway ${fmt(s.compute.runwayDays, 1)} days >= ${l.creditRunwayDaysToBuy} days` };
+  }
+  const room = s.base.usdc - l.minBaseUsdcAfterBuy;
+  const maxUsd = Math.floor(Math.min(l.maxCreditBuyUsd, room) * 100 + 1e-6) / 100;
+  const basis = `Base USDC ${s.base.usdc.toFixed(2)} - $${l.minBaseUsdcAfterBuy.toFixed(2)} floor, max $${l.maxCreditBuyUsd} per buy`;
+  if (maxUsd < CREDIT_MIN_USD) return { reason: `Base USDC ${s.base.usdc.toFixed(2)} leaves under ${CREDIT_MIN_USD} USD to buy above the ${l.minBaseUsdcAfterBuy} USD floor` };
+  return { maxUsd, basis };
+}
+
 export function checkAction(a: Action, s: AgentState, l: Limits = DEFAULT_LIMITS, now = Date.now()): GuardResult {
   switch (a.type) {
     case "hold":
@@ -64,16 +83,9 @@ export function checkAction(a: Action, s: AgentState, l: Limits = DEFAULT_LIMITS
       if (!(Number.isFinite(a.usd) && a.usd > 0)) return no("amount must be positive");
       if (a.usd < CREDIT_MIN_USD) return no(`${a.usd} USD is below the endpoint minimum ${CREDIT_MIN_USD} USD`);
       if (a.usd > l.maxCreditBuyUsd) return no(`buy of ${fmt(a.usd, 2)} USD exceeds max ${l.maxCreditBuyUsd} USD`);
-      if (s.counters.creditBuysToday >= l.maxCreditBuysPerDay) {
-        return no(`${s.counters.creditBuysToday} credit buy today, max ${l.maxCreditBuysPerDay} per UTC day`);
-      }
-      if (s.compute?.runwayDays == null) return no("compute runway unknown");
-      if (s.compute.runwayDays >= l.creditRunwayDaysToBuy) {
-        return no(`compute runway ${fmt(s.compute.runwayDays, 1)} days >= ${l.creditRunwayDaysToBuy} days`);
-      }
-      if (s.base?.usdc == null) return no("Base USDC balance unknown");
-      const left = s.base.usdc - a.usd;
-      if (left < l.minBaseUsdcAfterBuy) return no(`would leave ${fmt(left, 2)} USDC on Base, minimum ${l.minBaseUsdcAfterBuy} USDC`);
+      const allowed = allowedCreditBuyUsd(s, l);
+      if ("reason" in allowed) return no(allowed.reason);
+      if (a.usd > allowed.maxUsd) return no(`buy of ${fmt(a.usd, 2)} USD exceeds the ${fmt(allowed.maxUsd, 2)} USD allowed now (${allowed.basis})`);
       return { ok: true };
     }
     case "stake_hbar": {

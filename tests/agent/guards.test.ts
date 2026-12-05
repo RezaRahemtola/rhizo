@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { checkAction, DEFAULT_LIMITS } from "../../src/agent/guards.js";
+import { allowedCreditBuyUsd, checkAction, DEFAULT_LIMITS } from "../../src/agent/guards.js";
+import { stateText } from "../../src/agent/prompt.js";
 import { fees, state } from "./fixtures.js";
 
 const NOW = Date.parse("2026-12-04T12:00:00.000Z");
@@ -176,7 +177,7 @@ describe("checkAction", () => {
     });
 
     it("keeps USDC on Base after the buy", () => {
-      expect(reason(check(buy(2.5), tee({ base: { usdc: 3, eth: null } })))).toMatch(/would leave 0\.5 USDC on Base, minimum 1/);
+      expect(reason(check(buy(2.5), tee({ base: { usdc: 3, eth: null } })))).toMatch(/exceeds the 2 USD allowed now \(Base USDC 3\.00 - \$1\.00 floor/);
       expect(reason(check(buy(2), tee({ base: null })))).toMatch(/Base USDC balance unknown/);
     });
 
@@ -185,5 +186,38 @@ describe("checkAction", () => {
       expect(check(buy(Number.NaN), tee()).ok).toBe(false);
       expect(reason(check(buy(0.001), tee()))).toMatch(/minimum 0\.005 USD/);
     });
+  });
+});
+
+describe("allowedCreditBuyUsd", () => {
+  const tee = (over: Parameters<typeof state>[0] = {}) =>
+    state({ base: { usdc: 1.1, eth: null }, compute: { credits: 3_000_000, costPerHour: 56_000, runwayDays: 2.2 }, ...over });
+  const counters = (creditBuysToday: number) => ({ swapsToday: 0, bridgesToday: 0, creditBuysToday, lastStakeAt: null });
+
+  it("allows what the Base floor leaves", () => {
+    expect(allowedCreditBuyUsd(tee())).toMatchObject({ maxUsd: 0.1 });
+    expect(allowedCreditBuyUsd(tee({ base: { usdc: 50, eth: null } }))).toMatchObject({ maxUsd: 5 });
+  });
+
+  it("is not allowed with enough runway, after a buy today, or with dust above the floor", () => {
+    expect(allowedCreditBuyUsd(tee({ compute: { credits: 1e7, costPerHour: 41_666, runwayDays: 7 } }))).toHaveProperty("reason", expect.stringMatching(/runway 7 days >= 7/));
+    expect(allowedCreditBuyUsd(tee({ counters: counters(1) }))).toHaveProperty("reason", expect.stringMatching(/credit buy today/));
+    expect(allowedCreditBuyUsd(tee({ base: { usdc: 1.003, eth: null } }))).toHaveProperty("reason");
+  });
+
+  it("is not allowed with unknown compute or Base balance", () => {
+    expect(allowedCreditBuyUsd(tee({ compute: null }))).toHaveProperty("reason", "compute runway unknown");
+    expect(allowedCreditBuyUsd(tee({ base: null }))).toHaveProperty("reason", "Base USDC balance unknown");
+  });
+
+  it("the tee state text states the maximum, or why no buy is allowed", () => {
+    expect(stateText(tee(), DEFAULT_LIMITS, true)).toContain("below the 7-day threshold: buy credits now, up to $0.10 (Base USDC 1.10 - $1.00 floor, max $5 per buy)");
+    expect(stateText(tee({ counters: counters(1) }), DEFAULT_LIMITS, true)).toContain("credit buy not allowed now: 1 credit buy today");
+  });
+
+  it("the guard rejects above the allowed amount and accepts it", () => {
+    const buy = (usd: number) => ({ type: "buy_compute_credits" as const, usd, reason: "" });
+    expect(reason(check(buy(5), tee()))).toMatch(/exceeds the 0\.1 USD allowed now/);
+    expect(check(buy(0.1), tee())).toEqual({ ok: true });
   });
 });

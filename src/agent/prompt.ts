@@ -2,7 +2,7 @@ import type { Env } from "../config.js";
 import { BRIDGE_PCT_FEE } from "../treasury/bridge.js";
 import type { NodeFacts, StakingFacts } from "../treasury/staking.js";
 import { CREDITS_PER_USD } from "../tee/credits.js";
-import { DEFAULT_LIMITS, type Limits } from "./guards.js";
+import { allowedCreditBuyUsd, DEFAULT_LIMITS, type Limits } from "./guards.js";
 import type { AgentState } from "./state.js";
 
 function testnetSystemPrompt(maxSteps: number): string {
@@ -26,6 +26,8 @@ function teeSystemPrompt(l: Limits, maxSteps: number): string {
     "Rules enforced in code (a call breaking them is rejected and logged):",
     "- staking: a listed node other than the current one, at most once per day; no lock-up, it moves no HBAR. The Staking lines are computed facts;",
     `- buy_compute_credits: at most ${l.maxCreditBuyUsd} USD per buy and ${l.maxCreditBuysPerDay} per UTC day, only while compute runway is below ${l.creditRunwayDaysToBuy} days, and at least ${l.minBaseUsdcAfterBuy} USDC must stay on Base.`,
+    "When the state says to buy credits, call buy_compute_credits with an amount up to the stated maximum; never above it.",
+    "Staking: if the state shows you already staked to the best node, do not call stake_hbar.",
     "There are no swaps and no bridge: your tools are stake_hbar, buy_compute_credits and hold.",
     ...(maxSteps > 1 ? [`A cycle has up to ${maxSteps} steps: after your tools run you see their results and the updated state. Call hold when done.`] : []),
     "Write two to four sentences of reasoning citing the numbers, then call at least one tool. Holding is a fine outcome.",
@@ -70,21 +72,24 @@ function testnetStateText(s: AgentState): string {
   return lines.join("\n");
 }
 
-function computeLine(s: AgentState): string {
+function computeLine(s: AgentState, l: Limits): string {
   const c = s.compute;
   if (!c) return "Compute (Aleph credits): unknown";
   const runway = c.runwayDays === null ? "unknown (no cost)" : `${n(c.runwayDays, 1)} days`;
-  return `Compute (Aleph credits): balance $${n(c.credits / CREDITS_PER_USD, 2)}, cost $${n((c.costPerHour * 24) / CREDITS_PER_USD, 3)}/day, runway ${runway}`;
+  const base = `Compute (Aleph credits): balance $${n(c.credits / CREDITS_PER_USD, 2)}, cost $${n((c.costPerHour * 24) / CREDITS_PER_USD, 3)}/day, runway ${runway}`;
+  const a = allowedCreditBuyUsd(s, l);
+  if ("reason" in a) return `${base} — credit buy not allowed now: ${a.reason}`;
+  return `${base} — below the ${l.creditRunwayDaysToBuy}-day threshold: buy credits now, up to $${a.maxUsd.toFixed(2)} (${a.basis})`;
 }
 
-function teeStateText(s: AgentState): string {
+function teeStateText(s: AgentState, l: Limits): string {
   const p = s.pnl24h;
   const lines = [
     `Time: ${s.at}`,
     `Hedera account ${s.account} (mainnet, in the TEE)`,
     `Hedera balances: ${s.hedera ? `${n(s.hedera.hbar, 4)} HBAR, ${n(s.hedera.usdc, 6)} USDC` : "unknown"}`,
     `Base balances: ${s.base ? `${n(s.base.usdc, 6)} USDC, ${n(s.base.eth, 6)} ETH` : "unknown"}`,
-    computeLine(s),
+    computeLine(s, l),
     `Last 24h (USD): revenue ${n(p.revenueUsd, 6)}, upstream cost ${n(p.upstreamUsd, 6)}, agent reasoning cost ${n(p.inferenceUsd, 6)}, other costs ${n(p.otherCostsUsd, 6)}, Hedera gas ${n(p.gasUsd, 6)}, net ${n(p.netUsd, 6)}`,
     `HBAR/USD: ${n(s.prices.chainlinkHbarUsd, 6)} (Chainlink)`,
     ...stakingLines(s.stakingFacts),
@@ -96,7 +101,7 @@ function teeStateText(s: AgentState): string {
 }
 
 export function stateText(s: AgentState, l: Limits = DEFAULT_LIMITS, tee = false): string {
-  if (tee) return teeStateText(s);
+  if (tee) return teeStateText(s, l);
   if (s.env === "testnet") return testnetStateText(s);
   const lines: string[] = [];
   lines.push(`Time: ${s.at}`);
