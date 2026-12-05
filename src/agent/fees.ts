@@ -15,14 +15,14 @@ export type ActionFees = { gasPriceTinybar: number; approveHbar: number } & Reco
 /**
  * Used when neither a simulation nor a measured execution is available. HBAR -> USDC: 179,708 gas measured on mainnet.
  * USDC -> HBAR: 898,204 gas measured. Bridge: successful EtaBridge bridgeTokens calls on mainnet used 318,908-330,744 gas.
- * LP add: SaucerSwap V1 documented gas 240k; LP remove: an estimate (its documented gas limit is 2.8M).
+ * LP (SaucerSwap V1, testnet): addLiquidityETH used 246,364 gas, removeLiquidityETH 2,364,934; values below are those +20%.
  */
 export const DEFAULT_GAS: Record<FeeAction, number> = {
   swap_hbar_to_usdc: 180_000,
   swap_usdc_to_hbar: 900_000,
   bridge_to_base: 330_000,
-  lp_add: 240_000,
-  lp_remove: 300_000,
+  lp_add: 296_000,
+  lp_remove: 2_838_000,
 };
 export const DEFAULT_GAS_PRICE_TINYBAR = 181;
 export const DEFAULT_APPROVE_FEE_HBAR = 1.06;

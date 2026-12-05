@@ -83,6 +83,6 @@ describe("saucerswap v1 calldata", () => {
   });
   it("gas constants", () => {
     expect(LP_ADD_GAS).toBe(240_000);
-    expect(LP_REMOVE_GAS_LIMIT).toBe(2_800_000);
+    expect(LP_REMOVE_GAS_LIMIT).toBe(3_100_000);
   });
 });

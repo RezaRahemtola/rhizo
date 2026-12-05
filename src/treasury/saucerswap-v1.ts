@@ -26,7 +26,7 @@ export const SAUCER_V1: Record<Env, { router: string; usdc: string; whbar: strin
 export const LP_ADD_GAS = 240_000;
 /** Hedera fee schedule price of a TokenAssociateTransaction, paid in HBAR at the network rate. */
 export const LP_ASSOCIATE_FEE_USD = 0.05;
-export const LP_REMOVE_GAS_LIMIT = 2_800_000;
+export const LP_REMOVE_GAS_LIMIT = 3_100_000;
 
 export const ROUTER_V1_ABI = parseAbi([
   "function addLiquidityETH(address token, uint256 amountTokenDesired, uint256 amountTokenMin, uint256 amountETHMin, address to, uint256 deadline) payable returns (uint256 amountToken, uint256 amountETH, uint256 liquidity)",

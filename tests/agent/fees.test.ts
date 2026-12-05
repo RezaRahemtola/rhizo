@@ -53,7 +53,7 @@ describe("estimateActionFees", () => {
 });
 
 describe("LP fees", () => {
-  it("never simulates LP gas: measured, else 240k add / 300k remove, plus the approve", async () => {
+  it("never simulates LP gas: measured, else 296k add / 2.838M remove, plus the approve", async () => {
     const asked: string[] = [];
     const f = await estimateActionFees({
       gasPriceTinybar: async () => 181,
@@ -63,11 +63,11 @@ describe("LP fees", () => {
     });
     expect(asked).not.toContain("lp_add");
     expect(asked).not.toContain("lp_remove");
-    expect(DEFAULT_GAS.lp_add).toBe(240_000);
-    expect(DEFAULT_GAS.lp_remove).toBe(300_000);
-    expect(f.lp_add).toEqual({ gas: 240_000, gasSource: "default", hbar: 1.4344 });
+    expect(DEFAULT_GAS.lp_add).toBe(296_000);
+    expect(DEFAULT_GAS.lp_remove).toBe(2_838_000);
+    expect(f.lp_add).toEqual({ gas: 296_000, gasSource: "default", hbar: 1.53576 });
     expect(f.lp_remove).toEqual({ gas: 280_000, gasSource: "measured", hbar: 1.5068 });
-    expect(defaultActionFees().lp_remove.gas).toBe(300_000);
+    expect(defaultActionFees().lp_remove.gas).toBe(2_838_000);
   });
 });
 
