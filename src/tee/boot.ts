@@ -4,6 +4,7 @@ import {
   AccountId,
   Client,
   PrivateKey,
+  type PublicKey,
   TokenAssociateTransaction,
   TopicCreateTransaction,
   TopicMessageSubmitTransaction,
@@ -210,6 +211,15 @@ async function handover(
   updateTeeStatus(advance("running"));
 }
 
+/**
+ * The books' topics carry no admin key, so nobody (the enclave included) can update or delete them;
+ * only the enclave key can submit. The SDK sets the operator as auto-renew account, which HIP-1021
+ * allows without an admin key.
+ */
+export function topicCreateTx(memo: string, submitKey: PublicKey): TopicCreateTransaction {
+  return new TopicCreateTransaction().setTopicMemo(memo).setSubmitKey(submitKey);
+}
+
 function mainnetOps(account: string, privateKey: `0x${string}`): HederaOps {
   const key = PrivateKey.fromStringECDSA(privateKey.slice(2));
   const accountId = AccountId.fromString(account);
@@ -224,11 +234,7 @@ function mainnetOps(account: string, privateKey: `0x${string}`): HederaOps {
       }
     },
     createTopic: async (memo) => {
-      const res = await new TopicCreateTransaction()
-        .setTopicMemo(memo)
-        .setSubmitKey(key.publicKey)
-        .setAdminKey(key.publicKey)
-        .execute(client);
+      const res = await topicCreateTx(memo, key.publicKey).execute(client);
       const receipt = await res.getReceipt(client);
       if (!receipt.topicId) throw new Error("topic create receipt has no topic id");
       return receipt.topicId.toString();

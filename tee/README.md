@@ -107,6 +107,10 @@ native addon, `init.sh`, `beta.env`, `resolv.conf` and the CA bundle. It does no
 created at runtime: the enclave's key, the SQLite DB in `/tmp`, or responses from external
 services. The image is read-only in the guest; writable scratch is tmpfs.
 
+The books' HCS topics (ledger and decisions) are created by the enclave at boot with the enclave's
+key as submit key and no admin key: they are immutable. Nobody, the enclave included, can update
+or delete them, and only the enclave key can submit messages to them.
+
 To check a deployment, rebuild the image from the published commit (printed by `deploy.sh`),
 confirm its sha256 matches, and
 compare the measurement in the V-PROGRAM message (`aleph vprogram show <hash> --json`) with the

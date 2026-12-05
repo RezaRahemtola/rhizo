@@ -1,7 +1,8 @@
 import { createServer } from "node:net";
 import { writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { boot, removeCrashGuards, type HederaOps } from "../../src/tee/boot.js";
+import { PrivateKey } from "@hiero-ledger/sdk";
+import { boot, removeCrashGuards, topicCreateTx, type HederaOps } from "../../src/tee/boot.js";
 import { getTeeStatus } from "../../src/tee/state.js";
 
 function freePort(): Promise<number> {
@@ -268,5 +269,15 @@ describe("boot", () => {
     expect(atImport).toMatchObject({ status: "failed", error: expect.stringContaining("socket blew up") });
     expect(getTeeStatus()!.status).toBe("failed");
     expect(exit).not.toHaveBeenCalled();
+  });
+});
+
+describe("topicCreateTx", () => {
+  it("sets the enclave key as submit key and no admin key", () => {
+    const key = PrivateKey.generateECDSA().publicKey;
+    const tx = topicCreateTx("rhizo ledger", key);
+    expect(tx.getSubmitKey()?.toString()).toBe(key.toString());
+    expect(tx.getAdminKey()).toBeNull();
+    expect(tx.getTopicMemo()).toBe("rhizo ledger");
   });
 });
