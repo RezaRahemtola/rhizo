@@ -48,7 +48,7 @@ import {
 } from "./x402.js";
 import { log } from "../log.js";
 import { computeRoutes } from "../compute/routes.js";
-import { buyCredits, CREDITS_PER_USD, paymentOf, parseCreditOrder, USDC_ATOMIC_PER_USD, type CreditBuy } from "../compute/aleph.js";
+import { buyCredits, creditPriceAtomic, CREDITS_PER_USD, paymentOf, parseCreditOrder, USDC_ATOMIC_PER_USD, type CreditBuy } from "../compute/aleph.js";
 
 export const REFUND_TX_HEADER = "X-Rhizo-Refund-Tx";
 /** In the paid asset's smallest unit: atomic USDC, or tinybars for HBAR. */
@@ -669,7 +669,7 @@ export function createApp(deps: AppDeps): Express {
         unpaidDelivery(locals.requestId, bought, locals.payer ?? "unknown");
         return;
       }
-      const amountAtomic = locals.paid?.usdAtomic ?? 0n;
+      const amountAtomic = locals.paid?.usdAtomic ?? creditPriceAtomic(usd);
       try {
         deps.onSettled({
           network: String(settled.network).endsWith("mainnet") ? "mainnet" : "testnet",
@@ -682,7 +682,7 @@ export function createApp(deps: AppDeps): Express {
           model: "aleph-credits",
           provider: "libertai-credits",
           note: `Aleph credits to ${address}: ${bought.messageHash}`,
-          upstream: { costAtomic: locals.usdAtomic, ...(bought.payTo ? { payTo: bought.payTo } : {}), ...(bought.tx ? { tx: bought.tx } : {}) },
+          upstream: { costAtomic: bought.paidAtomic, ...(bought.payTo ? { payTo: bought.payTo } : {}), ...(bought.tx ? { tx: bought.tx } : {}) },
         });
       } catch (err) {
         log.error(
