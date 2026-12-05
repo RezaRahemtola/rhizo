@@ -26,6 +26,8 @@ export type BaseWallet = {
   walletClient: Pick<WalletClient<Transport, Chain, Account>, "writeContract">;
 };
 
+const msg = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0] : String(e));
+
 /** OP-stack receipts carry the L1 data fee as `l1Fee`; absent or null counts as 0. */
 export type BaseGasReceipt = { gasUsed: bigint; effectiveGasPrice: bigint; l1Fee?: bigint | null; transactionHash: `0x${string}` };
 
@@ -45,6 +47,25 @@ export function bookBaseGas(db: Db, env: Env, receipt: BaseGasReceipt, ethUsd: n
   });
 }
 
+/** Re-waits on the same hash when a wait throws: the tx is already sent, so it is never resent. ALERT log on the last failure. */
+export async function waitForBaseReceipt(
+  pc: Pick<PublicClient, "waitForTransactionReceipt">,
+  hash: `0x${string}`,
+  log: (line: string) => void,
+  retries = 2,
+): Promise<Awaited<ReturnType<PublicClient["waitForTransactionReceipt"]>>> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await pc.waitForTransactionReceipt({ hash });
+    } catch (e) {
+      if (attempt >= retries) {
+        log(`ALERT: no receipt for Base tx ${hash} after ${attempt + 1} waits: ${msg(e)}`);
+        throw e;
+      }
+    }
+  }
+}
+
 export type AaveExecutorDeps = {
   db: Db;
   env: Env;
@@ -62,7 +83,6 @@ export type AaveExecutor = {
 type Write = { address: `0x${string}`; functionName: "approve" | "supply" | "withdraw"; args: readonly unknown[] };
 
 const TARGETS = new Set([getAddress(AAVE_POOL), getAddress(BASE_USDC)]);
-const msg = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0] : String(e));
 
 /** Calls are serialized: the principal share of a withdraw depends on the aToken balance read before it. */
 export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
@@ -95,7 +115,7 @@ export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
     }
     const abi = w.functionName === "approve" ? erc20Abi : POOL_ABI;
     const hash = await wallet.walletClient.writeContract({ address: w.address, abi, functionName: w.functionName, args: w.args } as never);
-    const receipt = await pc.waitForTransactionReceipt({ hash });
+    const receipt = await waitForBaseReceipt(pc, hash, log);
     bookBaseGas(db, env, receipt as BaseGasReceipt, ethUsd, "Aave gas", decisionId);
     if (receipt.status !== "success") throw new Error(`${w.functionName} tx ${hash} reverted`);
     return { hash, logs: receipt.logs as Log[] };
@@ -164,9 +184,11 @@ export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
       o.decisionId,
     );
     const w = await received(logs, before);
+    if (w <= 0n) throw new Error(`withdraw tx ${hash} delivered ${formatUsdc(w)} USDC`);
 
     // Principal <= 0 with an aToken balance means the books lost the supplies (ephemeral DB): all of w is principal.
-    const p = BigInt(Math.round(aavePrincipalUsd(db, env) * 1e6));
+    const booked = BigInt(Math.round(aavePrincipalUsd(db, env) * 1e6));
+    const p = booked < b ? booked : b;
     let share: bigint;
     if (p <= 0n) share = w;
     else if (full) share = p;

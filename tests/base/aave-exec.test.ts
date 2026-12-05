@@ -1,7 +1,7 @@
 import { encodeAbiParameters, encodeEventTopics, erc20Abi, maxUint256, type Log } from "viem";
 import { beforeEach, describe, expect, it } from "vitest";
 import { A_BAS_USDC, AAVE_POOL } from "../../src/base/aave.js";
-import { bookBaseGas, createAaveExecutor, type BaseWallet } from "../../src/base/aave-exec.js";
+import { bookBaseGas, createAaveExecutor, waitForBaseReceipt, type BaseWallet } from "../../src/base/aave-exec.js";
 import { BASE_USDC } from "../../src/base/balance.js";
 import type { baseAccount } from "../../src/base/wallet.js";
 import { aavePrincipalUsd, aaveYieldUsd } from "../../src/db/defi.js";
@@ -23,12 +23,17 @@ type Chain = {
   emitLogs: boolean;
   /** USDC some other payer sends to the wallet in the same block as a withdraw. */
   inflow: bigint;
+  /** Receipt waits that throw before one succeeds. */
+  receiptFailures: number;
+  /** A successful withdraw moves no USDC. */
+  withdrawNoop: boolean;
 };
 
 function fake(chain: Chain, calls: string[]): BaseWallet {
   let n = 0;
   const status = new Map<string, "success" | "reverted">();
   const logsOf = new Map<string, Log[]>();
+  const receiptOf = (hash: `0x${string}`) => ({ ...GAS, transactionHash: hash, status: status.get(hash), logs: logsOf.get(hash) ?? [] });
   const publicClient = {
     getGasPrice: async () => chain.gasPrice,
     getBalance: async () => 10n ** 16n,
@@ -38,8 +43,13 @@ function fake(chain: Chain, calls: string[]): BaseWallet {
       if (a.functionName === "balanceOf" && a.address === BASE_USDC) return chain.usdc;
       throw new Error(`unexpected read ${a.functionName}`);
     },
-    waitForTransactionReceipt: async ({ hash }: { hash: `0x${string}` }) => ({ ...GAS, transactionHash: hash, status: status.get(hash), logs: logsOf.get(hash) ?? [] }),
-    simulateContract: async () => {
+    waitForTransactionReceipt: async ({ hash }: { hash: `0x${string}` }) => {
+      if (chain.receiptFailures > 0) {
+        chain.receiptFailures--;
+        throw new Error("Timed out while waiting for transaction");
+      }
+      return receiptOf(hash);
+    },    simulateContract: async () => {
       throw new Error("unused");
     },
   };
@@ -58,7 +68,7 @@ function fake(chain: Chain, calls: string[]): BaseWallet {
         chain.usdc -= amt;
         chain.aToken += amt;
       }
-      if (!reverted && a.functionName === "withdraw") {
+      if (!reverted && a.functionName === "withdraw" && !chain.withdrawNoop) {
         const req = a.args[1] as bigint;
         const w = req === maxUint256 ? chain.aToken : req;
         chain.aToken -= w;
@@ -89,7 +99,7 @@ const make = () =>
 
 beforeEach(() => {
   db = openDb(":memory:");
-  chain = { usdc: 50_000_000n, aToken: 0n, config: 1n << 56n, gasPrice: 6_000_000n, revert: new Set(), throwOn: new Set(), emitLogs: false, inflow: 0n };
+  chain = { usdc: 50_000_000n, aToken: 0n, config: 1n << 56n, gasPrice: 6_000_000n, revert: new Set(), throwOn: new Set(), emitLogs: false, inflow: 0n, receiptFailures: 0, withdrawNoop: false };
   calls = [];
   logs = [];
 });
@@ -227,6 +237,62 @@ describe("aave withdraw", () => {
   it("refuses when nothing is supplied", async () => {
     await expect(make().withdraw(1)).rejects.toThrow(/nothing/);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("fix round 1", () => {
+  it("waits again on the same hash when a receipt wait throws", async () => {
+    const ex = make();
+    await ex.supply(10);
+    calls.length = 0;
+    chain.receiptFailures = 2;
+    await ex.withdraw("all");
+    expect(calls).toEqual(["withdraw:max"]);
+    expect(rows("transfer")[1]).toMatchObject({ amount: "10.000000" });
+    expect(logs.some((l) => l.startsWith("ALERT"))).toBe(false);
+  });
+
+  it("ALERTs with the hash and rethrows when every wait fails", async () => {
+    const ex = make();
+    await ex.supply(10);
+    calls.length = 0;
+    chain.receiptFailures = 3;
+    await expect(ex.withdraw("all")).rejects.toThrow(/Timed out/);
+    expect(calls).toEqual(["withdraw:max"]);
+    expect(logs.find((l) => l.startsWith("ALERT"))).toMatch(/0x0+3/);
+    expect(rows("transfer")).toHaveLength(1);
+  });
+
+  it("waitForBaseReceipt returns the receipt after a failure", async () => {
+    let n = 0;
+    const pc = {
+      waitForTransactionReceipt: async () => {
+        if (n++ === 0) throw new Error("timeout");
+        return { status: "success" };
+      },
+    } as never;
+    const seen: string[] = [];
+    await expect(waitForBaseReceipt(pc, "0xab", (l) => seen.push(l))).resolves.toMatchObject({ status: "success" });
+    expect(n).toBe(2);
+    expect(seen).toEqual([]);
+  });
+
+  it("caps booked principal at the aToken balance", async () => {
+    const ex = make();
+    await ex.supply(10);
+    chain.aToken = 8_000_000n;
+    await ex.withdraw("all");
+    expect(rows("transfer")[1]).toMatchObject({ amount: "8.000000", usdValue: 8 });
+    expect(rows("yield")).toHaveLength(0);
+  });
+
+  it("throws and books nothing when the withdraw delivers no USDC", async () => {
+    const ex = make();
+    await ex.supply(10);
+    chain.withdrawNoop = true;
+    await expect(ex.withdraw(5)).rejects.toThrow(/delivered/);
+    expect(rows("transfer")).toHaveLength(1);
+    expect(rows("yield")).toHaveLength(0);
   });
 });
 

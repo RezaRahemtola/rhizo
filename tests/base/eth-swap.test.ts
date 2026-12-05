@@ -23,6 +23,8 @@ type Chain = {
   out: bigint;
   revert: Set<string>;
   emitLogs: boolean;
+  /** Receipt waits that throw before one succeeds. */
+  receiptFailures?: number;
 };
 
 function fake(chain: Chain, calls: string[], sent: { data?: readonly unknown[] }): BaseWallet {
@@ -40,7 +42,13 @@ function fake(chain: Chain, calls: string[], sent: { data?: readonly unknown[] }
       if (a.address !== UNI.quoter || a.functionName !== "quoteExactInputSingle") throw new Error("unexpected simulate");
       return { result: [chain.quote(a.args[0].amountIn), 0n, 1, 80_000n] };
     },
-    waitForTransactionReceipt: async ({ hash }: { hash: `0x${string}` }) => ({ ...GAS, transactionHash: hash, status: status.get(hash), logs: logsOf.get(hash) ?? [] }),
+    waitForTransactionReceipt: async ({ hash }: { hash: `0x${string}` }) => {
+      if (chain.receiptFailures) {
+        chain.receiptFailures--;
+        throw new Error("Timed out while waiting for transaction");
+      }
+      return { ...GAS, transactionHash: hash, status: status.get(hash), logs: logsOf.get(hash) ?? [] };
+    },
   };
   const walletClient = {
     writeContract: async (a: { address: string; functionName: string; args: readonly unknown[] }) => {
@@ -176,6 +184,14 @@ describe("eth swap executor", () => {
     chain.emitLogs = false;
     await make().swap(0.5);
     expect(rows("swap")[0]!.amount).toBe("0.000249376558603491");
+  });
+
+  it("waits again on the same hash when a receipt wait throws", async () => {
+    chain.receiptFailures = 1;
+    await make().swap(0.5);
+    expect(calls).toEqual(["approve:router:500000", "multicall"]);
+    expect(rows("swap")).toHaveLength(1);
+    expect(logs.some((l) => l.startsWith("ALERT"))).toBe(false);
   });
 
   it("notes an auto top-up", async () => {

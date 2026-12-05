@@ -5,7 +5,7 @@ import { formatUsdc, insertEntry } from "../db/ledger.js";
 import { basescanTx } from "../explorer.js";
 import { log as logger } from "../log.js";
 import { minOut } from "../treasury/saucerswap.js";
-import { bookBaseGas, type BaseGasReceipt, type BaseWallet } from "./aave-exec.js";
+import { bookBaseGas, waitForBaseReceipt, type BaseGasReceipt, type BaseWallet } from "./aave-exec.js";
 import { BASE_USDC } from "./balance.js";
 
 /** Uniswap v3 on Base: SwapRouter02, QuoterV2, WETH9 and the USDC/WETH 0.05% pool (token0 = WETH). */
@@ -103,7 +103,7 @@ export function createEthSwapExecutor(d: EthSwapExecutorDeps): EthSwapExecutor {
     }
     const abi = w.functionName === "approve" ? erc20Abi : ROUTER_ABI;
     const hash = await wallet.walletClient.writeContract({ address: w.address, abi, functionName: w.functionName, args: w.args } as never);
-    const receipt = (await pc.waitForTransactionReceipt({ hash })) as unknown as BaseGasReceipt & { status: string; logs: Log[] };
+    const receipt = (await waitForBaseReceipt(pc, hash, log)) as unknown as BaseGasReceipt & { status: string; logs: Log[] };
     bookBaseGas(db, env, receipt, ethUsd, "swap gas", decisionId);
     if (receipt.status !== "success") throw new Error(`${w.functionName} tx ${hash} reverted`);
     return { hash, logs: receipt.logs, feeWei: receipt.gasUsed * receipt.effectiveGasPrice + (receipt.l1Fee ?? 0n) };
