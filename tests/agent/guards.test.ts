@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { allowedCreditBuyUsd, checkAction, DEFAULT_LIMITS } from "../../src/agent/guards.js";
-import { stateText } from "../../src/agent/prompt.js";
+import { allowedBridgeToBase, allowedCreditBuyUsd, allowedSwapHbarToUsdc, allowedSwapUsdcToHbar, checkAction, DEFAULT_LIMITS } from "../../src/agent/guards.js";
+import { stateText, systemPrompt } from "../../src/agent/prompt.js";
 import { fees, state } from "./fixtures.js";
 
 const NOW = Date.parse("2026-12-04T12:00:00.000Z");
@@ -41,7 +41,7 @@ describe("checkAction", () => {
 
   it("rejects a swap whose fee exceeds the share of its value", () => {
     const r = reason(check({ type: "swap_usdc_to_hbar", usdc: 0.5, reason: "" }));
-    expect(r).toMatch(/swap fee ~0\.35 HBAR \(~0\.017 USD\) is 3\.5% of the 0\.5 USD swap, max 2% \(minimum swap ~0\.87 USD\)/);
+    expect(r).toMatch(/swap fee ~0\.35 HBAR \(~0\.017 USD\) is 3\.5% of the 0\.5 USD swap, max 2% \(minimum swap ~0\.88 USD\); allowed now for 0\.88 to 20\.00 USDC/);
     expect(check({ type: "swap_usdc_to_hbar", usdc: 1, reason: "" })).toEqual({ ok: true });
     expect(check({ type: "swap_usdc_to_hbar", usdc: 0.5, reason: "" }, state(), { ...DEFAULT_LIMITS, maxSwapGasShare: 0.05 })).toEqual({ ok: true });
   });
@@ -117,7 +117,7 @@ describe("checkAction", () => {
 
     it("rejects a fee share above 3% counting the Hedera gas, and says the minimum amount", () => {
       // 3.07 USD native + 1 HBAR gas (0.05 USD) = 3.12 USD fixed.
-      expect(reason(check(bridge(10), rich()))).toMatch(/fee 61\.3 HBAR \+ ~1 HBAR gas \(~3\.12 USD\) \+ 0\.5% is 31\.7% of 10 USDC, max 3% \(minimum ~125 USDC\)/);
+      expect(reason(check(bridge(10), rich()))).toMatch(/fee 61\.3 HBAR \+ ~1 HBAR gas \(~3\.12 USD\) \+ 0\.5% is 31\.7% of 10 USDC, max 3% \(minimum ~124\.8 USDC\); allowed now for 124\.80 to 500\.00 USDC/);
       expect(reason(check(bridge(400), rich({ fees: fees({ bridge_to_base: 200 }), hedera: { hbar: 500, usdc: 500 } })))).toMatch(/max 3%/);
     });
 
@@ -219,5 +219,63 @@ describe("allowedCreditBuyUsd", () => {
     const buy = (usd: number) => ({ type: "buy_compute_credits" as const, usd, reason: "" });
     expect(reason(check(buy(5), tee()))).toMatch(/exceeds the 0\.1 USD allowed now/);
     expect(check(buy(0.1), tee())).toEqual({ ok: true });
+  });
+});
+
+describe("swap and bridge allowances", () => {
+  // Mainnet first cycle: 25.4276 HBAR, no USDC, swap fee 0.408 HBAR, Base runway 156 days.
+  const live = (over: Parameters<typeof state>[0] = {}) =>
+    state({ hedera: { hbar: 25.4276, usdc: 0 }, fees: fees({ swap_hbar_to_usdc: 0.408 }), baseRunwayDays: 156, ...over });
+
+  it("live case: HBAR -> USDC is not worth it, the bridge is not needed", () => {
+    expect(allowedSwapHbarToUsdc(live())).toEqual({ reason: "fee share 2.04% > 2% even at the full 20.01 HBAR spendable", verdict: "not worth it" });
+    expect(allowedBridgeToBase(live())).toEqual({ reason: "Base runway 156 days >= 3 days", verdict: "not needed" });
+    expect(reason(check({ type: "swap_hbar_to_usdc", hbar: 20, reason: "" }, live()))).toBe("fee share 2.04% > 2% even at the full 20.01 HBAR spendable");
+  });
+
+  it("states the HBAR -> USDC range when allowed and the guard accepts exactly it", () => {
+    const s = live({ hedera: { hbar: 40, usdc: 0 } });
+    expect(allowedSwapHbarToUsdc(s)).toMatchObject({ min: 20.4, max: 34.59 });
+    expect(check({ type: "swap_hbar_to_usdc", hbar: 20.4, reason: "" }, s)).toEqual({ ok: true });
+    expect(check({ type: "swap_hbar_to_usdc", hbar: 34.59, reason: "" }, s)).toEqual({ ok: true });
+    expect(reason(check({ type: "swap_hbar_to_usdc", hbar: 20, reason: "" }, s))).toMatch(/is 2\.04% of the 20 HBAR swap, max 2%; allowed now for 20\.40 to 34\.59 HBAR \(fee ~0\.408 HBAR/);
+    expect(reason(check({ type: "swap_hbar_to_usdc", hbar: 35, reason: "" }, s))).toMatch(/would leave 4\.59 HBAR after the fee, reserve is 5 HBAR; allowed now for 20\.40 to 34\.59 HBAR/);
+    expect(allowedSwapHbarToUsdc(state({ hedera: { hbar: 1000, usdc: 0 } }))).toMatchObject({ min: 17.5, max: 400 });
+  });
+
+  it("USDC -> HBAR: fee share range, and below the reserve only requires netting HBAR", () => {
+    expect(allowedSwapUsdcToHbar(state())).toMatchObject({ min: 0.88, max: 20 });
+    const low = state({ hedera: { hbar: 3, usdc: 30 }, fees: fees({ swap_usdc_to_hbar: 2.66 }) });
+    const a = allowedSwapUsdcToHbar(low);
+    expect(a).toMatchObject({ min: 0.14, max: 20, basis: expect.stringMatching(/below the 5 HBAR reserve/) });
+    expect(check({ type: "swap_usdc_to_hbar", usdc: 0.14, reason: "" }, low)).toEqual({ ok: true });
+    expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 0.13, reason: "" }, low))).toMatch(/would receive ~2\.6 HBAR for a fee of ~2\.66 HBAR; allowed now for 0\.14 to 20\.00 USDC/);
+    expect(allowedSwapUsdcToHbar(state({ hedera: { hbar: 100, usdc: 0 } }))).toEqual({ reason: "no USDC on Hedera", verdict: "not allowed" });
+  });
+
+  it("is not allowed with an unknown price or after the daily swap count", () => {
+    const noPx = state({ prices: { chainlinkHbarUsd: null, chainlinkUpdatedAt: null, saucerHbarUsd: 0.05, deviation: null } });
+    expect(allowedSwapHbarToUsdc(noPx)).toHaveProperty("reason", "no fresh Chainlink HBAR/USD price");
+    expect(allowedSwapUsdcToHbar(noPx)).toHaveProperty("reason", "no fresh Chainlink HBAR/USD price");
+    const busy = state({ counters: { swapsToday: 4, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: null } });
+    expect(allowedSwapHbarToUsdc(busy)).toHaveProperty("reason", "4 swaps today, max 4");
+  });
+
+  it("bridge: range from the native fee, not worth it when Hedera USDC is below the minimum", () => {
+    const rich = state({ hedera: { hbar: 200, usdc: 500 }, baseRunwayDays: 1 });
+    expect(allowedBridgeToBase(rich)).toMatchObject({ min: 124.8, max: 500 });
+    const poor = state({ hedera: { hbar: 200, usdc: 100 }, baseRunwayDays: 1 });
+    expect(allowedBridgeToBase(poor)).toMatchObject({ verdict: "not worth it", reason: expect.stringMatching(/3\.6% of the full 100 USDC on Hedera, max 3% \(minimum ~124\.8 USDC\)/) });
+  });
+
+  it("the mainnet state text has one line per action and no minimum amount phrasing", () => {
+    const text = stateText(live());
+    expect(text).toContain("Swap HBAR->USDC: not worth it now: fee share 2.04% > 2% even at the full 20.01 HBAR spendable");
+    expect(text).toContain("Swap USDC->HBAR: not allowed now: no USDC on Hedera");
+    expect(text).toContain("Bridge to Base: not needed now: Base runway 156 days >= 3 days");
+    expect(text).toContain("Bridge Hedera->Base native fee (quoted 2026-12-04T12:00:00.000Z): 61.3 HBAR, plus gas and 0.5% of the amount");
+    expect(text).not.toMatch(/needs at least/);
+    expect(stateText(state({ hedera: { hbar: 40, usdc: 0 } }))).toMatch(/^Swap HBAR->USDC: allowed now for 17\.50 to 34\.65 HBAR \(fee ~0\.35 HBAR ≤ 2%, reserve 5 HBAR, max \$20 per swap\)$/m);
+    expect(systemPrompt(DEFAULT_LIMITS)).toContain("Only call a swap or bridge tool when the state says it is allowed now, with an amount inside the stated range; otherwise do not consider it.");
   });
 });

@@ -285,7 +285,7 @@ describe("runCycle", () => {
       const t = scripted([[{ type: "swap_usdc_to_hbar", usdc: 25, reason: "" }]]);
       await runCycle(t.d);
       expect(calls).toEqual(["publish:1", "publish:2"]);
-      expect(t.inputs[1]!.state).toMatch(/swap_usdc_to_hbar \{"usdc":25,"reason":""\}: guard rejected: swap of 25 USD exceeds max 20 USD; rejected by guard/);
+      expect(t.inputs[1]!.state).toMatch(/swap_usdc_to_hbar \{"usdc":25,"reason":""\}: guard rejected: swap of 25 USD exceeds max 20 USD; allowed now for [\d.]+ to 20\.00 USDC \(.*\); rejected by guard/);
       expect(t.sleeps).toEqual([]);
     });
 

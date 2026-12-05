@@ -1,8 +1,7 @@
 import type { Env } from "../config.js";
-import { BRIDGE_PCT_FEE } from "../treasury/bridge.js";
 import type { NodeFacts, StakingFacts } from "../treasury/staking.js";
 import { CREDITS_PER_USD } from "../tee/credits.js";
-import { allowedCreditBuyUsd, DEFAULT_LIMITS, type Limits } from "./guards.js";
+import { allowanceText, allowedBridgeToBase, allowedCreditBuyUsd, allowedSwapHbarToUsdc, allowedSwapUsdcToHbar, DEFAULT_LIMITS, type Limits } from "./guards.js";
 import type { AgentState } from "./state.js";
 
 function testnetSystemPrompt(maxSteps: number): string {
@@ -50,6 +49,7 @@ export function systemPrompt(l: Limits, maxSteps = 1, env: Env | "tee" = "mainne
     ...(maxSteps > 1
       ? [`A cycle has up to ${maxSteps} steps: after your tools run you see their results and the updated state and can act again (e.g. swap HBAR to USDC, then bridge it). Call hold when done.`]
       : []),
+    "Only call a swap or bridge tool when the state says it is allowed now, with an amount inside the stated range; otherwise do not consider it.",
     "Write two to four sentences of reasoning citing the numbers, then call at least one tool. Holding is a fine outcome.",
   ].join("\n");
 }
@@ -121,14 +121,14 @@ export function stateText(s: AgentState, l: Limits = DEFAULT_LIMITS, tee = false
     lines.push(`WARNING: SaucerSwap pool deviates ${n(pr.deviation * 100, 2)}% from Chainlink: swaps are blocked`);
   }
   lines.push(...stakingLines(s.stakingFacts));
-  if (s.bridge) {
-    const fixedUsd = s.bridge.feeUsd + s.fees.bridge_to_base.hbar * (pr.chainlinkHbarUsd ?? 0);
-    lines.push(
-      `Bridge Hedera->Base quote (${s.bridge.at}): ${n(s.bridge.amountUsdc, 2)} USDC costs ${n(s.bridge.feeHbar, 2)} HBAR native fee + gas + 0.5%, fee share ${n(s.bridge.feeShare * 100, 1)}%${
-        l.bridgeMaxFeeShare > BRIDGE_PCT_FEE ? `; ${l.bridgeMaxFeeShare * 100}% needs at least ${n(fixedUsd / (l.bridgeMaxFeeShare - BRIDGE_PCT_FEE), 0)} USDC` : ""
-      }`,
-    );
-  } else lines.push("Bridge quote: unavailable");
+  lines.push(
+    s.bridge
+      ? `Bridge Hedera->Base native fee (quoted ${s.bridge.at}): ${n(s.bridge.feeHbar, 2)} HBAR, plus gas and 0.5% of the amount`
+      : "Bridge quote: unavailable",
+  );
+  lines.push(`Swap HBAR->USDC: ${allowanceText(allowedSwapHbarToUsdc(s, l), "HBAR")}`);
+  lines.push(`Swap USDC->HBAR: ${allowanceText(allowedSwapUsdcToHbar(s, l), "USDC")}`);
+  lines.push(`Bridge to Base: ${allowanceText(allowedBridgeToBase(s, l), "USDC")}`);
   lines.push(costLine(s));
   lines.push(`Today: ${s.counters.swapsToday} swaps, ${s.counters.bridgesToday} bridges executed; last staking change: ${s.counters.lastStakeAt ?? "never"}`);
   if (s.errors.length) lines.push(`Observation errors: ${s.errors.join("; ")}`);

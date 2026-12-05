@@ -72,7 +72,7 @@ describe("observe", () => {
     expect(s.fees.swap_usdc_to_hbar.hbar).toBe(2.66);
     const text = stateText(s);
     expect(text).toMatch(/Est\. fees: swap HBAR->USDC 0\.32 HBAR \(\$0\.015\), swap USDC->HBAR 2\.66 HBAR \(\$0\.126\) incl\. approve, bridge 1\.65 HBAR \(\$0\.078\) \+ native fee/);
-    expect(text.split("\n").filter((l) => l.includes("HBAR->USDC"))).toHaveLength(1);
+    expect(text.split("\n").filter((l) => l.startsWith("Est. fees"))).toHaveLength(1);
     expect(systemPrompt(DEFAULT_LIMITS)).toMatch(/estimated fee of the swap must be at most 2% of the swap value/);
     expect(systemPrompt(DEFAULT_LIMITS)).toMatch(/at least 5 HBAR always stays/);
     expect(systemPrompt(DEFAULT_LIMITS)).toMatch(/below the 5 HBAR reserve, swap_usdc_to_hbar is allowed whatever its fee share/);
