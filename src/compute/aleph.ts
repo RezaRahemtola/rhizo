@@ -17,8 +17,11 @@ export type Compute = {
   runwayDays: number | null;
 };
 
-async function getJson(fetchFn: typeof fetch, url: string): Promise<any> {
-  const r = await fetchFn(url);
+/** Upper bound on one Aleph API call, body included. */
+export const ALEPH_TIMEOUT_MS = 8000;
+
+async function getJson(fetchFn: typeof fetch, url: string, timeoutMs: number): Promise<any> {
+  const r = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs) });
   if (!r.ok) throw new Error(`${url} answered ${r.status}`);
   return r.json();
 }
@@ -29,10 +32,10 @@ function finite(v: unknown, what: string): number {
   return n;
 }
 
-export async function readCompute(owner: string, apiBase: string, fetchFn: typeof fetch = fetch): Promise<Compute> {
+export async function readCompute(owner: string, apiBase: string, fetchFn: typeof fetch = fetch, timeoutMs = ALEPH_TIMEOUT_MS): Promise<Compute> {
   const [balance, costs] = await Promise.all([
-    getJson(fetchFn, `${apiBase}/api/v0/addresses/${owner}/balance`),
-    getJson(fetchFn, `${apiBase}/api/v0/costs?address=${owner}`),
+    getJson(fetchFn, `${apiBase}/api/v0/addresses/${owner}/balance`, timeoutMs),
+    getJson(fetchFn, `${apiBase}/api/v0/costs?address=${owner}`, timeoutMs),
   ]);
   const credits = finite(balance?.credit_balance, "credit_balance");
   // total_cost_credit is a per-second rate: an account with ~450 resources reports ~1307, i.e. ~$4.7/h.
@@ -92,11 +95,17 @@ function validAddress(a: string): boolean {
   return isAddress(a, { strict: !uniform });
 }
 
+/** Error message for an address that is not a valid 0x address (checksum mismatch or malformed), else undefined. */
+export function checkAlephAddress(address: unknown): string | undefined {
+  return typeof address === "string" && validAddress(address) ? undefined : "address must be a valid 0x address (checksum mismatch or malformed)";
+}
+
 /** Validates a credit order body: strict EIP-55 address, number usd in range with at most 6 decimals. */
 export function parseCreditOrder(body: unknown): { address: `0x${string}`; usd: number } | { error: string } {
   const b = body as { address?: unknown; usd?: unknown } | null;
   const address = b?.address;
-  if (typeof address !== "string" || !validAddress(address)) return { error: "address must be a valid 0x address (checksum mismatch or malformed)" };
+  const addressError = checkAlephAddress(address);
+  if (addressError) return { error: addressError };
   const usd = b?.usd;
   if (typeof usd !== "number" || !Number.isFinite(usd)) return { error: "usd must be a number" };
   if (usd < CREDIT_MIN_USD || usd > CREDIT_MAX_USD) return { error: `usd must be between ${CREDIT_MIN_USD} and ${CREDIT_MAX_USD}` };
