@@ -1,6 +1,6 @@
 import type { Env } from "../config.js";
 import type { NodeFacts, StakingFacts } from "../treasury/staking.js";
-import { CREDITS_PER_USD } from "../tee/credits.js";
+import { CREDITS_PER_USD } from "../compute/aleph.js";
 import { allowanceText, allowedBridgeToBase, allowedCreditBuyUsd, allowedSwapHbarToUsdc, allowedSwapUsdcToHbar, DEFAULT_LIMITS, type Limits } from "./guards.js";
 import type { AgentState } from "./state.js";
 

@@ -5,7 +5,8 @@ import { createUpstreamLinker, type LinkerClient } from "../../src/base/upstream
 import { openDb, type Db } from "../../src/db/index.js";
 import { listEntries, summary } from "../../src/db/ledger.js";
 import { pnlSeries } from "../../src/dashboard/pnl.js";
-import { buyCredits, executeCreditBuy, readCompute } from "../../src/tee/credits.js";
+import { buyCredits, readCompute } from "../../src/compute/aleph.js";
+import { executeCreditBuy } from "../../src/tee/credits.js";
 
 const OWNER = "0x238224C744F4b90b4494516e074D2676ECfC6803";
 const fixture = (name: string) => readFileSync(new URL(`../fixtures/${name}`, import.meta.url), "utf8");

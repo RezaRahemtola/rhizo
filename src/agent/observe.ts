@@ -5,7 +5,7 @@ import type { ChainlinkReader } from "../treasury/chainlink.js";
 import { bestNode, type AccountInfo, type NodeInfo, type RewardPayout, type StakeNetwork } from "../treasury/mirror.js";
 import { stakingFacts } from "../treasury/staking.js";
 import { midHbarUsd, type PoolState } from "../treasury/saucerswap.js";
-import type { Compute } from "../tee/credits.js";
+import type { Compute } from "../compute/aleph.js";
 import { defaultActionFees, type ActionFees } from "./fees.js";
 import type { AgentState } from "./state.js";
 

@@ -1,0 +1,51 @@
+import { getAddress } from "viem";
+import { describe, expect, it } from "vitest";
+import { creditPriceAtomic, parseCreditOrder } from "../../src/compute/aleph.js";
+
+const MIXED = "0x238224C744F4b90b4494516e074D2676ECfC6803";
+
+describe("creditPriceAtomic", () => {
+  it.each([
+    [10, 10_500_000n],
+    [0.05, 53_000n],
+    [1, 1_050_000n],
+    [5, 5_250_000n],
+    [0.005, 8_000n],
+    [0.1, 105_000n],
+  ])("prices %s USD at %s atomic", (usd, atomic) => {
+    expect(creditPriceAtomic(usd)).toBe(atomic);
+  });
+
+  it("rounds the 5% fee up to the atomic unit", () => {
+    expect(creditPriceAtomic(0.123457)).toBe(123_457n + 6_173n);
+  });
+});
+
+describe("parseCreditOrder", () => {
+  const addr = getAddress(MIXED);
+  it("accepts lowercase, uppercase and checksummed addresses", () => {
+    for (const a of [addr.toLowerCase(), "0x" + addr.slice(2).toUpperCase(), addr]) {
+      expect(parseCreditOrder({ address: a, usd: 1 })).toEqual({ address: a, usd: 1 });
+    }
+  });
+
+  it("rejects a mixed-case address with a wrong checksum", () => {
+    const bad = addr.replace(/[a-f]/, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+    expect(parseCreditOrder({ address: bad, usd: 1 })).toHaveProperty("error");
+  });
+
+  it("rejects malformed addresses and bodies", () => {
+    expect(parseCreditOrder({ address: "0x123", usd: 1 })).toHaveProperty("error");
+    expect(parseCreditOrder({ usd: 1 })).toHaveProperty("error");
+    expect(parseCreditOrder(null)).toHaveProperty("error");
+  });
+
+  it.each([0.0049, 5.000001, "1", 1.0000001, NaN, Infinity])("rejects usd %s", (usd) => {
+    expect(parseCreditOrder({ address: addr, usd })).toHaveProperty("error");
+  });
+
+  it("accepts the range bounds", () => {
+    expect(parseCreditOrder({ address: addr, usd: 0.005 })).toHaveProperty("usd", 0.005);
+    expect(parseCreditOrder({ address: addr, usd: 5 })).toHaveProperty("usd", 5);
+  });
+});

@@ -3,7 +3,7 @@ import type { ActionFees } from "./fees.js";
 import type { BridgeQuote } from "../treasury/bridge.js";
 import type { NodeInfo } from "../treasury/mirror.js";
 import type { StakingFacts } from "../treasury/staking.js";
-import type { Compute } from "../tee/credits.js";
+import type { Compute } from "../compute/aleph.js";
 
 export type AgentState = {
   at: string;

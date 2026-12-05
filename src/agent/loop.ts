@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { insertDecision, lastCycleStart, updateDecisionOutcome } from "../db/decisions.js";
-import { CREDITS_PER_USD } from "../tee/credits.js";
+import { CREDITS_PER_USD } from "../compute/aleph.js";
 import { BRIDGE_PCT_FEE } from "../treasury/bridge.js";
 import { toolsFor, type Action, type ToolDef } from "./actions.js";
 import { checkAction, DEFAULT_LIMITS, type GuardResult, type Limits } from "./guards.js";

@@ -1,6 +1,6 @@
 import { BRIDGE_PCT_FEE, bridgeEconomics } from "../treasury/bridge.js";
 import type { Action } from "./actions.js";
-import { CREDIT_MIN_USD } from "../tee/credits.js";
+import { CREDIT_MIN_USD } from "../compute/aleph.js";
 import type { AgentState } from "./state.js";
 
 export type Limits = {
