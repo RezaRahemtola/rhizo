@@ -30,6 +30,7 @@ import type { LoopDeps } from "./loop.js";
 import { observe } from "./observe.js";
 import type { AgentState } from "./state.js";
 import { createTreasuryExecutor, sdkOps, type Executor } from "./tools.js";
+import { log } from "../log.js";
 
 export type AgentRuntime = { deps: LoopDeps; observe: () => Promise<AgentState>; close: () => void };
 
@@ -129,12 +130,12 @@ function teeRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
         owner: tee.alephOwner,
         decisionId: ctx.decisionId,
       });
-      console.log(`[agent] ${out} (tee)`);
+      log.info(`[agent] ${out} (tee)`);
       return out;
     }
     if (a.type !== "stake_hbar") throw new Error(`${a.type} is not available in the TEE`);
     const txId = await ops.stake(a.nodeId);
-    console.log(`[agent] staked ${account} to node ${a.nodeId} (tee): ${txId}`);
+    log.info(`[agent] staked ${account} to node ${a.nodeId} (tee): ${txId}`);
     return `staked to node ${a.nodeId}, tx ${txId}`;
   };
   const deps: LoopDeps = {
@@ -190,7 +191,7 @@ function testnetRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
     if (a.type === "hold") return "held";
     if (a.type !== "stake_hbar") throw new Error(`${a.type} is not available on testnet`);
     const txId = await ops.stake(a.nodeId);
-    console.log(`[agent] staked ${account} to node ${a.nodeId} (testnet): ${txId}`);
+    log.info(`[agent] staked ${account} to node ${a.nodeId} (testnet): ${txId}`);
     return `staked to node ${a.nodeId}, tx ${txId}`;
   };
   const deps: LoopDeps = {

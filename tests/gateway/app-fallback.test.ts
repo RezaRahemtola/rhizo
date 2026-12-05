@@ -55,7 +55,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("free model fallback", () => {
   it("serves a rate limited free model with the first other free model, saying which", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
     const up = upstreamBy({ [SUPER]: limited(30) });
     const { app, onSettled, requests } = build(up);
@@ -69,7 +69,7 @@ describe("free model fallback", () => {
     const id = requests.start.mock.calls[0]![0].id;
     expect(requests.start.mock.calls[0]![0]).toMatchObject({ model: SUPER, priceAtomic: 3000n });
     expect(requests.finish).toHaveBeenCalledWith(id, expect.objectContaining({ status: "ok", model: BOLT }));
-    expect(log).toHaveBeenCalledWith(`[upstream] ${SUPER} rate limited, served by ${BOLT} request=${id} payer=0.0.99`);
+    expect(log).toHaveBeenCalledWith(`level=warn [upstream] ${SUPER} rate limited, served by ${BOLT} request=${id} payer=0.0.99`);
     await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
     expect(onSettled.mock.calls[0]![0]).toMatchObject({ model: BOLT, provider: "blockrun", amountAtomic: 3000n, note: `fallback from ${SUPER}` });
   });
@@ -113,7 +113,7 @@ describe("free model fallback", () => {
   });
 
   it("answers 429 with the largest Retry-After when every free model is rate limited", async () => {
-    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const err = vi.spyOn(console, "warn").mockImplementation(() => {});
     const up = upstreamBy({ [SUPER]: limited(10), [BOLT]: limited(45), [LAGUNA]: limited(), [MINIMAX]: limited(20) });
     const { app, onSettled, requests } = build(up);
     const res = await request(app).post("/v1/chat/completions").send(body).expect(429);
@@ -123,8 +123,8 @@ describe("free model fallback", () => {
     expect(res.headers["x-rhizo-served-model"]).toBeUndefined();
     expect(requests.finish.mock.calls[0]![1]).toEqual({ status: "upstream_error" });
     const id = requests.start.mock.calls[0]![0].id;
-    expect(err).toHaveBeenCalledWith(`[upstream] ${SUPER} request=${id} payer=0.0.99 rate limited, retry after 10s`);
-    expect(err).toHaveBeenCalledWith(`[upstream] ${LAGUNA} request=${id} payer=0.0.99 rate limited, retry after unspecifieds`);
+    expect(err).toHaveBeenCalledWith(`level=warn [upstream] ${SUPER} request=${id} payer=0.0.99 rate limited, retry after 10s`);
+    expect(err).toHaveBeenCalledWith(`level=warn [upstream] ${LAGUNA} request=${id} payer=0.0.99 rate limited, retry after unspecifieds`);
     await new Promise((r) => setTimeout(r, 20));
     expect(onSettled).not.toHaveBeenCalled();
   });
@@ -173,15 +173,15 @@ describe("free model fallback", () => {
   });
 
   it("logs payer=unknown when no verified payer is known", async () => {
-    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const err = vi.spyOn(console, "warn").mockImplementation(() => {});
     const up = upstreamBy(Object.fromEntries(FREE_FALLBACK_ORDER.map((id) => [id, limited()])));
     const app = createApp({ cfg, upstream: up, payment: settling, onSettled: () => {}, takeVerifiedPayer: () => undefined });
     await request(app).post("/v1/chat/completions").send(body).expect(429);
-    expect(err).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`^\\[upstream\\] ${SUPER} request=\\S+ payer=unknown rate limited`)));
+    expect(err).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`^level=warn \\[upstream\\] ${SUPER} request=\\S+ payer=unknown rate limited`)));
   });
 
   it("reads the verified payer from the payment signature", async () => {
-    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const err = vi.spyOn(console, "warn").mockImplementation(() => {});
     const payload = { transaction: "verified-payer-test" };
     rememberVerifiedPayer(payload, "0.0.4242");
     const signature = encodePaymentSignatureHeader({ x402Version: 2, accepted: { network: "hedera:testnet", amount: "3000" }, payload } as never);
@@ -197,7 +197,7 @@ describe("free model fallback", () => {
 
 describe("upstream substitution", () => {
   it("accepts a free model answered by another model, saying which", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
     const up = upstreamBy({ [SUPER]: { status: 200, json: { model: NANO, choices: [{ message: { content: "ok" } }] } } });
     const { app, onSettled, requests } = build(up);
     const res = await request(app).post("/v1/chat/completions").send(body).expect(200);
@@ -207,7 +207,7 @@ describe("upstream substitution", () => {
     expect(res.headers["x-rhizo-served-model"]).toBe(NANO);
     const id = requests.start.mock.calls[0]![0].id;
     expect(requests.finish).toHaveBeenCalledWith(id, expect.objectContaining({ status: "ok", model: NANO }));
-    expect(log).toHaveBeenCalledWith(`[upstream] ${SUPER} request=${id} payer=0.0.99 substituted by upstream with ${NANO}`);
+    expect(log).toHaveBeenCalledWith(`level=warn [upstream] ${SUPER} request=${id} payer=0.0.99 substituted by upstream with ${NANO}`);
     await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
     expect(onSettled.mock.calls[0]![0]).toMatchObject({
       model: NANO,

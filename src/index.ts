@@ -25,18 +25,21 @@ import { createHbarRateSource } from "./gateway/hbar.js";
 import { createRefundSender } from "./gateway/refunds.js";
 import { callUpstream, probeUpstreamPrice } from "./gateway/upstream.js";
 import { buildPaymentMiddleware } from "./gateway/x402.js";
+import { installConsoleLevels, log } from "./log.js";
+
+installConsoleLevels();
 
 const cfg = loadConfig(process.env);
 const db = openDb(cfg.dbPath);
 if (cfg.ownerAddresses.length > 0) {
   const n = reclassifyOwnerPayments(db, cfg.ownerAddresses);
-  if (n > 0) console.log(`[owner] reclassified ${n} owner payment(s) to owner_revenue`);
+  if (n > 0) log.info(`[owner] reclassified ${n} owner payment(s) to owner_revenue`);
 }
 recordCapitalEntries(db, cfg.capitalEntries);
 void backfillCapitalRows({ db, baseRpcUrl: cfg.baseRpcUrl }).catch(() => {});
 // Nothing is in flight at boot: any pending sale was cut off by a crash or restart.
 for (const s of markPendingSalesOwed(db)) {
-  console.error(
+  log.error(
     `[sale] INTERRUPTED sale id=${s.id} ${s.env} customer tx ${s.txId} payer ${s.payer} paid ${s.amount} ${s.asset} at ${s.ts}: marked refund_owed, cost unknown. Check the agent account for a refund to ${s.payer} after ${s.ts} before paying it.`,
   );
 }
@@ -66,7 +69,7 @@ const app = createApp({
     begin: (sale) => beginSale(db, { ...sale, owner: isOwner(cfg.ownerAddresses, sale.payer) }),
     finalize: (id, f) => {
       finalizeSale(db, id, f);
-      console.log(
+      (f.owed ? log.error : log.info)(
         `[sale] id=${id} upstream=${f.upstreamCostAtomic} (${f.upstreamTx ?? "computed"}) refund=${f.refundAtomic} tx=${f.refundTx ?? "none"}${f.owed ? " OWED" : ""}`,
       );
     },
@@ -92,7 +95,7 @@ const app = createApp({
       owner: isOwner(cfg.ownerAddresses, e.payer),
     });
     updateRequest(db, e.requestId, { payer: e.payer, settleTx: e.txId });
-    console.log(`[settled] ${e.network} request=${e.requestId} payer=${e.payer} tx=${e.txId} amount=${e.nativeAtomic} ${e.asset}`);
+    log.info(`[settled] ${e.network} request=${e.requestId} payer=${e.payer} tx=${e.txId} amount=${e.nativeAtomic} ${e.asset}`);
   },
 });
 
@@ -115,7 +118,7 @@ const agentStops = cfg.agent.enabled
           : env === "mainnet"
             ? `model ${cfg.agentModel} escalating to ${cfg.agentEscalationModel}`
             : `model ${cfg.agentModel}, staking only`;
-        console.log(`[agent] ${env} loop started every ${cfg.agent.intervalMs / 60_000} min, ${reasoning}, ${cfg.agent.dryRun ? "dry run" : "LIVE"}`);
+        log.info(`[agent] ${env} loop started every ${cfg.agent.intervalMs / 60_000} min, ${reasoning}, ${cfg.agent.dryRun ? "dry run" : "LIVE"}`);
         return stop;
       })
   : [];
@@ -137,6 +140,6 @@ process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
 
 // In the enclave only the guest's attest-agent, on loopback, may reach the app.
-const onListen = (host = "") => () => console.log(`rhizo listening on ${host}:${cfg.port}`);
+const onListen = (host = "") => () => log.info(`rhizo listening on ${host}:${cfg.port}`);
 if (cfg.tee) app.listen(cfg.port, "127.0.0.1", onListen("127.0.0.1"));
 else app.listen(cfg.port, onListen());

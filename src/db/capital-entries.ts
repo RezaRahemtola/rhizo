@@ -3,6 +3,7 @@ import { sdkTxId } from "../dashboard/capital-detect.js";
 import { basescanTx, hashscanTx, hyperliquidTx } from "../explorer.js";
 import type { Db } from "./index.js";
 import { insertEntry } from "./ledger.js";
+import { log } from "../log.js";
 
 const USD_ASSETS = new Set(["USDC", "USDT", "USD"]);
 
@@ -33,11 +34,11 @@ export function recordCapitalEntries(db: Db, raw: string | undefined): number {
   try {
     list = JSON.parse(raw);
   } catch {
-    console.error("[capital] CAPITAL_ENTRIES is not valid JSON; ignored");
+    log.error("[capital] CAPITAL_ENTRIES is not valid JSON; ignored");
     return 0;
   }
   if (!Array.isArray(list)) {
-    console.error("[capital] CAPITAL_ENTRIES must be a JSON array; ignored");
+    log.error("[capital] CAPITAL_ENTRIES must be a JSON array; ignored");
     return 0;
   }
   // Base hashes may be stored in another case by the Base capital detector.
@@ -47,7 +48,7 @@ export function recordCapitalEntries(db: Db, raw: string | undefined): number {
     try {
       const parsed = entrySchema.safeParse(item);
       if (!parsed.success) {
-        console.error(`[capital] CAPITAL_ENTRIES[${i}] skipped: ${parsed.error.issues.map((x) => `${x.path.join(".")}: ${x.message}`).join("; ")}`);
+        log.error(`[capital] CAPITAL_ENTRIES[${i}] skipped: ${parsed.error.issues.map((x) => `${x.path.join(".")}: ${x.message}`).join("; ")}`);
         return;
       }
       const e = parsed.data;
@@ -74,9 +75,9 @@ export function recordCapitalEntries(db: Db, raw: string | undefined): number {
       });
       inserted++;
     } catch (err) {
-      console.error(`[capital] CAPITAL_ENTRIES[${i}] failed: ${err instanceof Error ? err.message : "unknown error"}`);
+      log.error(`[capital] CAPITAL_ENTRIES[${i}] failed: ${err instanceof Error ? err.message : "unknown error"}`);
     }
   });
-  if (inserted > 0) console.log(`[capital] recorded ${inserted} entr${inserted === 1 ? "y" : "ies"} from CAPITAL_ENTRIES`);
+  if (inserted > 0) log.info(`[capital] recorded ${inserted} entr${inserted === 1 ? "y" : "ies"} from CAPITAL_ENTRIES`);
   return inserted;
 }

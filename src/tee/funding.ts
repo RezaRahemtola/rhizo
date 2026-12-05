@@ -1,3 +1,4 @@
+import { log } from "../log.js";
 export type MirrorFn = (path: string) => Promise<Response>;
 
 const POLL_MS = 15_000;
@@ -12,7 +13,7 @@ export async function waitForAccount(evm: string, deps: { mirror: MirrorFn; slee
         if (typeof body.account === "string") return body.account;
       }
     } catch (err) {
-      console.error(`[tee] mirror lookup failed: ${err instanceof Error ? err.message : String(err)}`);
+      log.warn(`[tee] mirror lookup failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     await deps.sleep(POLL_MS);
   }

@@ -15,6 +15,7 @@ import { waitForAccount, type MirrorFn } from "./funding.js";
 import { createIdentity, type TeeIdentity } from "./identity.js";
 import { measurementOf, readSnpReport, reportData, type ExecFn } from "./report.js";
 import { getTeeStatus, setTeeStatus, updateTeeStatus, type TeeStatus } from "./state.js";
+import { installConsoleLevels, log } from "../log.js";
 
 export type HederaOps = {
   associate: (tokenId: string) => Promise<void>;
@@ -46,7 +47,7 @@ async function retry<T>(label: string, fn: () => Promise<T>, sleep: (ms: number)
       return await fn();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[tee] ${label} failed, retrying in ${delay / 1000}s: ${redact(msg).slice(0, 300)}`);
+      log.warn(`[tee] ${label} failed, retrying in ${delay / 1000}s: ${redact(msg).slice(0, 300)}`);
       await sleep(delay);
       delay = Math.min(delay * 2, BACKOFF_MAX_MS);
     }
@@ -67,7 +68,7 @@ function startWaitServer(port: number, redact: (s: string) => string): Promise<S
     server.once("error", reject);
     server.listen(port, "127.0.0.1", () => {
       server.off("error", reject);
-      server.on("error", (err) => console.error(`[tee] wait server error: ${redact(err.message)}`));
+      server.on("error", (err) => log.error(`[tee] wait server error: ${redact(err.message)}`));
       resolve(server);
     });
   });
@@ -89,7 +90,7 @@ export function installCrashGuards(redact: (s: string) => string): void {
   removeGuards?.();
   const onError = (kind: string) => (err: unknown) => {
     const msg = redact(err instanceof Error ? (err.stack ?? err.message) : String(err));
-    console.error(`[tee] ${kind}: ${msg.slice(0, 2000)}`);
+    log.error(`[tee] ${kind}: ${msg.slice(0, 2000)}`);
     const status = getTeeStatus();
     if (status && status.status !== "running") updateTeeStatus({ status: "failed", error: msg.slice(0, 300) });
   };
@@ -135,7 +136,7 @@ export async function boot(deps: BootDeps): Promise<Server | undefined> {
     ...(owner && /^0x[0-9a-fA-F]{40}$/.test(owner) ? { alephOwner: owner } : {}),
   });
   if ("reportHex" in snp) updateTeeStatus({ reportHex: snp.reportHex, measurement: measurementOf(snp.reportHex) });
-  else console.error(`[tee] no SNP report: ${redact(snp.error)}`);
+  else log.error(`[tee] no SNP report: ${redact(snp.error)}`);
 
   const port = deps.port ?? Number(process.env.PORT ?? 3000);
   let waitServer: Server | undefined;
@@ -145,13 +146,13 @@ export async function boot(deps: BootDeps): Promise<Server | undefined> {
     return undefined;
   } catch (err) {
     const msg = redact(err instanceof Error ? err.message : String(err)).slice(0, 300);
-    console.error(`[tee] boot failed: ${msg}`);
+    log.error(`[tee] boot failed: ${msg}`);
     updateTeeStatus({ status: "failed", error: msg });
     if (waitServer?.listening) return waitServer;
     try {
       return await startWaitServer(port, redact);
     } catch (listenErr) {
-      console.error(`[tee] wait server unavailable: ${redact(listenErr instanceof Error ? listenErr.message : String(listenErr))}`);
+      log.error(`[tee] wait server unavailable: ${redact(listenErr instanceof Error ? listenErr.message : String(listenErr))}`);
       return undefined;
     }
   }
@@ -163,11 +164,11 @@ async function handover(
   waitServer: Server,
 ): Promise<void> {
   const { identity, privateKey, port, sleep, redact } = ctx;
-  console.log(`[tee] ${identity.evmAddress} awaiting funding; /api/tee on port ${port}`);
+  log.info(`[tee] ${identity.evmAddress} awaiting funding; /api/tee on port ${port}`);
 
   const account = await waitForAccount(identity.evmAddress, { mirror: deps.mirror, sleep });
   updateTeeStatus({ account, ...advance("starting") });
-  console.log(`[tee] alias resolved to ${account}`);
+  log.info(`[tee] alias resolved to ${account}`);
 
   const ops = deps.hedera(account, privateKey);
   await retry(
@@ -197,7 +198,7 @@ async function handover(
   });
   const { seq } = await retry("genesis", () => ops.submit(decisions, genesis), sleep, redact);
   updateTeeStatus({ genesis: { topic: decisions, seq } });
-  console.log(`[tee] genesis at ${decisions} seq ${seq}`);
+  log.info(`[tee] genesis at ${decisions} seq ${seq}`);
   ops.close();
 
   await closeServer(waitServer);
@@ -253,6 +254,7 @@ const mainnetMirror: MirrorFn = (path) =>
   fetch(`${MAINNET_MIRROR}${path}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  installConsoleLevels();
   const server = await boot({ mirror: mainnetMirror, hedera: mainnetOps, importMain: () => import("../index.js") });
   // Exiting powers the VM off, so a failed boot without a listening server still stays alive.
   if (getTeeStatus()?.status === "failed" && !server) setInterval(() => {}, 3_600_000);

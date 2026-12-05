@@ -3,6 +3,7 @@ import type { Env } from "../config.js";
 import { HttpError } from "./errors.js";
 import type { ModelSpec } from "./models.js";
 import { priceAtomic, quoteAtomic, type GatewayBody } from "./pricing.js";
+import { log } from "../log.js";
 
 /** Price of a request on a network. Metered models are priced from the upstream, whatever the network. */
 export type Quote = ((body: GatewayBody, model: ModelSpec, env: Env) => Promise<bigint>) & {
@@ -46,7 +47,7 @@ export function createQuoter(deps: QuoterDeps): Quote {
     try {
       upstream = await deps.probe(model, body);
     } catch (err) {
-      console.error(`[quote] ${model.id} probe failed: ${err instanceof Error ? err.message : "unknown error"}`);
+      log.error(`[quote] ${model.id} probe failed: ${err instanceof Error ? err.message : "unknown error"}`);
       throw new HttpError(503, "could not price this request upstream, try again later", "service_unavailable");
     } finally {
       inFlight--;

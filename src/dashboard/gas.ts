@@ -1,4 +1,5 @@
 import type { Env } from "../config.js";
+import { log } from "../log.js";
 
 /**
  * Hedera network fees the agent account paid, from the mirror node. Read-only: no ledger
@@ -319,7 +320,7 @@ export function createGasTracker(deps: GasTrackerDeps): GasTracker {
   const refresh = () => {
     if (!inFlight) attemptedAt = now();
     inFlight ??= refreshOnce()
-      .catch((err) => console.error(`[gas] mirror refresh failed: ${err instanceof Error ? err.message : "unknown error"}`))
+      .catch((err) => log.error(`[gas] mirror refresh failed: ${err instanceof Error ? err.message : "unknown error"}`))
       .finally(() => {
         inFlight = undefined;
       });

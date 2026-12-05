@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Env } from "../config.js";
 import { HttpError, delistedError } from "./errors.js";
 import { MAX_IMAGES, MAX_PROMPT_CHARS, findModel, imageCostAtomic, kindOf, wrongRoute, type ImageFormat, type ModelSpec } from "./models.js";
+import { log } from "../log.js";
 
 /** A validated image request; every field is set, so equal requests quote equal. */
 export type ImageBody = {
@@ -106,7 +107,7 @@ export async function toOpenAiImages(
         const { url, ...rest } = item;
         return { ...rest, b64_json: await fetchBase64(url, fetchImpl) };
       } catch (err) {
-        console.error(`[images] b64_json conversion failed, returning the url: ${err instanceof Error ? err.message : "unknown error"}`);
+        log.warn(`[images] b64_json conversion failed, returning the url: ${err instanceof Error ? err.message : "unknown error"}`);
         return item;
       }
     }),

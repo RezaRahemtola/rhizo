@@ -5,6 +5,7 @@ import { isOwner } from "../db/capital.js";
 import type { Db } from "../db/index.js";
 import { formatUsdc, insertEntry } from "../db/ledger.js";
 import { hashscanTx } from "../explorer.js";
+import { log } from "../log.js";
 
 /**
  * Owner capital on Hedera, from the mirror node. A successful transaction paid by an owner address
@@ -197,17 +198,17 @@ export function startCapitalDetector(deps: CapitalDetectDeps): () => void {
         if (!account) continue;
         try {
           const n = await detectOwnerCapital(deps, env, account);
-          if (n > 0) console.log(`[capital] ${env}: recorded ${n} owner capital row(s)`);
+          if (n > 0) log.info(`[capital] ${env}: recorded ${n} owner capital row(s)`);
         } catch (err) {
-          console.error(`[capital] ${env} scan failed: ${err instanceof Error ? err.message : "unknown error"}`);
+          log.error(`[capital] ${env} scan failed: ${err instanceof Error ? err.message : "unknown error"}`);
         }
       }
       if (base) {
         try {
           const n = await base.run();
-          if (n > 0) console.log(`[capital] base: recorded ${n} owner capital row(s)`);
+          if (n > 0) log.info(`[capital] base: recorded ${n} owner capital row(s)`);
         } catch (err) {
-          console.error(`[capital] base scan failed: ${err instanceof Error ? err.message.split("\n")[0] : "unknown error"}`);
+          log.error(`[capital] base scan failed: ${err instanceof Error ? err.message.split("\n")[0] : "unknown error"}`);
         }
       }
     } finally {

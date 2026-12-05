@@ -2,6 +2,7 @@ import { parseAbiItem, type PublicClient } from "viem";
 import type { Db } from "../db/index.js";
 import { basescanTx } from "../explorer.js";
 import { BASE_USDC } from "./balance.js";
+import { log } from "../log.js";
 
 /**
  * Links computed-cost sales and agent inference costs (x402 `upto` settles in the background, so no upstream tx is known at
@@ -241,11 +242,11 @@ export function createUpstreamLinker(deps: LinkerDeps) {
       } catch (err) {
         failures++;
         blockedUntil = now() + Math.min(MAX_BACKOFF_MS, 60_000 * 2 ** (failures - 1));
-        console.error(`[upstream-link] log scan failed: ${err instanceof Error ? err.message.split("\n")[0] : "unknown error"}`);
+        log.error(`[upstream-link] log scan failed: ${err instanceof Error ? err.message.split("\n")[0] : "unknown error"}`);
         return 0;
       }
       const n = match(old, caughtUp);
-      if (n > 0) console.log(`[upstream-link] linked ${n} sale(s) to Base transfers`);
+      if (n > 0) log.info(`[upstream-link] linked ${n} sale(s) to Base transfers`);
       return n;
     } finally {
       running = false;

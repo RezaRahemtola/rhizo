@@ -1,4 +1,5 @@
 import { erc20Abi, formatEther, formatUnits, type PublicClient } from "viem";
+import { log } from "../log.js";
 
 export const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" as const;
 
@@ -36,7 +37,7 @@ export function createBaseBalanceReader(deps: Deps): BaseBalanceReader {
       ]);
       last = { ...last, usdc: formatUnits(usdc as bigint, 6), eth: formatEther(eth) };
     } catch (err) {
-      console.error(`[base] balance read failed: ${err instanceof Error ? err.message.split("\n")[0] : "unknown error"}`);
+      log.error(`[base] balance read failed: ${err instanceof Error ? err.message.split("\n")[0] : "unknown error"}`);
     }
     at = now();
   };

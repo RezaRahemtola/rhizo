@@ -1,6 +1,7 @@
 import type { Env } from "../config.js";
 import { consensusIso } from "../dashboard/capital-detect.js";
 import type { Db } from "./index.js";
+import { log } from "../log.js";
 
 const MIRROR: Record<Env, string> = {
   testnet: "https://testnet.mirrornode.hedera.com",
@@ -72,9 +73,9 @@ export async function backfillCapitalRows(deps: CapitalBackfillDeps): Promise<nu
       }
       updated++;
     } catch (err) {
-      console.error(`[capital] backfill of row ${r.id} failed: ${err instanceof Error ? err.message : "unknown error"}`);
+      log.error(`[capital] backfill of row ${r.id} failed: ${err instanceof Error ? err.message : "unknown error"}`);
     }
   }
-  if (updated > 0) console.log(`[capital] backfilled on-chain time for ${updated} row(s)`);
+  if (updated > 0) log.info(`[capital] backfilled on-chain time for ${updated} row(s)`);
   return updated;
 }

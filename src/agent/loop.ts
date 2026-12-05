@@ -10,6 +10,7 @@ import type { AgentDecision, ChatTurn, DecideInput, Escalation } from "./llm.js"
 import { stateText, systemPrompt } from "./prompt.js";
 import type { AgentState } from "./state.js";
 import type { Executor } from "./tools.js";
+import { log as logger } from "../log.js";
 
 export type LoopDeps = {
   db: Db;
@@ -127,7 +128,7 @@ const stepLine = (step: number, max: number) =>
  */
 export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
   const now = deps.now ?? Date.now;
-  const log = deps.log ?? ((l: string) => console.log(`[agent] ${l}`));
+  const log = deps.log ?? ((l: string) => logger.info(`[agent] ${l}`));
   const limits = deps.limits ?? DEFAULT_LIMITS;
   const maxSteps = Math.max(1, Math.floor(deps.maxSteps ?? DEFAULT_MAX_STEPS));
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -257,7 +258,7 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
  */
 export function startLoop(deps: LoopDeps, intervalMs: number): () => void {
   const now = deps.now ?? Date.now;
-  const log = deps.log ?? ((l: string) => console.log(`[agent] ${l}`));
+  const log = deps.log ?? ((l: string) => logger.info(`[agent] ${l}`));
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -271,7 +272,7 @@ export function startLoop(deps: LoopDeps, intervalMs: number): () => void {
     try {
       await runCycle(deps);
     } catch (e) {
-      console.error(`[agent] cycle crashed: ${errMsg(e)}`);
+      logger.error(`[agent] cycle crashed: ${errMsg(e)}`);
     }
     if (stopped) return;
     arm(Math.max(lastCycleStart(deps.db, deps.env) ?? 0, startedAt) + intervalMs);

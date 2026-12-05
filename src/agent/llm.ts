@@ -4,6 +4,7 @@ import { formatUsdc, insertEntry } from "../db/ledger.js";
 import { basescanTx } from "../explorer.js";
 import type { ChatBody, Usage } from "../gateway/pricing.js";
 import { ACTION_ARGS, ESCALATE_TOOL, type Action, type ToolDef } from "./actions.js";
+import { log } from "../log.js";
 
 /** What the upstream took for one call, at cost. */
 export type InferenceSpend = { costAtomic: bigint; tx?: string; payTo?: string };
@@ -179,12 +180,12 @@ export async function decideWithFallback(
       } catch (e) {
         last = e;
         errors.push(e);
-        console.warn(`[agent] ${model} failed, trying the next free model: ${errMsg(e)}`);
+        log.warn(`[agent] ${model} failed, trying the next free model: ${errMsg(e)}`);
       }
     }
     const waitSec = pass === 0 ? rateLimitWaitSec(errors) : undefined;
     if (waitSec === undefined) break;
-    console.warn(`[agent] every free model is rate limited, retrying the chain in ${waitSec}s`);
+    log.warn(`[agent] every free model is rate limited, retrying the chain in ${waitSec}s`);
     await new Promise((r) => setTimeout(r, waitSec * 1000));
   }
   throw last;

@@ -4,6 +4,7 @@ import { usageCostAtomic, type ChatBody } from "../gateway/pricing.js";
 import { callUpstream, probeUpstreamPrice, UPSTREAM_TIMEOUT_MS, type UpstreamResult } from "../gateway/upstream.js";
 import { signedPaymentOf } from "../base/x402client.js";
 import type { CompleteFn, InferenceSpend } from "./llm.js";
+import { log } from "../log.js";
 
 type Cfg = Pick<Config, "blockrunApiBase" | "libertaiApiBase" | "agentKey" | "baseRpcUrl">;
 
@@ -33,7 +34,7 @@ function spendOf(out: UpstreamResult, model: NonNullable<ReturnType<typeof findM
 export function gatewayInference(cfg: Cfg, modelId: string, deps: GatewayInferenceDeps = {}): CompleteFn {
   const model = findModel(modelId, "mainnet");
   if (!model || kindOf(model) !== "chat") throw new Error(`agent model ${modelId} is not a mainnet chat model`);
-  if (model.delisted) console.warn(`[inference] agent model ${modelId} is delisted by its upstream`);
+  if (model.delisted) log.warn(`[inference] agent model ${modelId} is delisted by its upstream`);
   if (!model.supportedParameters.includes("tools")) throw new Error(`agent model ${modelId} does not support tool calling`);
   if (deps.freeOnly && model.billing !== "flat") throw new Error(`agent model ${modelId} is paid; only a free model may reason here`);
   const probe = deps.probe ?? probeUpstreamPrice;

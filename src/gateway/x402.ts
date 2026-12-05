@@ -12,6 +12,7 @@ import { normalizeBody, type GatewayBody } from "./pricing.js";
 import { catalogQuote, type Quote } from "./quote.js";
 import { HBAR_ASSET, usdToTinybars, type HbarRateSource } from "./hbar.js";
 import { findModel, kindOf, type ModelSpec } from "./models.js";
+import { log } from "../log.js";
 
 export type PaidAsset = "USDC" | "HBAR";
 
@@ -255,7 +256,7 @@ async function buildDispatchUnsafe(
   try {
     await server.initialize();
   } catch (err) {
-    console.error(`[x402] facilitator initialization failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    log.error(`[x402] facilitator initialization failed: ${err instanceof Error ? err.message : "unknown error"}`);
     return { available: [], bySet: new Map() };
   }
   const available = configured.filter((n) => server.getSupportedKind(2, CAIP2[n], "exact") !== undefined);
@@ -312,7 +313,7 @@ async function buildDispatch(
   try {
     return await buildDispatchUnsafe(cfg, configured, facilitators, quote, hbarRate);
   } catch (err) {
-    console.error(`[x402] building payment middleware failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    log.error(`[x402] building payment middleware failed: ${err instanceof Error ? err.message : "unknown error"}`);
     return { available: [], bySet: new Map() };
   }
 }
@@ -331,7 +332,7 @@ export async function buildPaymentMiddleware(
 
   let current = await buildDispatch(cfg, configured, facilitators, quote, hbarRate);
   for (const n of configured.filter((c) => !current.available.includes(c))) {
-    console.error(`[x402] ${CAIP2[n]} unavailable via ${FACILITATOR_URL[n]}; retrying every ${FACILITATOR_RETRY_MS / 1000}s`);
+    log.warn(`[x402] ${CAIP2[n]} unavailable via ${FACILITATOR_URL[n]}; retrying every ${FACILITATOR_RETRY_MS / 1000}s`);
   }
 
   let timer: NodeJS.Timeout | undefined;
@@ -345,7 +346,7 @@ export async function buildPaymentMiddleware(
         current.available.every((n) => fresh.available.includes(n))
       ) {
         current = fresh;
-        console.log(`[x402] networks available: ${fresh.available.join(", ")}`);
+        log.info(`[x402] networks available: ${fresh.available.join(", ")}`);
       }
       schedule();
     }, FACILITATOR_RETRY_MS);

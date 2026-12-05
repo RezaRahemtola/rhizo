@@ -4,24 +4,27 @@ import { tcbFloorFromEnv } from "./floor.js";
 import { provenanceFromEnv, type Provenance } from "./provenance.js";
 import type { TcbFloor } from "@libertai/confidential-inference";
 import { DEFAULT_ALEPH_API, expectedMeasurements, verifyEnclave } from "./verify.js";
+import { installConsoleLevels, log } from "../log.js";
+
+installConsoleLevels();
 
 const itemHash = process.env.TEE_VPROGRAM_HASH?.trim();
 if (!itemHash || !/^[0-9a-f]{64}$/.test(itemHash)) {
-  console.error("TEE_VPROGRAM_HASH must be the 64-hex item hash of the V-PROGRAM");
+  log.error("TEE_VPROGRAM_HASH must be the 64-hex item hash of the V-PROGRAM");
   process.exit(1);
 }
 let tcbFloor: TcbFloor;
 try {
   tcbFloor = tcbFloorFromEnv(process.env.TEE_TCB_FLOOR);
 } catch (e) {
-  console.error((e as Error).message);
+  log.error((e as Error).message);
   process.exit(1);
 }
 let provenance: Provenance;
 try {
   provenance = provenanceFromEnv(process.env);
 } catch (e) {
-  console.error((e as Error).message);
+  log.error((e as Error).message);
   process.exit(1);
 }
 const port = Number(process.env.PORT ?? 3000);
@@ -48,10 +51,10 @@ const proxy = createTeeProxy({
   provenance,
   attest,
   corsOrigins,
-  log: (m) => console.log(`[tee-proxy] ${m}`),
+  log: (m) => log.info(`[tee-proxy] ${m}`),
 });
 proxy.server.listen(port, () =>
-  console.log(`[tee-proxy] listening on :${port} for ${itemHash}, TCB floor ${JSON.stringify(tcbFloor)}, CORS ${corsOrigins.join(",")}`),
+  log.info(`[tee-proxy] listening on :${port} for ${itemHash}, TCB floor ${JSON.stringify(tcbFloor)}, CORS ${corsOrigins.join(",")}`),
 );
 void proxy.verifyNow();
 

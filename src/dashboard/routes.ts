@@ -8,6 +8,7 @@ import type { GasByEnv, GasItem } from "./gas.js";
 import { FLAT_PRICE_ATOMIC } from "../gateway/models.js";
 import { pnlSeries } from "./pnl.js";
 import { FACILITATOR_URL, USDC_ID } from "../gateway/x402.js";
+import { log } from "../log.js";
 
 const MIRROR_NODE: Record<Env, string> = {
   testnet: "https://testnet.mirrornode.hedera.com",
@@ -128,7 +129,7 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: GasByEnv, baseBalance
           res.status(400).json({ error: err.message });
           return;
         }
-        console.error(`[api] ${err instanceof Error ? err.message : "unknown error"}`);
+        log.error(`[api] ${err instanceof Error ? err.message : "unknown error"}`);
         res.status(500).json({ error: "internal error" });
       }
     };
@@ -187,7 +188,7 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: GasByEnv, baseBalance
         res.status(400).json({ error: err.message });
         return;
       }
-      console.error(`[api] ${err instanceof Error ? err.message : "unknown error"}`);
+      log.error(`[api] ${err instanceof Error ? err.message : "unknown error"}`);
       res.status(500).json({ error: "internal error" });
     }
   });

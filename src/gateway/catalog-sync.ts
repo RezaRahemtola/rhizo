@@ -1,5 +1,6 @@
 import type { Config } from "../config.js";
 import { MODELS, kindOf, type ModelSpec } from "./models.js";
+import { log } from "../log.js";
 
 type Prices = Pick<ModelSpec, "inPrice" | "outPrice" | "cachedPrice">;
 type Cfg = Pick<Config, "blockrunApiBase" | "libertaiApiBase">;
@@ -74,7 +75,7 @@ async function load(url: string, fetchImpl: typeof fetch): Promise<unknown> {
 
 /** Marks the model delisted or listed again; only called after a successful read of the upstream's list. */
 function setListed(upstream: string, m: ModelSpec, listed: boolean): void {
-  if (!listed && !m.delisted) console.warn(`[catalog] ${upstream} no longer lists ${m.upstreamId}`);
+  if (!listed && !m.delisted) log.warn(`[catalog] ${upstream} no longer lists ${m.upstreamId}`);
   m.delisted = !listed;
 }
 
@@ -104,7 +105,7 @@ export async function syncPaidModels(cfg: Cfg, fetchImpl: typeof fetch = fetch, 
       prices = sources[upstream].parse(json);
       ids = listedIds(json);
     } catch (err) {
-      console.error(`[catalog] ${upstream} price sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
+      log.error(`[catalog] ${upstream} price sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
       continue;
     }
     for (const m of mine) {
@@ -139,7 +140,7 @@ export async function syncImageModels(cfg: Cfg, fetchImpl: typeof fetch = fetch,
       prices = sources[upstream].parse(json);
       ids = listedIds(json);
     } catch (err) {
-      console.error(`[catalog] ${upstream} image price sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
+      log.error(`[catalog] ${upstream} image price sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
       continue;
     }
     for (const m of mine) {
@@ -194,7 +195,7 @@ export async function syncSpeechModels(cfg: Cfg, fetchImpl: typeof fetch = fetch
       prices = sources[upstream].parse(json);
       ids = listedIds(json);
     } catch (err) {
-      console.error(`[catalog] ${upstream} speech price sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
+      log.error(`[catalog] ${upstream} speech price sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
       continue;
     }
     for (const m of mine) {
@@ -220,7 +221,7 @@ export async function syncAvailability(cfg: Cfg, fetchImpl: typeof fetch = fetch
   try {
     json = await load(`${cfg.blockrunApiBase}/v1/models`, fetchImpl);
   } catch (err) {
-    console.error(`[catalog] blockrun availability sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    log.error(`[catalog] blockrun availability sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
     return mine;
   }
   const flags = new Map<string, boolean>();

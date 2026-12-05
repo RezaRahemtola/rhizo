@@ -26,6 +26,7 @@ import {
 } from "../treasury/saucerswap.js";
 import type { Action } from "./actions.js";
 import type { Limits } from "./guards.js";
+import { log as logger } from "../log.js";
 
 /** Runs an allowed action; resolves to a short outcome detail, throws on failure. */
 export type Executor = (a: Action, ctx: { decisionId: number }) => Promise<string>;
@@ -97,7 +98,7 @@ function bridgesToday(db: Db, env: Env, now = Date.now()): number {
 }
 
 export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
-  const log = deps.log ?? ((l: string) => console.log(`[agent] ${l}`));
+  const log = deps.log ?? ((l: string) => logger.info(`[agent] ${l}`));
   const quote = deps.quote ?? ((dir, amt) => quoteExactIn(dir, amt, deps.mirror));
   const env = deps.env;
 

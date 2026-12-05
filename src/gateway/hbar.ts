@@ -1,3 +1,4 @@
+import { log } from "../log.js";
 /** x402 asset id of native HBAR on Hedera. */
 export const HBAR_ASSET = "0.0.0";
 export const HBAR_DECIMALS = 8;
@@ -76,7 +77,7 @@ export function createHbarRateSource(
     } catch (err) {
       cached = undefined;
       failedAt = now();
-      console.error(`[hbar] exchange rate unavailable, offering USDC only: ${err instanceof Error ? err.message : "unknown error"}`);
+      log.warn(`[hbar] exchange rate unavailable, offering USDC only: ${err instanceof Error ? err.message : "unknown error"}`);
       return undefined;
     }
   };

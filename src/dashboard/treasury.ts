@@ -3,6 +3,7 @@ import type { AgentState } from "../agent/state.js";
 import type { Config, Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { DEFAULT_LIMITS } from "../agent/guards.js";
+import { log } from "../log.js";
 
 export type TreasurySource = { get: () => Promise<AgentState | null> };
 
@@ -18,7 +19,7 @@ export function cachedTreasury(observe: () => Promise<AgentState>, ttlMs = 5 * 6
           .then((s) => {
             last = s;
           })
-          .catch((e) => console.error(`[treasury] observe failed: ${e instanceof Error ? e.message : "unknown error"}`))
+          .catch((e) => log.error(`[treasury] observe failed: ${e instanceof Error ? e.message : "unknown error"}`))
           .finally(() => {
             at = now();
             inFlight = undefined;
@@ -66,7 +67,7 @@ export function treasuryRoutes(cfg: Config, db: Db, sources: Partial<Record<Env,
       const keep = new Set([state?.bestNodeId, state?.staking?.stakedNodeId].filter((n): n is number => typeof n === "number"));
       res.json({ state: state && { ...state, nodes: state.nodes.filter((n) => keep.has(n.nodeId)) }, swaps, agent });
     } catch (err) {
-      console.error(`[api] ${err instanceof Error ? err.message : "unknown error"}`);
+      log.error(`[api] ${err instanceof Error ? err.message : "unknown error"}`);
       res.status(500).json({ error: "internal error" });
     }
   });

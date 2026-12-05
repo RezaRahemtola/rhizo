@@ -1,6 +1,7 @@
 import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { sdkTxId } from "./gas.js";
+import { log } from "../log.js";
 
 const MIRROR: Record<Env, string> = { testnet: "https://testnet.mirrornode.hedera.com", mainnet: "https://mainnet.mirrornode.hedera.com" };
 
@@ -60,7 +61,7 @@ export async function ownerTxIds(db: Db, env: Env, deps: OwnerTxDeps = {}): Prom
         db.prepare(`UPDATE ledger_entries SET hcs_tx = ? WHERE id = ?`).run(tx, r.id);
         out.add(tx);
       } catch (err) {
-        console.error(`[gas] owner message lookup failed: ${err instanceof Error ? err.message : "unknown error"}`);
+        log.error(`[gas] owner message lookup failed: ${err instanceof Error ? err.message : "unknown error"}`);
       }
     }
   }

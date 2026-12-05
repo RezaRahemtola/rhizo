@@ -34,6 +34,7 @@ import {
   type SettledPayment,
   type UpfrontSettlement,
 } from "./x402.js";
+import { log } from "../log.js";
 
 export const REFUND_TX_HEADER = "X-Rhizo-Refund-Tx";
 /** In the paid asset's smallest unit: atomic USDC, or tinybars for HBAR. */
@@ -141,7 +142,7 @@ export function createApp(deps: AppDeps): Express {
     try {
       fn();
     } catch (err) {
-      console.error(`[requests] ${err instanceof Error ? err.message : "unknown error"}`);
+      log.error(`[requests] ${err instanceof Error ? err.message : "unknown error"}`);
     }
   };
   const app = express();
@@ -237,7 +238,7 @@ export function createApp(deps: AppDeps): Express {
           ...(served.note ? { note: served.note } : {}),
         });
       } catch (err) {
-        console.error(
+        log.error(
           `[settled] recording failed request=${locals.requestId} tx=${settled?.transaction ?? "unknown"} payer=${settled?.payer ?? "unknown"} amount=${locals.amountAtomic}: ${err instanceof Error ? err.message : "unknown error"}`,
         );
       }
@@ -257,7 +258,7 @@ export function createApp(deps: AppDeps): Express {
       spend = metered && ceiling !== undefined ? upstreamSpend(model, out, ceiling) : undefined;
       const fail = (message: string) => ({ ok: false as const, status: 502, message, type: "upstream_error", record: "upstream_error" as const, spend });
       if (out.status === 429) {
-        console.error(`[upstream] ${model.id} request=${requestId} payer=${payer} rate limited, retry after ${out.retryAfterSec ?? "unspecified"}s`);
+        log.warn(`[upstream] ${model.id} request=${requestId} payer=${payer} rate limited, retry after ${out.retryAfterSec ?? "unspecified"}s`);
         return {
           ok: false,
           status: 429,
@@ -272,7 +273,7 @@ export function createApp(deps: AppDeps): Express {
         const detail = out.json?.error?.message ?? out.json?.error;
         const text = typeof detail === "string" && detail ? detail.slice(0, 200) : "";
         if (metered) {
-          console.error(`[upstream] ${model.id} request=${requestId} status=${out.status}: ${text}`);
+          log.error(`[upstream] ${model.id} request=${requestId} status=${out.status}: ${text}`);
           return fail(`upstream returned ${out.status}`);
         }
         return fail(`upstream returned ${out.status}${text ? `: ${text}` : ""}`);
@@ -287,24 +288,24 @@ export function createApp(deps: AppDeps): Express {
       if (typeof served === "string" && !servedMatches(model, served)) {
         // BlockRun answers a saturated free model with another free one; a paid model must be the one paid for.
         if (!substitutable(model)) {
-          console.error(`[upstream] ${model.id} request=${requestId} served ${served}`);
+          log.error(`[upstream] ${model.id} request=${requestId} served ${served}`);
           return fail("upstream served a different model");
         }
-        console.log(`[upstream] ${model.id} request=${requestId} payer=${payer} substituted by upstream with ${served}`);
+        log.warn(`[upstream] ${model.id} request=${requestId} payer=${payer} substituted by upstream with ${served}`);
         substitutedBy = served;
       }
       if (kindOf(model) === "speech") {
         if (!inlineAudioOf(out.json) && !audioUrlOf(out.json)) {
-          console.error(`[upstream] ${model.id} request=${requestId} returned no audio`);
+          log.error(`[upstream] ${model.id} request=${requestId} returned no audio`);
           return fail("upstream returned no audio");
         }
       } else if (kindOf(model) === "image") {
         if (!imagesOf(out.json, (body as ImageBody).n)) {
-          console.error(`[upstream] ${model.id} request=${requestId} returned no usable images`);
+          log.error(`[upstream] ${model.id} request=${requestId} returned no usable images`);
           return fail("upstream returned no image");
         }
       } else if (!Array.isArray(out.json.choices) || out.json.choices.length === 0) {
-        console.error(`[upstream] ${model.id} request=${requestId} returned no choices`);
+        log.error(`[upstream] ${model.id} request=${requestId} returned no choices`);
         return fail("upstream returned an empty completion");
       }
       return { ok: true, json: out.json, spend, ...(substitutedBy ? { substitutedBy } : {}) };
@@ -314,11 +315,11 @@ export function createApp(deps: AppDeps): Express {
       if (metered && signed) spend = { costAtomic: signed.authorizedAtomic, scheme: signed.scheme, payTo: signed.payTo };
       if (err instanceof PriceCeilingError) {
         quote.invalidate?.(body, model);
-        console.error(`[upstream] ${model.id} request=${requestId}: ${err.message}`);
+        log.warn(`[upstream] ${model.id} request=${requestId}: ${err.message}`);
         return { ok: false, status: 502, message: "upstream price changed, retry the request", type: "upstream_error", record: "upstream_error" };
       }
       if (isTimeout(err)) return { ok: false, status: 504, message: "upstream timed out", type: "upstream_timeout", record: "timeout", spend };
-      console.error(`[upstream] ${model.id} request=${requestId}: ${err instanceof Error ? err.message : "unknown error"}`);
+      log.error(`[upstream] ${model.id} request=${requestId}: ${err instanceof Error ? err.message : "unknown error"}`);
       return { ok: false, status: 502, message: "upstream request failed", type: "upstream_error", record: "upstream_error", spend };
     }
   }
@@ -341,7 +342,7 @@ export function createApp(deps: AppDeps): Express {
     for (const fallback of freeFallbacks(model, body as ChatBody, network)) {
       const next = await callUpstream(fallback, body, requestId, payer);
       if (next.ok) {
-        console.log(`[upstream] ${model.id} rate limited, served by ${fallback.id} request=${requestId} payer=${payer}`);
+        log.warn(`[upstream] ${model.id} rate limited, served by ${fallback.id} request=${requestId} payer=${payer}`);
         return serveAs(next, locals, { id: next.substitutedBy ?? fallback.id, provider: fallback.upstream, note: `fallback from ${model.id}` });
       }
       if (next.status !== 429) return next;
@@ -404,7 +405,7 @@ export function createApp(deps: AppDeps): Express {
         try {
           audio = await fetchAudio(url, deps.fetchAudio ?? fetch).then((a) => ({ bytes: a.bytes, contentType: a.contentType ?? null }));
         } catch (err) {
-          console.error(`[upstream] ${model.id} request=${requestId} audio download failed: ${err instanceof Error ? err.message : "unknown error"}`);
+          log.error(`[upstream] ${model.id} request=${requestId} audio download failed: ${err instanceof Error ? err.message : "unknown error"}`);
           finish({ status: "upstream_error" });
           openAiError(res, 502, `audio download failed, it is at ${url}`, "upstream_error");
           return;
@@ -423,7 +424,7 @@ export function createApp(deps: AppDeps): Express {
     // Upfront: the customer has already paid. Every path below refunds what was not used.
     const settled = takeSettlement(signature);
     if (!settled) {
-      console.error(
+      log.error(
         `[upfront] UNEXPECTED request=${requestId} model=${model.id} reached the handler without a recorded settlement; the customer may have paid and no refund was sent, check the facilitator for this payment`,
       );
       finish({ status: "upstream_error" });
@@ -431,7 +432,7 @@ export function createApp(deps: AppDeps): Express {
       return;
     }
     if (!deps.sales) {
-      console.error(`[upfront] request=${requestId} no sale store configured; customer tx ${settled.txId} is unrecorded`);
+      log.error(`[upfront] request=${requestId} no sale store configured; customer tx ${settled.txId} is unrecorded`);
       finish({ status: "upstream_error" });
       openAiError(res, 503, "paid models are unavailable", "service_unavailable");
       return;
@@ -457,11 +458,11 @@ export function createApp(deps: AppDeps): Express {
     } catch (err) {
       finish({ status: "upstream_error" });
       if (err instanceof SaleReplayError) {
-        console.error(`[upfront] request=${requestId} settlement ${settled.txId} was already served, refusing the replay`);
+        log.warn(`[upfront] request=${requestId} settlement ${settled.txId} was already served, refusing the replay`);
         openAiError(res, 409, "this payment was already used", "payment_replayed");
       } else {
         // Fail closed: without a ledger row the payment could be replayed, so nothing is served.
-        console.error(
+        log.error(
           `[upfront] request=${requestId} could not record customer tx ${settled.txId} (payer ${settled.payer}, ${paid} atomic): ${err instanceof Error ? err.message : "unknown error"}`,
         );
         openAiError(res, 503, "ledger unavailable, contact the operator with your payment transaction", "service_unavailable");
@@ -490,7 +491,7 @@ export function createApp(deps: AppDeps): Express {
         owed = true;
         const txId = (err as { txId?: unknown } | null)?.txId;
         refundTx = typeof txId === "string" ? txId : undefined;
-        console.error(
+        log.error(
           `[refund] ${settled.network} request=${requestId} to=${settled.payer} amount=${refundNative} ${signed.asset} failed (owed, tx ${refundTx ?? "none"}): ${err instanceof Error ? err.message : "unknown error"}`,
         );
       }
@@ -507,7 +508,7 @@ export function createApp(deps: AppDeps): Express {
         ...(spend.payTo ? { upstreamPayTo: spend.payTo } : {}),
       });
     } catch (err) {
-      console.error(
+      log.error(
         `[sale] request=${requestId} finalizing sale ${saleId} (customer tx ${settled.txId}, payer ${settled.payer}, paid ${paid}) failed: ${err instanceof Error ? err.message : "unknown error"}; outcome: upstream cost ${spend.costAtomic} tx ${spend.tx ?? "none"}, refund ${refundAtomic} tx ${refundTx ?? "none"}${owed ? " OWED" : ""}`,
       );
     }

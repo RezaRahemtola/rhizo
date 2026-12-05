@@ -403,14 +403,14 @@ describe("metered models billed on max_tokens (upstream exact)", () => {
   });
 
   it("answers 429 with the upstream's Retry-After, refunding minus the fixed fee when nothing was billed", async () => {
-    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const err = vi.spyOn(console, "warn").mockImplementation(() => {});
     const upstream = vi.fn<UpstreamFn>(async () => ({ status: 429, json: { error: { message: "slow down" } }, payment: exact(), retryAfterSec: 20 }));
     const { app, sales, sendRefund } = build(upstream, GPT_PRICE);
     const res = await post(app, gpt, GPT_PRICE).expect(429);
     expect(res.headers["retry-after"]).toBe("20");
     expect(upstream).toHaveBeenCalledOnce();
     expect(res.headers["x-rhizo-served-model"]).toBeUndefined();
-    expect(err).toHaveBeenCalledWith(expect.stringMatching(/^\[upstream\] openai\/\S+ request=\S+ payer=0\.0\.77 rate limited, retry after 20s$/));
+    expect(err).toHaveBeenCalledWith(expect.stringMatching(/^level=warn \[upstream\] openai\/\S+ request=\S+ payer=0\.0\.77 rate limited, retry after 20s$/));
     expect(sendRefund).toHaveBeenCalledWith("mainnet", "0.0.77", GPT_PRICE - 3000n);
     expect(sales.finalize.mock.calls[0]![1]).toMatchObject({ upstreamCostAtomic: 0n });
   });

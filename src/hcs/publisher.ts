@@ -3,6 +3,7 @@ import { getDecision, type DecisionRow } from "../db/decisions.js";
 import type { Db } from "../db/index.js";
 import { setHcsError, setHcsSeq, unpublished, type LedgerRow } from "../db/ledger.js";
 import { encodeDecision, encodeLedger } from "./encode.js";
+import { log } from "../log.js";
 
 export type Topics = Partial<Record<Env, { ledgerTopic: string; decisionsTopic: string }>>;
 
@@ -60,7 +61,7 @@ export function startPublisher(deps: PublisherDeps): () => void {
     run(async () => {
       queued = false;
       await publishPending(deps);
-    }).catch((err) => console.error(`[hcs] publish pass failed: ${errorMessage(err)}`));
+    }).catch((err) => log.error(`[hcs] publish pass failed: ${errorMessage(err)}`));
   };
   tick();
   const timer = setInterval(tick, deps.intervalMs);
@@ -92,7 +93,7 @@ async function publishRow(deps: PublisherDeps, table: Table, row: LedgerRow | De
       if (n >= MAX_PERMANENT_FAILURES) {
         failures.delete(key);
         setHcsError(deps.db, table, row.id, message);
-        console.error(`[hcs] giving up table=${table} id=${row.id}: ${message}`);
+        log.error(`[hcs] giving up table=${table} id=${row.id}: ${message}`);
       } else {
         failures.set(key, n);
       }
@@ -118,7 +119,7 @@ async function publishPending(deps: PublisherDeps): Promise<void> {
         const now = Date.now();
         if (now - (lastLogged.get(row.env) ?? -Infinity) >= LOG_INTERVAL_MS) {
           lastLogged.set(row.env, now);
-          console.error(`[hcs] submit failed env=${row.env} table=${table} id=${row.id}: ${errorMessage(err)}`);
+          log.warn(`[hcs] submit failed env=${row.env} table=${table} id=${row.id}: ${errorMessage(err)}`);
         }
       }
     }
