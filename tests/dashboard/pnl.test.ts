@@ -90,6 +90,15 @@ describe("GET /api/pnl", () => {
     expect(body.points.filter((p: { kind: string }) => p.kind === "gas")).toHaveLength(2);
   });
 
+  it("includes yield as income and keeps the final value equal to the summary net", async () => {
+    insertEntry(db, { env: "testnet", kind: "yield", chain: "base", asset: "USDC", amount: "0.020000", usdValue: 0.02, ts: t(1_700_000_600) });
+    const app = build([]);
+    const sum = (await request(app).get("/api/summary?env=testnet")).body;
+    const body = (await request(app).get("/api/pnl?env=testnet")).body;
+    expect(body.points.at(-1)).toMatchObject({ kind: "yield", label: "Yield", deltaUsd: 0.02 });
+    expect(body.finalUsd).toBeCloseTo(sum.netUsd, 6);
+  });
+
   it("excludes owner sales and capital", async () => {
     const body = (await request(build([])).get("/api/pnl?env=testnet")).body;
     const kinds = body.points.map((p: { kind: string }) => p.kind);

@@ -16,6 +16,7 @@ export type LedgerKind =
   | "swap"
   | "bridge"
   | "transfer"
+  | "yield"
   | "owner_revenue"
   | "capital_in"
   | "capital_out"
@@ -85,6 +86,8 @@ export type Summary = {
   /** Part of costsUsd: the agent's own reasoning, paid upstream at cost. */
   agentInferenceUsd: number;
   tradingPnlUsd: number;
+  /** Aave interest and LP gains realised on withdrawal; already part of netUsd. */
+  yieldUsd: number;
   /** Owner payments minus refunds. */
   ownerRevenueUsd: number;
   ownerRequests: number;
@@ -215,7 +218,7 @@ const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 // Cost kinds are recorded negative; abs() keeps the sum correct if a caller records them positive. A swap's
 // usd_value is its net value change (out minus in at the oracle price), so it is summed with its sign.
-// Transfers, owner revenue and capital rows are excluded from revenue, costs, P&L and external counts;
+// Yield rows are income (netUsd only). Transfers, owner revenue and capital rows are excluded from revenue, costs, P&L and external counts;
 // owner revenue and capital have their own fields. Sales: usd_value is paid minus refund. Everything
 // about owner requests (payments, refunds, upstream cost) goes to the owner fields, so revenue,
 // costs and net reflect external customers only. Legacy revenue, refund and upstream_cost rows from
@@ -251,6 +254,7 @@ export function summary(db: Db, env: Env): Summary {
   const ownerRevenueUsd = round6(sum("kind IN ('owner_revenue', 'owner_sale')") - sumAbs(`kind = 'refund' AND ${ownerNote}`));
   const ownerCostUsd = round6(sumAbs(ownerLegacyCost) + sumText("upstream_cost", "kind = 'owner_sale'"));
   const tradingPnlUsd = round6(sum("kind IN ('trade_open','trade_close','trade_settlement')"));
+  const yieldUsd = round6(sum("kind = 'yield'"));
   // Pending sales hold a worst-case full refund and no cost yet, so they stay out.
   const credits = `kind = 'sale' AND model = 'aleph-credits' AND sale_status <> 'pending'`;
   const creditRevenueUsd = round6(sum(credits));
@@ -267,13 +271,14 @@ export function summary(db: Db, env: Env): Summary {
     },
     agentInferenceUsd: round6(sumAbs("kind = 'agent_inference_cost'")),
     tradingPnlUsd,
+    yieldUsd,
     ownerRevenueUsd,
     ownerCostUsd,
     ownerNetUsd: round6(ownerRevenueUsd - ownerCostUsd),
     ownerRequests: count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND kind IN ('owner_revenue', 'owner_sale')`),
     capitalInUsd: round6(sumAbs("kind = 'capital_in'")),
     capitalOutUsd: round6(sumAbs("kind = 'capital_out'")),
-    netUsd: round6(revenueUsd - costsUsd + tradingPnlUsd),
+    netUsd: round6(revenueUsd - costsUsd + tradingPnlUsd + yieldUsd),
     uniquePayers: count(
       `SELECT COUNT(DISTINCT counterparty) AS n FROM ledger_entries WHERE env = ? AND kind IN ('revenue', 'sale') AND counterparty IS NOT NULL`,
     ),

@@ -60,6 +60,8 @@ const decision: DecisionRow = {
 const bytes = (s: string) => Buffer.byteLength(s, "utf8");
 
 describe("encodeLedger", () => {
+  it("keeps t=yield", () => expect(JSON.parse(encodeLedger({ ...ledger, kind: "yield" })).t).toBe("yield"));
+
   it("round-trips fields as compact JSON", () => {
     const m = JSON.parse(encodeLedger(ledger));
     expect(m).toMatchObject({

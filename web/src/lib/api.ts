@@ -81,6 +81,7 @@ export type Summary = {
   /** Part of costsUsd: the agent's own reasoning, paid upstream at cost. */
   agentInferenceUsd?: number;
   tradingPnlUsd: number;
+  yieldUsd?: number;
   ownerRevenueUsd: number;
   ownerRequests: number;
   ownerCostUsd: number;
@@ -126,6 +127,7 @@ export type LedgerKind =
   | "swap"
   | "bridge"
   | "transfer"
+  | "yield"
   | "owner_revenue"
   | "capital_in"
   | "capital_out"

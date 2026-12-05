@@ -4,6 +4,7 @@ import { insertDecision, updateDecisionOutcome } from "../../src/db/decisions.js
 import { formatUsdc, insertEntry, listEntries, setHcsSeq, summary, unpublished, type LedgerEntryInput } from "../../src/db/ledger.js";
 import { beginSale, recordFlatSale } from "../../src/db/sales.js";
 import { getRequest, insertRequest, updateRequest } from "../../src/db/requests.js";
+import { AAVE_POOL } from "../../src/base/aave.js";
 import { basescanTx, hashscanTx, hyperliquidTx } from "../../src/explorer.js";
 
 const base: LedgerEntryInput = {
@@ -21,6 +22,16 @@ beforeEach(() => {
 });
 
 describe("summary", () => {
+  it("adds yield to net, ignores transfers", () => {
+    insertEntry(db, { env: "mainnet", kind: "transfer", chain: "base", asset: "USDC", amount: "-10.000000", usdValue: -10, counterparty: AAVE_POOL });
+    insertEntry(db, { env: "mainnet", kind: "yield", chain: "base", asset: "USDC", amount: "0.020000", usdValue: 0.02, counterparty: AAVE_POOL });
+    const s = summary(db, "mainnet");
+    expect(s.yieldUsd).toBe(0.02);
+    expect(s.netUsd).toBe(0.02);
+    expect(s.costsUsd).toBe(0);
+    expect(s.paidRequests).toBe(0);
+  });
+
   it("computes revenue net of refunds, payers, requests; excludes transfers", () => {
     insertEntry(db, { ...base, counterparty: "0.0.1", txId: "0.0.9@1.1" });
     insertEntry(db, { ...base, counterparty: "0.0.1", txId: "0.0.9@1.2" });

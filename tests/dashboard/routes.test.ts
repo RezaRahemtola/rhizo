@@ -42,6 +42,7 @@ describe("dashboard api", () => {
       costsUsd: 0,
       agentInferenceUsd: 0,
       tradingPnlUsd: 0,
+      yieldUsd: 0,
       ownerRevenueUsd: 0,
       ownerRequests: 0,
       ownerCostUsd: 0,
