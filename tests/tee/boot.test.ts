@@ -1,7 +1,7 @@
 import { createServer } from "node:net";
 import { writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { boot, type HederaOps } from "../../src/tee/boot.js";
+import { boot, removeCrashGuards, type HederaOps } from "../../src/tee/boot.js";
 import { getTeeStatus } from "../../src/tee/state.js";
 
 function freePort(): Promise<number> {
@@ -24,6 +24,7 @@ describe("boot", () => {
       else process.env[k] = saved[k];
     }
     vi.restoreAllMocks();
+    removeCrashGuards();
   });
 
   it("boots to the server and never exposes the private key", async () => {
@@ -205,5 +206,67 @@ describe("boot", () => {
     expect(ops.createTopic).toHaveBeenCalledTimes(4);
     expect(sleep).toHaveBeenCalledTimes(2);
     expect(getTeeStatus()!.reportHex).toBeUndefined();
+  });
+
+  it("survives an unhandled rejection after boot and logs it redacted", async () => {
+    const logs: string[] = [];
+    for (const m of ["log", "error"] as const) {
+      vi.spyOn(console, m).mockImplementation((...args: unknown[]) => {
+        logs.push(args.map(String).join(" "));
+      });
+    }
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    let key = "";
+    await boot({
+      mirror: async (path) => (path.includes("/tokens") ? Response.json({ tokens: [] }) : Response.json({ account: "0.0.5" })),
+      hedera: (_account, k) => {
+        key = k;
+        return { associate: async () => {}, createTopic: async () => "0.0.1", submit: async () => ({ seq: 1 }), close: () => {} };
+      },
+      exec: async () => {
+        throw new Error("no sev-guest");
+      },
+      importMain: async () => {},
+      sleep: async () => {},
+      port: await freePort(),
+    });
+    expect(getTeeStatus()!.status).toBe("running");
+
+    expect(process.listenerCount("unhandledRejection")).toBeGreaterThan(0);
+    process.emit("unhandledRejection", new Error(`late failure ${key}`), Promise.resolve());
+    process.emit("uncaughtException", new Error(`thrown ${key.slice(2)}`), "uncaughtException");
+
+    expect(exit).not.toHaveBeenCalled();
+    expect(getTeeStatus()!.status).toBe("running");
+    const hex = key.slice(2);
+    const crash = logs.filter((l) => l.includes("unhandled rejection") || l.includes("uncaught exception"));
+    expect(crash).toHaveLength(2);
+    expect(crash[0]).toContain("late failure [redacted]");
+    for (const l of logs) expect(l.toLowerCase()).not.toContain(hex);
+  });
+
+  it("marks the boot failed on an uncaught error before running", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    let atImport: unknown;
+    await boot({
+      mirror: async (path) => {
+        if (!path.includes("/tokens")) process.emit("uncaughtException", new Error("socket blew up"), "uncaughtException");
+        return path.includes("/tokens") ? Response.json({ tokens: [] }) : Response.json({ account: "0.0.5" });
+      },
+      hedera: () => ({ associate: async () => {}, createTopic: async () => "0.0.1", submit: async () => ({ seq: 1 }), close: () => {} }),
+      exec: async () => {
+        throw new Error("no sev-guest");
+      },
+      importMain: async () => {
+        atImport = { ...getTeeStatus() };
+      },
+      sleep: async () => {},
+      port: await freePort(),
+    });
+    expect(atImport).toMatchObject({ status: "failed", error: expect.stringContaining("socket blew up") });
+    expect(getTeeStatus()!.status).toBe("failed");
+    expect(exit).not.toHaveBeenCalled();
   });
 });

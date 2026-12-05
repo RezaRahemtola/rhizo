@@ -15,8 +15,6 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       proxy: {
         ...(betaTarget && { "/beta-api": { target: betaTarget, changeOrigin: true, rewrite: (p: string) => p.replace(/^\/beta-api/, "") } }),
-        // Aleph's CORS admits the production origin alone.
-        "/aleph-api": { target: env.VITE_ALEPH_PROXY_TARGET || "https://api2.aleph.im", changeOrigin: true, rewrite: (p: string) => p.replace(/^\/aleph-api/, "") },
       },
     },
   };

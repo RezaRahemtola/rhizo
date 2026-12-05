@@ -24,6 +24,8 @@ export interface TeeProxyOptions {
   /** Floor between re-verifications triggered by upstream errors; KDS and the scheduler rate-limit. */
   minReverifyIntervalMs?: number;
   log?: (msg: string) => void;
+  /** Exact origins (scheme://host[:port]) that may read responses cross-origin. */
+  corsOrigins?: string[];
 }
 
 export type TeeStatus = Provenance &
@@ -55,8 +57,28 @@ const HOP_BY_HOP = new Set([
   "host",
 ]);
 
-function json(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+const CORS_ALLOW_METHODS = "GET, POST, OPTIONS";
+const CORS_ALLOW_HEADERS = "content-type, payment-signature";
+const CORS_EXPOSE_HEADERS = "payment-required, payment-response";
+
+export const DEFAULT_CORS_ORIGINS = ["https://rhizo.reza.dev"];
+
+export function corsOriginsFromEnv(raw: string | undefined): string[] {
+  if (raw === undefined || raw.trim() === "") return DEFAULT_CORS_ORIGINS;
+  return raw
+    .split(",")
+    .map((o) => o.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+}
+
+function corsHeaders(origin: string | null): Record<string, string> {
+  return origin
+    ? { "access-control-allow-origin": origin, "access-control-expose-headers": CORS_EXPOSE_HEADERS, vary: "Origin" }
+    : {};
+}
+
+function json(res: ServerResponse, status: number, body: unknown, origin: string | null): void {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(origin) });
   res.end(JSON.stringify(body));
 }
 
@@ -90,11 +112,19 @@ function upstreamHeaders(req: IncomingMessage, target: Target): Record<string, s
   return out;
 }
 
-function downstreamHeaders(headers: IncomingHttpHeaders): Record<string, string | string[]> {
+/** Upstream CORS headers win; ours are added only when the enclave sent no ACAO. */
+function downstreamHeaders(headers: IncomingHttpHeaders, origin: string | null): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
   for (const [k, v] of Object.entries(headers)) {
     if (v === undefined || HOP_BY_HOP.has(k)) continue;
     out[k] = v;
+  }
+  if (origin && out["access-control-allow-origin"] === undefined) {
+    out["access-control-allow-origin"] = origin;
+    out["access-control-expose-headers"] ??= CORS_EXPOSE_HEADERS;
+    const vary = out.vary === undefined ? [] : [out.vary].flat();
+    if (!vary.some((v) => v.split(",").some((t) => t.trim().toLowerCase() === "origin"))) vary.push("Origin");
+    out.vary = vary.join(", ");
   }
   return out;
 }
@@ -105,6 +135,7 @@ export function createTeeProxy(opts: TeeProxyOptions): TeeProxy {
   const retryMaxMs = opts.retryMaxMs ?? 60_000;
   const minReverifyIntervalMs = opts.minReverifyIntervalMs ?? 30_000;
   const log = opts.log ?? (() => {});
+  const corsOrigins = new Set(opts.corsOrigins ?? DEFAULT_CORS_ORIGINS);
 
   // Invariant: `agent` is non-null exactly when `current` is, and pins current.certSpkiSha256.
   let current: Attestation | null = null;
@@ -189,7 +220,13 @@ export function createTeeProxy(opts: TeeProxyOptions): TeeProxy {
       : { verified: false, itemHash: opts.itemHash, tcbFloor: opts.tcbFloor, error: lastError, lastVerification: last, ...provenance };
   }
 
-  async function forward(req: IncomingMessage, res: ServerResponse, a: Attestation, dispatcher: Agent) {
+  async function forward(
+    req: IncomingMessage,
+    res: ServerResponse,
+    a: Attestation,
+    dispatcher: Agent,
+    origin: string | null,
+  ) {
     const abort = new AbortController();
     res.on("close", () => {
       if (!res.writableFinished) abort.abort();
@@ -212,32 +249,46 @@ export function createTeeProxy(opts: TeeProxyOptions): TeeProxy {
       if (causedBy(e, PinMismatchError)) {
         if (current === a) invalidate(errorMessage(e));
         requestReverify();
-        return json(res, 503, { error: "enclave not verified" });
+        return json(res, 503, { error: "enclave not verified" }, origin);
       }
       // Only connect-phase failures say the enclave moved; other errors can be caused by the client.
       if (causedBy(e, UpstreamConnectError)) {
         requestReverify();
-        return json(res, 502, { error: "enclave unreachable" });
+        return json(res, 502, { error: "enclave unreachable" }, origin);
       }
       log(`upstream request failed: ${errorMessage(e)}`);
-      return json(res, 502, { error: "upstream request failed" });
+      return json(res, 502, { error: "upstream request failed" }, origin);
     }
-    res.writeHead(up.statusCode, downstreamHeaders(up.headers as IncomingHttpHeaders));
+    res.writeHead(up.statusCode, downstreamHeaders(up.headers as IncomingHttpHeaders, origin));
     res.flushHeaders();
     await pipeline(up.body, res).catch(() => res.destroy());
   }
 
   const server = http.createServer((req, res) => {
     const path = (req.url ?? "/").split("?")[0];
+    const requested = req.headers.origin;
+    const origin = typeof requested === "string" && corsOrigins.has(requested) ? requested : null;
+    if (req.method === "OPTIONS" && req.headers["access-control-request-method"] !== undefined) {
+      res.writeHead(204, {
+        ...corsHeaders(origin),
+        ...(origin && {
+          "access-control-allow-methods": CORS_ALLOW_METHODS,
+          "access-control-allow-headers": CORS_ALLOW_HEADERS,
+          "access-control-max-age": "600",
+        }),
+        vary: "Origin",
+      });
+      return res.end();
+    }
     if (path === ATTESTATION_PATH && (req.method === "GET" || req.method === "HEAD")) {
-      return json(res, 200, status());
+      return json(res, 200, status(), origin);
     }
     const a = current;
     const dispatcher = agent;
-    if (!a || !dispatcher) return json(res, 503, { error: "enclave not verified" });
-    forward(req, res, a, dispatcher).catch((e) => {
+    if (!a || !dispatcher) return json(res, 503, { error: "enclave not verified" }, origin);
+    forward(req, res, a, dispatcher, origin).catch((e) => {
       log(`proxy error: ${errorMessage(e)}`);
-      if (!res.headersSent) json(res, 502, { error: "proxy error" });
+      if (!res.headersSent) json(res, 502, { error: "proxy error" }, origin);
       else res.destroy();
     });
   });

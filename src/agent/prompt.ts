@@ -89,7 +89,7 @@ function teeStateText(s: AgentState): string {
     `HBAR/USD: ${n(s.prices.chainlinkHbarUsd, 6)} (Chainlink)`,
     ...stakingLines(s.stakingFacts),
     `Est. fees: staking change ${n(s.stakingFacts?.changeFeeHbar ?? 0.0046, 4)} HBAR`,
-    `Today: ${s.counters.creditBuysToday} credit buys executed; last staking change: ${s.counters.lastStakeAt ?? "never"}`,
+    `Today: ${s.counters.creditBuysToday} credit buys attempted; last staking change: ${s.counters.lastStakeAt ?? "never"}`,
   ];
   if (s.errors.length) lines.push(`Observation errors: ${s.errors.join("; ")}`);
   return lines.join("\n");

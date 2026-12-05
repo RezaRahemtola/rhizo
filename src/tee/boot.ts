@@ -13,7 +13,7 @@ import { MAINNET_MIRROR } from "../treasury/mirror.js";
 import { waitForAccount, type MirrorFn } from "./funding.js";
 import { createIdentity, type TeeIdentity } from "./identity.js";
 import { measurementOf, readSnpReport, reportData, type ExecFn } from "./report.js";
-import { getTeeStatus, setTeeStatus, updateTeeStatus } from "./state.js";
+import { getTeeStatus, setTeeStatus, updateTeeStatus, type TeeStatus } from "./state.js";
 
 export type HederaOps = {
   associate: (tokenId: string) => Promise<void>;
@@ -72,6 +72,41 @@ function startWaitServer(port: number, redact: (s: string) => string): Promise<S
   });
 }
 
+/** "failed" set by a crash guard is sticky: boot progress after it must not hide the error. */
+function advance(status: "starting" | "running"): Partial<TeeStatus> {
+  return getTeeStatus()?.status === "failed" ? {} : { status };
+}
+
+let removeGuards: (() => void) | undefined;
+
+/**
+ * Keeps the process alive on uncaught errors: Node's default exit powers the VM off and loses the key
+ * and the funds. Errors are logged redacted; before "running" they also mark the boot failed.
+ * Must never call process.exit. Replaces guards installed by an earlier boot.
+ */
+export function installCrashGuards(redact: (s: string) => string): void {
+  removeGuards?.();
+  const onError = (kind: string) => (err: unknown) => {
+    const msg = redact(err instanceof Error ? (err.stack ?? err.message) : String(err));
+    console.error(`[tee] ${kind}: ${msg.slice(0, 2000)}`);
+    const status = getTeeStatus();
+    if (status && status.status !== "running") updateTeeStatus({ status: "failed", error: msg.slice(0, 300) });
+  };
+  const onException = onError("uncaught exception");
+  const onRejection = onError("unhandled rejection");
+  process.on("uncaughtException", onException);
+  process.on("unhandledRejection", onRejection);
+  removeGuards = () => {
+    process.off("uncaughtException", onException);
+    process.off("unhandledRejection", onRejection);
+    removeGuards = undefined;
+  };
+}
+
+export function removeCrashGuards(): void {
+  removeGuards?.();
+}
+
 async function closeServer(server: Server): Promise<void> {
   const closed = new Promise<void>((resolve) => server.close(() => resolve()));
   server.closeAllConnections();
@@ -87,10 +122,17 @@ export async function boot(deps: BootDeps): Promise<Server | undefined> {
   const { identity, privateKey } = createIdentity();
   const keyHex = privateKey.slice(2).toLowerCase();
   const redact = (s: string) => s.replace(new RegExp(`(0x)?${keyHex}`, "gi"), "[redacted]");
+  installCrashGuards(redact);
 
   const data = reportData(identity.evmAddress);
   const snp = await readSnpReport(data, deps.exec);
-  setTeeStatus({ status: "awaiting_funding", identity, reportDataHex: data.toString("hex") });
+  const owner = process.env.ALEPH_CREDITS_OWNER;
+  setTeeStatus({
+    status: "awaiting_funding",
+    identity,
+    reportDataHex: data.toString("hex"),
+    ...(owner && /^0x[0-9a-fA-F]{40}$/.test(owner) ? { alephOwner: owner } : {}),
+  });
   if ("reportHex" in snp) updateTeeStatus({ reportHex: snp.reportHex, measurement: measurementOf(snp.reportHex) });
   else console.error(`[tee] no SNP report: ${redact(snp.error)}`);
 
@@ -123,7 +165,7 @@ async function handover(
   console.log(`[tee] ${identity.evmAddress} awaiting funding; /api/tee on port ${port}`);
 
   const account = await waitForAccount(identity.evmAddress, { mirror: deps.mirror, sleep });
-  updateTeeStatus({ status: "starting", account });
+  updateTeeStatus({ account, ...advance("starting") });
   console.log(`[tee] alias resolved to ${account}`);
 
   const ops = deps.hedera(account, privateKey);
@@ -165,7 +207,7 @@ async function handover(
   process.env.HCS_MAINNET_DECISIONS_TOPIC = decisions;
   process.env.TEE_MODE = "true";
   await deps.importMain();
-  updateTeeStatus({ status: "running" });
+  updateTeeStatus(advance("running"));
 }
 
 function mainnetOps(account: string, privateKey: `0x${string}`): HederaOps {

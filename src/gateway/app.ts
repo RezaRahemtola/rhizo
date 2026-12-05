@@ -149,7 +149,8 @@ export function createApp(deps: AppDeps): Express {
   if (process.env.TEE_MODE === "true") {
     app.get("/api/tee", (_req, res) => {
       const status = getTeeStatus();
-      if (status) res.json(status);
+      // ALEPH_CREDITS_OWNER is baked into the measured image, so this value is attested.
+      if (status) res.json(cfg.tee ? { ...status, alephOwner: cfg.tee.alephOwner } : status);
       else res.status(503).json({ error: "tee status unavailable" });
     });
   }

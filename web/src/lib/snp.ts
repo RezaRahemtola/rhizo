@@ -225,7 +225,9 @@ export type AttestationInput = {
   evmAddress: string;
   /** The hash-checked V-PROGRAM message's launch measurements and sender, or why they could not be read. */
   vprogram: { itemHash: string; sender: string; measurements: string[] } | { error: string };
-  /** When set, the message must be published by this address (case-insensitive). */
+  /** ALEPH_CREDITS_OWNER from /api/tee (part of the measured image); when set, the message must be published by it. */
+  owner?: string;
+  /** When set, the message must also be published by this address. Both comparisons are case-insensitive. */
   pinnedSender?: string;
   tcbFloor?: Partial<Tcb>;
 };
@@ -268,11 +270,19 @@ export async function verifyAttestation(input: AttestationInput, fetchers: Fetch
   else {
     const where = `V-PROGRAM ${abbrev(vp.itemHash, 6, 6)}, published by ${abbrev(vp.sender, 6, 4)}`;
     const found = vp.measurements.some((m) => m.toLowerCase() === report.measurementHex);
+    const sender = vp.sender.toLowerCase();
+    const pins = [
+      input.owner !== undefined && "enclave's credit owner",
+      input.pinnedSender !== undefined && "pinned deployer",
+    ].filter((p): p is string => typeof p === "string");
     if (!found) set("measurement", false, `not among the measurements of ${where}`);
-    else if (!input.pinnedSender) set("measurement", true, `matches ${where}; publisher not pinned`);
-    else if (vp.sender.toLowerCase() !== input.pinnedSender.toLowerCase())
+    else if (input.owner !== undefined && !EVM_ADDRESS.test(input.owner)) set("measurement", false, "the enclave's credit owner is malformed");
+    else if (input.owner !== undefined && sender !== input.owner.toLowerCase())
+      set("measurement", false, `${where}, not by the enclave's credit owner ${abbrev(input.owner, 6, 4)}`);
+    else if (input.pinnedSender !== undefined && sender !== input.pinnedSender.toLowerCase())
       set("measurement", false, `${where}, not by the pinned deployer ${abbrev(input.pinnedSender, 6, 4)}`);
-    else set("measurement", true, `matches ${where} (pinned deployer)`);
+    else if (pins.length === 0) set("measurement", true, `matches ${where}; publisher not pinned`);
+    else set("measurement", true, `matches ${where} (${pins.join(", ")})`);
   }
 
   const floor = effectiveFloor(input.tcbFloor);

@@ -1,8 +1,8 @@
 import { ChevronRightIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { CodeBlock } from "@/components/code-block";
 import { ExternalLink } from "@/components/external-link";
-import { TeeBrowserVerify } from "@/components/tee-browser-verify";
+import { loadVProgram, TeeBrowserVerify } from "@/components/tee-browser-verify";
 import { alephMessage, hashscanMessage } from "@/components/tee-card";
 import { Card } from "@/components/ui/card";
 import type { TeeAttestation, TeeStatus } from "@/lib/api";
@@ -20,6 +20,25 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
   );
 }
 
+
+const hashscanTopic = (topic: string) => `https://hashscan.io/mainnet/topic/${topic}`;
+
+/** The V-PROGRAM's workload ref (the item hash of the STORE message holding the image), once loaded and well-formed. */
+function useWorkloadRef(itemHash: string | null): string | null {
+  const [ref, setRef] = useState<string | null>(null);
+  useEffect(() => {
+    if (!itemHash) return;
+    let live = true;
+    loadVProgram(itemHash).then(
+      (vp) => live && setRef(ok(HEX64, vp.workloadRef) ? vp.workloadRef : null),
+      () => live && setRef(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [itemHash]);
+  return ref;
+}
 
 function Malformed() {
   return <p className="text-destructive">Value from the API is malformed; command omitted.</p>;
@@ -41,6 +60,9 @@ export function TeeVerify({ att, tee }: { att: TeeAttestation; tee?: TeeStatus }
   const address = ok(EVM_ADDRESS, evm) ? evm : null;
   const rd = tee?.reportDataHex;
   const reportData = ok(REPORT_DATA, rd) ? rd : null;
+  const workloadRef = useWorkloadRef(provided ? itemHash : null);
+  const topics =
+    tee?.topics && ok(ENTITY_ID, tee.topics.ledger) && ok(ENTITY_ID, tee.topics.decisions) ? tee.topics : null;
   const genesis = tee?.genesis && ok(ENTITY_ID, tee.genesis.topic) && Number.isSafeInteger(tee.genesis.seq) ? tee.genesis : null;
   let n = 0;
   return (
@@ -49,9 +71,28 @@ export function TeeVerify({ att, tee }: { att: TeeAttestation; tee?: TeeStatus }
         <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-5 py-4 font-semibold select-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
           <ChevronRightIcon aria-hidden="true" className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
           Verify it yourself
-          <span className="ml-auto text-xs font-normal text-muted-foreground">{rebuild ? "no trust in this site needed" : "check it yourself"}</span>
+          <span className="ml-auto text-xs font-normal text-muted-foreground">{rebuild ? "identity: no trust in this site needed" : "check it yourself"}</span>
         </summary>
         <div className="flex flex-col gap-6 border-t px-5 py-5">
+          <p className="text-sm text-muted-foreground">
+            The books on this page are served through our proxy. The enclave's key is the only submit key of its HCS topics, so you can
+            read the books on HashScan instead
+            {topics ? (
+              <>
+                :{" "}
+                <ExternalLink href={hashscanTopic(topics.decisions)} className="text-foreground">
+                  decisions
+                </ExternalLink>
+                ,{" "}
+                <ExternalLink href={hashscanTopic(topics.ledger)} className="text-foreground">
+                  ledger
+                </ExternalLink>
+                .
+              </>
+            ) : (
+              " once the agent is funded."
+            )}
+          </p>
           <Step n={++n} title="Check the attestation in your browser">
             <TeeBrowserVerify att={att} tee={tee} />
           </Step>
@@ -67,7 +108,7 @@ export function TeeVerify({ att, tee }: { att: TeeAttestation; tee?: TeeStatus }
               {rebuild ? (
                 <>
                   <p>
-                    The hash must equal the workload the{" "}
+                    The{" "}
                     {itemHash ? (
                       <ExternalLink href={alephMessage(itemHash)} className="text-foreground">
                         V-PROGRAM message
@@ -75,7 +116,18 @@ export function TeeVerify({ att, tee }: { att: TeeAttestation; tee?: TeeStatus }
                     ) : (
                       "V-PROGRAM message"
                     )}{" "}
-                    pins.
+                    pins its workload by reference to a STORE message
+                    {workloadRef ? (
+                      <>
+                        {" "}
+                        (
+                        <ExternalLink href={alephMessage(workloadRef)} className="text-foreground font-mono">
+                          {workloadRef.slice(0, 8)}…
+                        </ExternalLink>
+                        )
+                      </>
+                    ) : null}
+                    : download the image this STORE message points to and compare its sha256 with your build.
                   </p>
                   <CodeBlock
                     lang="sh"

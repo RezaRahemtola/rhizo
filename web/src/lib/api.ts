@@ -279,6 +279,8 @@ export type TeeStatus = {
   reportDataHex: string;
   genesis?: { topic: string; seq: number };
   error?: string;
+  /** ALEPH_CREDITS_OWNER baked into the measured image: the address that must publish the V-PROGRAM. */
+  alephOwner?: string;
 };
 
 /** The attesting proxy's latest verification of the enclave, at /api/tee/attestation. */

@@ -7,6 +7,8 @@ import type { PaidFetch, Payment } from "../base/x402client.js";
 
 /** Aleph raw credits per USD, on the balance API and the LibertAI x402 endpoint alike. */
 export const CREDITS_PER_USD = 1_000_000;
+/** USDC has 6 decimals: atomic units per USD paid over x402. */
+export const USDC_ATOMIC_PER_USD = 1_000_000;
 /** Smallest amount the LibertAI credits endpoint accepts. */
 export const CREDIT_MIN_USD = 0.005;
 
@@ -62,7 +64,7 @@ export async function buyCredits(usd: number, deps: { paidFetch: PaidFetch; url:
     const hash = (JSON.parse(text) as { item_hash?: unknown }).item_hash;
     if (typeof hash !== "string" || !hash) throw new Error(`credits endpoint returned no item_hash: ${text.slice(0, 200)}`);
     // Credits issued without a PAYMENT-RESPONSE were still paid for: count the requested amount.
-    return { messageHash: hash, paidAtomic: payment?.amountAtomic ?? BigInt(Math.round(usd * 1e6)), tx: payment?.transaction };
+    return { messageHash: hash, paidAtomic: payment?.amountAtomic ?? BigInt(Math.round(usd * USDC_ATOMIC_PER_USD)), tx: payment?.transaction };
   } catch (err) {
     payment ??= deps.paidFetch.takePayment();
     if (payment && err && typeof err === "object") Object.assign(err, { payment });
@@ -77,7 +79,7 @@ function recordComputeCost(db: Db, env: Env, p: Payment, decisionId: number, mes
     chain: "base",
     asset: "USDC",
     amount: formatUsdc(-p.amountAtomic),
-    usdValue: -Number(p.amountAtomic) / 1e6,
+    usdValue: -Number(p.amountAtomic) / USDC_ATOMIC_PER_USD,
     txId: p.transaction,
     explorerUrl: p.transaction ? basescanTx(p.transaction) : undefined,
     linkStatus: p.transaction ? "linked" : "pending",

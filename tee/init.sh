@@ -1,6 +1,6 @@
 #!/bin/sh
 # PID 1 of the enclave workload. If this script exits, the VM powers off:
-# every step before the final exec logs its failure and continues.
+# every step logs its failure and continues, and a failed exec idles forever.
 
 export PATH=/bin
 export HOME=/tmp
@@ -31,4 +31,13 @@ else
 fi
 
 cd /app || log "cd /app failed"
+idle() {
+  log "$*; idling"
+  while :; do sleep 3600; done
+}
+
+# A non-interactive POSIX shell exits when exec cannot run its command, so check first.
+command -v node >/dev/null 2>&1 || idle "node not found"
+[ -r /app/dist/tee.js ] || idle "/app/dist/tee.js missing"
 exec node --enable-source-maps /app/dist/tee.js
+idle "exec node failed ($?)"

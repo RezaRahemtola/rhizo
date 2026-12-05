@@ -1,12 +1,11 @@
 import { CheckIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import type { VProgram } from "@/lib/aleph-message";
 import type { TeeAttestation, TeeStatus } from "@/lib/api";
 import type { Check, Fetchers } from "@/lib/snp";
 import { cn } from "@/lib/utils";
 
-// Dev only: Aleph's CORS admits the production origin alone, so the dev server relays /aleph-api.
-const ALEPH_BASE = import.meta.env.DEV ? "/aleph-api" : undefined;
 // Guards against the proxy pointing at another publisher's V-PROGRAM.
 const PINNED_DEPLOYER = import.meta.env.VITE_BETA_DEPLOYER?.trim() || undefined;
 
@@ -22,6 +21,11 @@ function once<T>(key: string, load: () => Promise<T>): Promise<T> {
   return p;
 }
 
+/** The hash-checked V-PROGRAM message, fetched once per page session (api2.aleph.im answers any origin). */
+export function loadVProgram(itemHash: string): Promise<VProgram> {
+  return once(`aleph:${itemHash}`, () => import("@/lib/aleph-message").then((m) => m.vprogramMeasurements(itemHash)));
+}
+
 async function get(url: string): Promise<Response> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${new URL(url, location.href).host} answered ${res.status}`);
@@ -29,7 +33,7 @@ async function get(url: string): Promise<Response> {
 }
 
 async function runChecks(att: TeeAttestation, tee: TeeStatus): Promise<Check[]> {
-  const [snp, aleph] = await Promise.all([import("@/lib/snp"), import("@/lib/aleph-message")]);
+  const snp = await import("@/lib/snp");
   const fetchers: Fetchers = {
     certChain: (product) => {
       const url = snp.certChainUrl(product);
@@ -37,11 +41,11 @@ async function runChecks(att: TeeAttestation, tee: TeeStatus): Promise<Check[]> 
     },
     vcek: (url) => once(url, () => get(url).then(async (r) => new Uint8Array(await r.arrayBuffer()))),
   };
-  const vprogram = await once(`aleph:${att.itemHash}`, () => aleph.vprogramMeasurements(att.itemHash, ALEPH_BASE)).catch(
+  const vprogram = await loadVProgram(att.itemHash).catch(
     (e: unknown) => ({ error: `V-PROGRAM message: ${e instanceof Error ? e.message : String(e)}` }),
   );
   return snp.verifyAttestation(
-    { reportHex: tee.reportHex ?? "", evmAddress: tee.identity.evmAddress, vprogram, pinnedSender: PINNED_DEPLOYER, tcbFloor: att.tcbFloor },
+    { reportHex: tee.reportHex ?? "", evmAddress: tee.identity.evmAddress, vprogram, owner: tee.alephOwner, pinnedSender: PINNED_DEPLOYER, tcbFloor: att.tcbFloor },
     fetchers,
   );
 }

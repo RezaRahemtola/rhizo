@@ -45,7 +45,7 @@
           inherit pnpm;
           fetcherVersion = 5;
           # Regenerate after any change to pnpm-lock.yaml: set to "" and copy the hash nix reports.
-          hash = "sha256-IlHeZ3ONLsMqN2v6c3tSUEkdG0D8vQ+kV403X6IL51s=";
+          hash = "sha256-at2XHYmmHLAJs9C56bDioX9vCwZjELmBB45bw1isYdM=";
         };
 
         nativeBuildInputs = [

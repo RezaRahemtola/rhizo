@@ -52,7 +52,10 @@ On the deploy host (`aleph` CLI with a funded credit account), from a git clone 
    <commit>`, or `git bundle` when the host cannot reach the remote). Do not copy a plain tree.
 4. Run `tee/deploy.sh <name>`. The name is required and is shown by `aleph vprogram list`.
 
-`deploy.sh` refuses to run when `ALEPH_CREDITS_OWNER` is not an address, when the repo is not a
+`deploy.sh` uses the `aleph` CLI's active account (no `--account`). It refuses to run when
+`ALEPH_CREDITS_OWNER` is not an address, when `OWNER_ADDRESSES` is empty (funding transfers would be
+booked as revenue), when the active account (`aleph account show --json`, `.address`) is not
+`ALEPH_CREDITS_OWNER` (case-insensitive), when the repo is not a
 git checkout, or when any build input (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`,
 `web/package.json`, `scripts/build.mjs`, `src/`, `tee/`) has uncommitted or untracked changes.
 
@@ -61,11 +64,17 @@ The script builds the image, then runs
 and `aleph vprogram show <hash> --json`. It prints the commit, the image sha256, the item hash, the
 attested endpoint and the launch measurements, and keeps them (commit and image hash in
 `<stamp>-source.txt`, raw CLI JSON next to it) under `tee/deployments/`.
+After create it reads the message sender from the show/create JSON (`sender`, else `address`) and
+exits non-zero, after printing the item hash, when it is not `ALEPH_CREDITS_OWNER`: delete that
+V-PROGRAM before using it. The owner is baked into the measured image and served at `/api/tee` as
+`alephOwner`; the browser check requires the V-PROGRAM sender to equal it.
 
 The attesting proxy deploy sets `TEE_VPROGRAM_HASH` to the item hash, and `TEE_SOURCE_COMMIT` and
 `TEE_IMAGE_SHA256` to that file's `commit=` and `image_sha256=`. The proxy serves the last two at
 `/api/tee/attestation` so visitors can rebuild the image, and refuses to start when they are not
-40 and 64 hex characters.
+40 and 64 hex characters. `CORS_ORIGINS` (comma-separated, default `https://rhizo.reza.dev`) lists the
+origins the proxy answers preflights for and adds `Access-Control-Allow-Origin` for, on its own
+responses and on enclave responses that carry none.
 
 The CRN `685ad7a7c344` is pinned because its SEV-SNP firmware (TCB) meets the verifier's floor.
 The guest needs some seconds after `ready` before its first call succeeds.

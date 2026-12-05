@@ -1,5 +1,5 @@
 import { locate, DEFAULT_SCHEDULER } from "./locate.js";
-import { createTeeProxy, type Attestation } from "./server.js";
+import { corsOriginsFromEnv, createTeeProxy, type Attestation } from "./server.js";
 import { tcbFloorFromEnv } from "./floor.js";
 import { provenanceFromEnv, type Provenance } from "./provenance.js";
 import type { TcbFloor } from "@libertai/confidential-inference";
@@ -41,9 +41,17 @@ async function attest(): Promise<Attestation> {
   return { itemHash: itemHash!, ...target, ...proof };
 }
 
-const proxy = createTeeProxy({ itemHash, tcbFloor, provenance, attest, log: (m) => console.log(`[tee-proxy] ${m}`) });
+const corsOrigins = corsOriginsFromEnv(process.env.CORS_ORIGINS);
+const proxy = createTeeProxy({
+  itemHash,
+  tcbFloor,
+  provenance,
+  attest,
+  corsOrigins,
+  log: (m) => console.log(`[tee-proxy] ${m}`),
+});
 proxy.server.listen(port, () =>
-  console.log(`[tee-proxy] listening on :${port} for ${itemHash}, TCB floor ${JSON.stringify(tcbFloor)}`),
+  console.log(`[tee-proxy] listening on :${port} for ${itemHash}, TCB floor ${JSON.stringify(tcbFloor)}, CORS ${corsOrigins.join(",")}`),
 );
 void proxy.verifyNow();
 

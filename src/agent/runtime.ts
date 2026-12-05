@@ -5,7 +5,7 @@ import type { GasSource } from "../dashboard/gas.js";
 import { hederaClient } from "../hcs/client.js";
 import { baseAccount } from "../base/wallet.js";
 import { paidFetch, type PaidFetch } from "../base/x402client.js";
-import { CREDITS_PER_USD, executeCreditBuy, readCompute } from "../tee/credits.js";
+import { USDC_ATOMIC_PER_USD, executeCreditBuy, readCompute } from "../tee/credits.js";
 import { baseBridgeLiquidity, quoteBridgeFeeTinybar } from "../treasury/bridge.js";
 import { createChainlinkReader, hederaEvmClient } from "../treasury/chainlink.js";
 import { lastGasUsed } from "../db/gas.js";
@@ -124,7 +124,7 @@ function teeRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
       const out = await executeCreditBuy(a, {
         db,
         env,
-        paidFetch: creditsFetch(BigInt(Math.round(a.usd * CREDITS_PER_USD))),
+        paidFetch: creditsFetch(BigInt(Math.round(a.usd * USDC_ATOMIC_PER_USD))),
         url: tee.creditsUrl,
         owner: tee.alephOwner,
         decisionId: ctx.decisionId,

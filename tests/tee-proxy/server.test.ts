@@ -4,7 +4,7 @@ import net, { type AddressInfo } from "node:net";
 import { X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from "vitest";
-import { createTeeProxy, type Attestation, type TeeProxy } from "../../src/tee-proxy/server.js";
+import { corsOriginsFromEnv, createTeeProxy, type Attestation, type TeeProxy } from "../../src/tee-proxy/server.js";
 import { spkiSha256 } from "../../src/tee-proxy/verify.js";
 
 const HASH = "27be6abe".padEnd(64, "0");
@@ -35,6 +35,11 @@ beforeAll(async () => {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.write("data: first\n\n");
         setTimeout(() => res.end("data: second\n\n"), 300);
+        return;
+      }
+      if (req.url === "/api/own-cors") {
+        res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" });
+        res.end("{}");
         return;
       }
       if (req.url?.startsWith("/api/paid")) {
@@ -99,7 +104,11 @@ let base = "";
 
 async function startProxy(
   attest: () => Promise<Attestation>,
-  extra: { minReverifyIntervalMs?: number; provenance?: { sourceCommit: string | null; imageSha256: string | null } } = {},
+  extra: {
+    minReverifyIntervalMs?: number;
+    provenance?: { sourceCommit: string | null; imageSha256: string | null };
+    corsOrigins?: string[];
+  } = {},
 ): Promise<TeeProxy> {
   proxy = createTeeProxy({ itemHash: HASH, tcbFloor: FLOOR, attest, retryMinMs: 20, retryMaxMs: 40, reverifyMs: 60_000, ...extra });
   const server: Server = proxy.server;
@@ -269,5 +278,72 @@ describe("tee proxy", () => {
     await vi.waitFor(() => expect(p.status()).toMatchObject({ verified: true, port: upstreamPort }), { timeout: 1000 });
     expect(attest).toHaveBeenCalledTimes(2);
     expect((await fetch(`${base}/api/summary`)).status).toBe(200);
+  });
+});
+
+describe("tee proxy CORS", () => {
+  const SITE = "https://rhizo.reza.dev";
+  const EVIL = "https://evil.example";
+  const get = (path: string, origin: string) => fetch(`${base}${path}`, { headers: { origin } });
+
+  it("parses CORS_ORIGINS, defaulting to the production site", () => {
+    expect(corsOriginsFromEnv(undefined)).toEqual([SITE]);
+    expect(corsOriginsFromEnv(" ")).toEqual([SITE]);
+    expect(corsOriginsFromEnv("https://a.dev/, http://localhost:5173")).toEqual(["https://a.dev", "http://localhost:5173"]);
+  });
+
+  it("allows the configured origin on the attestation, a 503 and a forwarded response", async () => {
+    let ok = false;
+    await startProxy(async () => {
+      if (!ok) throw new Error("booting");
+      return attestation();
+    });
+    const unverified = await get("/api/summary", SITE);
+    expect(unverified.status).toBe(503);
+    expect(unverified.headers.get("access-control-allow-origin")).toBe(SITE);
+    expect(unverified.headers.get("vary")).toBe("Origin");
+
+    const att = await get("/api/tee/attestation", SITE);
+    expect(att.headers.get("access-control-allow-origin")).toBe(SITE);
+
+    ok = true;
+    await proxy!.verifyNow();
+    const fwd = await get("/api/summary", SITE);
+    expect(fwd.status).toBe(200);
+    expect(fwd.headers.get("access-control-allow-origin")).toBe(SITE);
+    expect(fwd.headers.get("access-control-expose-headers")).toBe("payment-required, payment-response");
+    expect(fwd.headers.get("vary")).toBe("Origin");
+
+    const own = await get("/api/own-cors", SITE);
+    expect(own.headers.get("access-control-allow-origin")).toBe("*");
+  });
+
+  it("sends no ACAO to another origin", async () => {
+    await startProxy(async () => attestation());
+    for (const path of ["/api/tee/attestation", "/api/summary"]) {
+      const res = await get(path, EVIL);
+      expect(res.headers.get("access-control-allow-origin")).toBeNull();
+    }
+  });
+
+  it("answers preflights for allowed origins only, without contacting the enclave", async () => {
+    await startProxy(async () => attestation(), { corsOrigins: [SITE, "http://localhost:5173"] });
+    const preflight = (origin: string) =>
+      fetch(`${base}/api/chat`, {
+        method: "OPTIONS",
+        headers: { origin, "access-control-request-method": "POST", "access-control-request-headers": "payment-signature" },
+      });
+    const res = await preflight("http://localhost:5173");
+    expect(res.status).toBe(204);
+    expect(res.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
+    expect(res.headers.get("access-control-allow-methods")).toBe("GET, POST, OPTIONS");
+    expect(res.headers.get("access-control-allow-headers")).toBe("content-type, payment-signature");
+    expect(res.headers.get("access-control-expose-headers")).toBe("payment-required, payment-response");
+
+    const denied = await preflight(EVIL);
+    expect(denied.status).toBe(204);
+    expect(denied.headers.get("access-control-allow-origin")).toBeNull();
+    expect(denied.headers.get("access-control-allow-methods")).toBeNull();
+    expect(seen).toHaveLength(0);
   });
 });

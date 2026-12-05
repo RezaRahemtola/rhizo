@@ -124,7 +124,7 @@ describe("observe", () => {
     const text = stateText(s, DEFAULT_LIMITS, true);
     expect(text).toMatch(/Compute \(Aleph credits\): balance \$20, cost \$1\.368\/day, runway 14\.6 days/);
     expect(text).toMatch(/Base balances: 3 USDC/);
-    expect(text).toMatch(/Today: 0 credit buys executed/);
+    expect(text).toMatch(/Today: 0 credit buys attempted/);
   });
 
   it("shows compute as unknown when the Aleph read fails", async () => {

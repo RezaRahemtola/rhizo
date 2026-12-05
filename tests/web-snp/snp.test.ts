@@ -123,6 +123,28 @@ describe("verifyAttestation", () => {
     expect(other.measurement!.reason).toMatch(/not by the pinned deployer/);
   });
 
+  it("requires the publisher to be the enclave's credit owner when /api/tee names one", async () => {
+    const check = async (extra: { owner?: string; pinnedSender?: string }) =>
+      byId(await verifyAttestation({ ...base, ...extra, reportHex: spike.reportHex }, fixtureFetchers())).measurement!;
+    const match = await check({ owner: deployer.toUpperCase().replace("0X", "0x") });
+    expect(match.ok).toBe(true);
+    expect(match.reason).toMatch(/\(enclave's credit owner\)$/);
+
+    const mismatch = await check({ owner: "0x0000000000000000000000000000000000000002" });
+    expect(mismatch.ok).toBe(false);
+    expect(mismatch.reason).toMatch(/not by the enclave's credit owner 0x0000…0002/);
+
+    const absent = await check({});
+    expect(absent.ok).toBe(true);
+    expect(absent.reason).toMatch(/publisher not pinned$/);
+
+    expect((await check({ owner: "nope" })).ok).toBe(false);
+    const both = await check({ owner: deployer, pinnedSender: "0x0000000000000000000000000000000000000002" });
+    expect(both.ok).toBe(false);
+    expect(both.reason).toMatch(/pinned deployer/);
+    expect((await check({ owner: deployer, pinnedSender: deployer })).reason).toMatch(/\(enclave's credit owner, pinned deployer\)$/);
+  });
+
   it("fails the VCEK when the report's TCB differs from the certificate's", async () => {
     // snp SPL is byte 6 of reported_tcb (0x186); the stubbed KDS still serves the snp=28 VCEK.
     const reportHex = withByte(spike.reportHex, 0x186, (b) => b + 1);

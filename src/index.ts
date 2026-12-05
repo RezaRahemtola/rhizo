@@ -109,7 +109,11 @@ const agentStops = cfg.agent.enabled
       .filter(({ env }) => cfg.agent.networks.includes(env))
       .map(({ env, runtime }) => {
         const stop = startLoop(runtime.deps, cfg.agent.intervalMs);
-        const reasoning = env === "mainnet" ? `model ${cfg.agentModel} escalating to ${cfg.agentEscalationModel}` : `model ${cfg.agentModel}, staking only`;
+        const reasoning = cfg.tee
+          ? `free models ${cfg.agentModels.join(", ")}, staking and credits only`
+          : env === "mainnet"
+            ? `model ${cfg.agentModel} escalating to ${cfg.agentEscalationModel}`
+            : `model ${cfg.agentModel}, staking only`;
         console.log(`[agent] ${env} loop started every ${cfg.agent.intervalMs / 60_000} min, ${reasoning}, ${cfg.agent.dryRun ? "dry run" : "LIVE"}`);
         return stop;
       })
@@ -131,6 +135,7 @@ const shutdown = () => {
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
 
-app.listen(cfg.port, () => {
-  console.log(`rhizo listening on :${cfg.port}`);
-});
+// In the enclave only the guest's attest-agent, on loopback, may reach the app.
+const onListen = (host = "") => () => console.log(`rhizo listening on ${host}:${cfg.port}`);
+if (cfg.tee) app.listen(cfg.port, "127.0.0.1", onListen("127.0.0.1"));
+else app.listen(cfg.port, onListen());

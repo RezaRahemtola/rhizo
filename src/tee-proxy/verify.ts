@@ -12,6 +12,8 @@ import type { Target } from "./locate.js";
 export const DEFAULT_ALEPH_API = "https://api.aleph.im";
 const CONNECT_TIMEOUT_MS = 8000;
 const SNP_REPORT_LEN = 1184;
+/** Must exceed the app's longest response wait (image generation, IMAGE_TIMEOUT_MS = 300 s). */
+const UPSTREAM_HEADERS_TIMEOUT_MS = 330_000;
 
 export interface EnclaveProof {
   measurement: string;
@@ -104,6 +106,9 @@ export async function verifyEnclave(
 /** undici Agent that hands over a socket only when the peer's SPKI hash equals `pin`. */
 export function pinnedAgent(pin: string): Agent {
   return new Agent({
+    headersTimeout: UPSTREAM_HEADERS_TIMEOUT_MS,
+    // 0 disables the idle-body timer: SSE streams stay quiet between events.
+    bodyTimeout: 0,
     connect(options, callback) {
       let settled = false;
       const done = (err: Error | null, socket: tls.TLSSocket | null) => {

@@ -12,6 +12,8 @@ export type TeeStatus = {
   reportHex?: string;
   reportDataHex: string;
   genesis?: { topic: string; seq: number };
+  /** ALEPH_CREDITS_OWNER from the measured image's env: the account that must publish the V-PROGRAM. */
+  alephOwner?: string;
 };
 
 let current: TeeStatus | undefined;

@@ -362,6 +362,11 @@ describe("GET /api/tee", () => {
       const res = await request(build().app).get("/api/tee");
       expect(res.status).toBe(200);
       expect(res.body).toEqual(status);
+
+      const owner = "0x00000000000000000000000000000000000000aa";
+      const teeCfg = { ...cfg, tee: { alephOwner: owner as `0x${string}`, alephApiBase: "https://api2.aleph.im", creditsUrl: "https://x" } };
+      const teeApp = createApp({ cfg: teeCfg, upstream: vi.fn(), payment: stubPayment, onSettled: () => {} });
+      expect((await request(teeApp).get("/api/tee")).body).toEqual({ ...status, alephOwner: owner });
     } finally {
       vi.unstubAllEnvs();
       clearTeeStatus();
