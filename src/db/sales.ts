@@ -203,6 +203,28 @@ export function recordUpstreamLoss(db: Db, e: UpstreamLoss): number {
   })();
 }
 
+/** Note of an upstream_cost loss for credits delivered unpaid; the payer in it is what unpaidDeliveryOf matches. */
+export function unpaidDeliveryNote(messageHash: string, payer: string): string {
+  return `unpaid delivery: ${messageHash} (payer ${payer})`;
+}
+
+/** Whether a Hedera payer has any unpaid delivery booked on env. */
+export function hasUnpaidDelivery(db: Db, env: Env, payer: string): boolean {
+  return (
+    db
+      .prepare(`SELECT 1 FROM ledger_entries WHERE env = ? AND kind = 'upstream_cost' AND note LIKE 'unpaid delivery: %' AND substr(note, -length(?)) = ? LIMIT 1`)
+      .get(env, `(payer ${payer})`, `(payer ${payer})`) !== undefined
+  );
+}
+
+/** USD lost to unpaid deliveries on env booked at or after sinceIso (an ISO timestamp, compared as text like ts). */
+export function unpaidDeliveryUsdSince(db: Db, env: Env, sinceIso: string): number {
+  const r = db
+    .prepare(`SELECT COALESCE(SUM(-usd_value), 0) AS usd FROM ledger_entries WHERE env = ? AND kind = 'upstream_cost' AND note LIKE 'unpaid delivery: %' AND ts >= ?`)
+    .get(env, sinceIso) as { usd: number };
+  return r.usd;
+}
+
 export type StaleSale = { id: number; ts: string; env: Env; txId: string; payer: string; asset: string; amount: string };
 
 export const COST_UNKNOWN_NOTE = "cost unknown";

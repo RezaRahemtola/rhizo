@@ -7,7 +7,15 @@ import type { BaseBalanceReader } from "../base/balance.js";
 import type { GasByEnv } from "../dashboard/gas.js";
 import { corsFor, dashboardRoutes } from "../dashboard/routes.js";
 import type { Db } from "../db/index.js";
-import { SaleReplayError, type SaleFinal, type SaleStart, type UpstreamLoss } from "../db/sales.js";
+import {
+  hasUnpaidDelivery,
+  SaleReplayError,
+  unpaidDeliveryNote,
+  unpaidDeliveryUsdSince,
+  type SaleFinal,
+  type SaleStart,
+  type UpstreamLoss,
+} from "../db/sales.js";
 import { HttpError } from "./errors.js";
 import { buildAgentCard } from "./agent-card.js";
 import { buildLlmsTxt } from "./llms.js";
@@ -26,7 +34,7 @@ import {
   CREDIT_NETWORK,
   flowFor,
   modelNetworks,
-  paymentPayloadKey,
+  hederaPaymentOf,
   networksWithAccount,
   signedPayment,
   takeUpfrontSettlement,
@@ -58,6 +66,9 @@ const CREDIT_RECENT_SPEND_MS = 120_000;
 /** A signed payment that reached LibertAI is refused for this long, beyond its validity window. */
 const CREDIT_USED_PAYMENT_TTL_MS = 10 * 60_000;
 const CREDIT_FAILED = "credit purchase failed, you were not charged";
+/** Credit sales stop while unpaid deliveries booked within CREDIT_LOSS_WINDOW_MS reach this many USD. */
+const CREDIT_UNPAID_LIMIT_USD = 5;
+const CREDIT_LOSS_WINDOW_MS = 24 * 3600_000;
 
 // Persistence hooks for request rows; omitted in tests that do not need them.
 export type RequestRecorder = {
@@ -101,7 +112,7 @@ export type AppDeps = {
   takeVerifiedPayer?: (paymentSignature: string | undefined) => string | undefined;
   /** Metered requests that miss the quote cache (and so may probe the upstream) allowed per client IP per minute. */
   unpaidMeteredPerMinute?: number;
-  /** Enables the read-only `/api/*` dashboard routes. */
+  /** Enables the read-only `/api/*` dashboard routes. Required to sell compute credits (unpaid deliveries are read from it). */
   db?: Db;
   /** Mainnet Hedera fees paid by the agent account, for /api/summary. */
   gas?: GasByEnv;
@@ -558,19 +569,39 @@ export function createApp(deps: AppDeps): Express {
   // reservedAtomic covers purchases in flight; recentSpend covers settled ones the cached Base balance does not show yet.
   let reservedAtomic = 0n;
   const recentSpend: { atomic: bigint; at: number }[] = [];
-  // Signed payloads that reached the purchase step, whatever its outcome: one payload buys at most once.
+  // Hedera transaction ids that reached the purchase step, whatever its outcome: one signed transfer buys at most once.
   const usedPayments = new Map<string, number>();
+  // Payers with an order between its purchase step and both the end of the response and LibertAI's final outcome.
+  const busyPayers = new Set<string>();
   type CreditState = CreditLocals & {
     usdAtomic: bigint;
     release: () => void;
+    /** Marks the purchase started, after which only the handler releases the reservation; false if already released. */
+    startPurchase: () => boolean;
+    payer?: string;
     paid?: SignedPayment;
     bought?: CreditBuy;
   };
+  // Without a DB, unpaid deliveries cannot be read: every payer counts as blocked and the breaker as open.
+  const payerBlocked = (payer: string) => !deps.db || hasUnpaidDelivery(deps.db, CREDIT_NETWORK, payer);
+  const lossBreakerOpen = () =>
+    !deps.db || unpaidDeliveryUsdSince(deps.db, CREDIT_NETWORK, new Date(Date.now() - CREDIT_LOSS_WINDOW_MS).toISOString()) >= CREDIT_UNPAID_LIMIT_USD;
+  const PAYER_REFUSED = "compute credits are not available for this payer";
 
   const validateCredits: RequestHandler = async (req, res, next) => {
     const order = parseCreditOrder(req.body);
     if ("error" in order) {
       res.status(400).json({ error: order.error });
+      return;
+    }
+    if (lossBreakerOpen()) {
+      res.status(503).json({ error: "compute credits temporarily unavailable" });
+      return;
+    }
+    // Unverified here: a forged payer can only refuse itself. The handler checks again after verify.
+    const claimed = hederaPaymentOf(req.header("payment-signature"))?.payer;
+    if (claimed && payerBlocked(claimed)) {
+      res.status(403).json({ error: PAYER_REFUSED });
       return;
     }
     const usdAtomic = BigInt(Math.round(order.usd * USDC_ATOMIC_PER_USD));
@@ -587,18 +618,26 @@ export function createApp(deps: AppDeps): Express {
     }
     reservedAtomic += usdAtomic;
     let held = true;
+    let purchasing = false;
     const release = () => {
       if (!held) return;
       held = false;
       reservedAtomic -= usdAtomic;
     };
-    // Covers responses that never reach the handler (402, verify failure, client gone).
-    res.on("close", release);
+    // Covers responses that never reach the purchase (402, verify failure, client gone). Once purchasing, a client
+    // that leaves must not free the float LibertAI is spending: the handler's finally releases it.
+    res.on("close", () => {
+      if (!purchasing) release();
+    });
     const locals = res.locals as CreditState;
     locals.creditOrder = { address: getAddress(order.address), usd: order.usd };
     locals.requestId = randomUUID();
     locals.usdAtomic = usdAtomic;
     locals.release = release;
+    locals.startPurchase = () => {
+      if (held) purchasing = true;
+      return held;
+    };
     res.on("finish", () => {
       const bought = locals.bought;
       if (!bought) return;
@@ -614,7 +653,7 @@ export function createApp(deps: AppDeps): Express {
         log.error(
           `[compute] UNPAID delivery request=${locals.requestId}: ${usd} USD of credits went to ${address} (message ${bought.messageHash}, LibertAI tx ${bought.tx ?? "unknown"}) but the customer's payment did not settle (status ${res.statusCode})`,
         );
-        unpaidDelivery(locals.requestId, bought);
+        unpaidDelivery(locals.requestId, bought, locals.payer ?? "unknown");
         return;
       }
       const amountAtomic = locals.paid?.usdAtomic ?? 0n;
@@ -651,13 +690,13 @@ export function createApp(deps: AppDeps): Express {
       );
     }
   };
-  const unpaidDelivery = (requestId: string, bought: CreditBuy) =>
+  const unpaidDelivery = (requestId: string, bought: CreditBuy, payer: string) =>
     bookCreditLoss({
       requestId,
       costAtomic: bought.paidAtomic,
       ...(bought.payTo ? { payTo: bought.payTo } : {}),
       ...(bought.tx ? { tx: bought.tx } : {}),
-      note: `unpaid delivery: ${bought.messageHash}`,
+      note: unpaidDeliveryNote(bought.messageHash, payer),
     });
   const owedByLibertai = (requestId: string, err: unknown): boolean => {
     const p = paymentOf(err);
@@ -680,8 +719,13 @@ export function createApp(deps: AppDeps): Express {
     }
   }
 
-  // Rejects with CreditTimeoutError past the timeout; a later outcome of the purchase is only logged.
-  async function buyCreditsTimed(usd: number, address: string, requestId: string): Promise<{ out?: CreditBuy; err?: unknown; signed: boolean }> {
+  // Gives up with CreditTimeoutError past the timeout; `late` then settles once the purchase's own outcome is booked.
+  async function buyCreditsTimed(
+    usd: number,
+    address: string,
+    requestId: string,
+    payer: string,
+  ): Promise<{ out?: CreditBuy; err?: unknown; signed: boolean; late?: Promise<void> }> {
     const ceiling = BigInt(Math.round(usd * USDC_ATOMIC_PER_USD));
     const pf = (deps.creditsFetch ?? ((max: bigint) => paidFetch(cfg, { maxAtomic: max })))(ceiling);
     const abort = new AbortController();
@@ -700,18 +744,20 @@ export function createApp(deps: AppDeps): Express {
     try {
       return { out: await Promise.race([buy, timeout]), signed: true };
     } catch (err) {
+      const signed = pf.signedPayTo() !== undefined || paymentOf(err) !== undefined;
       if (err instanceof CreditTimeoutError) {
-        buy.then(
-          (late) => {
-            log.error(`[compute] request=${requestId} LibertAI answered after the timeout: credits ${late.messageHash} delivered to ${address} unpaid`);
-            unpaidDelivery(requestId, late);
+        const late = buy.then(
+          (bought) => {
+            log.error(`[compute] request=${requestId} LibertAI answered after the timeout: credits ${bought.messageHash} delivered to ${address} unpaid`);
+            unpaidDelivery(requestId, bought, payer);
           },
           (lateErr) => {
             if (owedByLibertai(requestId, lateErr)) log.error(`[compute] request=${requestId} LibertAI took our payment and failed after the timeout, owed by LibertAI`);
           },
         );
+        return { err, signed, late };
       }
-      return { err, signed: pf.signedPayTo() !== undefined || paymentOf(err) !== undefined };
+      return { err, signed };
     } finally {
       clearTimeout(timer);
     }
@@ -720,24 +766,49 @@ export function createApp(deps: AppDeps): Express {
   const sellCredits: RequestHandler = async (req, res) => {
     const locals = res.locals as CreditState;
     const { creditOrder, requestId, usdAtomic } = locals;
+    let late: Promise<void> | undefined;
+    let unlockPayer: (() => void) | undefined;
     try {
       const signature = req.header("payment-signature");
-      const key = paymentPayloadKey(signature);
-      if (!key) {
+      const hedera = hederaPaymentOf(signature);
+      if (!hedera) {
         res.status(400).json({ error: "unreadable payment signature" });
         return;
       }
+      const { txId, payer } = hedera;
       const now = Date.now();
       for (const [k, at] of usedPayments) if (now - at > CREDIT_USED_PAYMENT_TTL_MS) usedPayments.delete(k);
-      if (usedPayments.has(key)) {
-        log.warn(`[compute] request=${requestId} refused a payment already used for a credits purchase`);
+      if (usedPayments.has(txId)) {
+        log.warn(`[compute] request=${requestId} payer=${payer} refused Hedera tx ${txId}, already used for a credits purchase`);
         res.status(409).json({ error: "this payment was already used" });
         return;
       }
-      usedPayments.set(key, now);
+      if (payerBlocked(payer)) {
+        log.warn(`[compute] request=${requestId} refused payer ${payer}: unpaid delivery on record`);
+        res.status(403).json({ error: PAYER_REFUSED });
+        return;
+      }
+      if (busyPayers.has(payer)) {
+        res.status(409).json({ error: "a credits order from this payer is already in progress" });
+        return;
+      }
+      // The client left before the purchase and its reservation is gone: buy nothing.
+      if (!locals.startPurchase()) return;
+      usedPayments.set(txId, now);
+      busyPayers.add(payer);
+      // The payer stays busy until the response is closed (so an unpaid delivery is booked) and LibertAI's outcome is known.
+      let waiting = 2;
+      const unlock = () => {
+        if (--waiting === 0) busyPayers.delete(payer);
+      };
+      unlockPayer = unlock;
+      if (res.closed) unlock();
+      else res.on("close", unlock);
+      locals.payer = payer;
       locals.paid = signedPayment(signature);
-      const payer = verifiedPayer(signature) ?? "unknown";
-      const { out, err, signed } = await buyCreditsTimed(creditOrder.usd, creditOrder.address, requestId);
+      const bought = await buyCreditsTimed(creditOrder.usd, creditOrder.address, requestId, payer);
+      const { out, err, signed } = bought;
+      late = bought.late;
       // Any signed upstream payment may have settled: count it against the float until the balance shows it.
       if (signed) recentSpend.push({ atomic: usdAtomic, at: Date.now() });
       if (!out) {
@@ -767,6 +838,10 @@ export function createApp(deps: AppDeps): Express {
       });
     } finally {
       locals.release();
+      if (unlockPayer) {
+        if (late) void late.finally(unlockPayer);
+        else unlockPayer();
+      }
     }
   };
 

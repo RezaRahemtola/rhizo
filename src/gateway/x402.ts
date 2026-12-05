@@ -2,6 +2,7 @@ import { HTTPFacilitatorClient, x402ResourceServer, type FacilitatorClient, type
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { paymentMiddleware } from "@x402/express";
 import { bazaarResourceServerExtension, declareDiscoveryExtension } from "@x402/extensions/bazaar";
+import { inspectHederaTransaction, normalizeHederaAccountIdentifier } from "@x402/hedera";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import type { RequestHandler } from "express";
 import type { Config, Env } from "../config.js";
@@ -110,11 +111,23 @@ function payloadKey(payload: unknown): string {
   return JSON.stringify(payload ?? null);
 }
 
-/** Identity of the signed payment in a PAYMENT-SIGNATURE header (its payload), or undefined if it does not decode. */
-export function paymentPayloadKey(paymentSignatureHeader: string | undefined): string | undefined {
+/**
+ * The Hedera transfer signed in a PAYMENT-SIGNATURE header: its transaction id (fee payer + validStart, the same
+ * however the payload around it is encoded) and the one account it debits. Unverified until the payment middleware
+ * accepted it; undefined unless the payload holds exactly such a transfer.
+ */
+export function hederaPaymentOf(paymentSignatureHeader: string | undefined): { txId: string; payer: string } | undefined {
   if (!paymentSignatureHeader) return undefined;
   try {
-    return payloadKey(decodePaymentSignatureHeader(paymentSignatureHeader).payload);
+    const payload = decodePaymentSignatureHeader(paymentSignatureHeader).payload as { transaction?: unknown } | undefined;
+    if (typeof payload?.transaction !== "string") return undefined;
+    const tx = inspectHederaTransaction(payload.transaction);
+    if (tx.hasNonTransferOperations) return undefined;
+    const debited = new Set(
+      [...tx.hbarTransfers, ...Object.values(tx.tokenTransfers).flat()].filter((t) => BigInt(t.amount) < 0n).map((t) => normalizeHederaAccountIdentifier(t.accountId)),
+    );
+    if (debited.size !== 1) return undefined;
+    return { txId: tx.transactionId, payer: [...debited][0]! };
   } catch {
     return undefined;
   }

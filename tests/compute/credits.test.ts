@@ -1,5 +1,7 @@
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
+import { AccountId, Timestamp, TransactionId, TransferTransaction } from "@hiero-ledger/sdk";
+import type { AddressInfo } from "node:net";
 import request from "supertest";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,13 +76,15 @@ function fakeCreditsFetch(libertai: Libertai) {
 
 const RATE: HbarRate = { cents: 10n, hbars: 1n };
 
-async function setup(opts: { networks?: string; libertai?: Libertai; usdc?: string | null; timeoutMs?: number; baseBalance?: BaseBalanceReader } = {}) {
+async function setup(
+  opts: { networks?: string; libertai?: Libertai; usdc?: string | null; timeoutMs?: number; baseBalance?: BaseBalanceReader; db?: ReturnType<typeof openDb> } = {},
+) {
   const cfg = config(opts.networks ?? "mainnet");
   const f = { testnet: stubFacilitator("hedera:testnet"), mainnet: stubFacilitator("hedera:mainnet") };
   const hbar = { get: async () => RATE, peek: () => RATE };
   const payment = await buildPaymentMiddleware(cfg, f, undefined, hbar);
   payment.stop();
-  const db = openDb(":memory:");
+  const db = opts.db ?? openDb(":memory:");
   const settled: SettledPayment[] = [];
   const onSettled = vi.fn((e: SettledPayment) => {
     settled.push(e);
@@ -104,6 +108,7 @@ async function setup(opts: { networks?: string; libertai?: Libertai; usdc?: stri
   const credits = fakeCreditsFetch(opts.libertai ?? okLibertai);
   const app = createApp({
     cfg,
+    db,
     upstream: vi.fn(),
     payment,
     onSettled,
@@ -126,11 +131,37 @@ async function challenge(app: App, body: unknown) {
 }
 
 let nonce = 0;
-async function buy(app: App, body: { address: string; usd: number }, header?: string) {
+/** A frozen USDC transfer from payer to Rhizo's mainnet account, base64 like an x402 Hedera payload; validStart is unique per call. */
+function hederaTx(payer = "0.0.9"): string {
+  const tx = new TransferTransaction()
+    .setTransactionId(TransactionId.withValidStart(AccountId.fromString("0.0.7"), new Timestamp(1_700_000_000, nonce++)))
+    .setNodeAccountIds([new AccountId(3)])
+    .addTokenTransfer("0.0.456858", payer, -1_050_000)
+    .addTokenTransfer("0.0.456858", "0.0.5678", 1_050_000)
+    .freeze();
+  return Buffer.from(tx.toBytes()).toString("base64");
+}
+
+async function signature(app: App, body: { address: string; usd: number }, payload: object = { transaction: hederaTx() }) {
   const accepted = (await challenge(app, body))[0]!;
-  const sig = header ?? encodePaymentSignatureHeader({ x402Version: 2, accepted, payload: { transaction: `t${nonce++}` } } as never);
+  return encodePaymentSignatureHeader({ x402Version: 2, accepted, payload } as never);
+}
+
+async function buy(app: App, body: { address: string; usd: number }, payer?: string) {
+  const sig = await signature(app, body, { transaction: hederaTx(payer) });
   const res = await request(app).post("/compute/credits").set("payment-signature", sig).send(body);
   return { res, sig };
+}
+
+/** Starts a gated purchase; the returned promise settles once LibertAI answers after release(). */
+function gated() {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const libertai: Libertai = async (url, body) => {
+    await gate;
+    return okLibertai(url, body);
+  };
+  return { libertai, release };
 }
 
 const losses = (db: ReturnType<typeof openDb>) =>
@@ -271,8 +302,7 @@ describe("POST /compute/credits purchase", () => {
     };
     const { app, credits } = await setup({ libertai });
     const body = { address: MIXED, usd: 1 };
-    const accepted = (await challenge(app, body))[0]!;
-    const sig = encodePaymentSignatureHeader({ x402Version: 2, accepted, payload: { transaction: "same" } } as never);
+    const sig = await signature(app, body);
     const a = request(app).post("/compute/credits").set("payment-signature", sig).send(body).then((r) => r);
     await vi.waitFor(() => expect(credits.calls).toHaveLength(1));
     const b = await request(app).post("/compute/credits").set("payment-signature", sig).send(body);
@@ -377,7 +407,7 @@ describe("POST /compute/credits losses", () => {
     expect(sales(db)).toHaveLength(0);
     const rows = losses(db);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ note: "unpaid delivery: hash1", usd_value: -1, upstream_cost: "1.000000", upstream_link: "pending", counterparty: LIBERTAI_PAY_TO });
+    expect(rows[0]).toMatchObject({ note: "unpaid delivery: hash1 (payer 0.0.9)", usd_value: -1, upstream_cost: "1.000000", upstream_link: "pending", counterparty: LIBERTAI_PAY_TO });
     expect(summary(db, "mainnet").costsUsd).toBe(1);
     expect(pnlSeries(db, "mainnet", undefined, true).finalUsd).toBe(-1);
   });
@@ -390,7 +420,7 @@ describe("POST /compute/credits losses", () => {
     const { app, db, f } = await setup({ libertai, timeoutMs: 20 });
     expect((await buy(app, { address: MIXED, usd: 1 })).res.status).toBe(502);
     expect(f.mainnet.settle).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(losses(db)).toEqual([expect.objectContaining({ note: "unpaid delivery: hash1", usd_value: -1 })]));
+    await vi.waitFor(() => expect(losses(db)).toEqual([expect.objectContaining({ note: "unpaid delivery: hash1 (payer 0.0.9)", usd_value: -1 })]));
     expect(sales(db)).toHaveLength(0);
   });
 });
@@ -413,5 +443,118 @@ describe("POST /compute/credits stale Base balance", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("POST /compute/credits replay key", () => {
+  it("refuses a reformatted payload carrying the same Hedera transaction: one purchase", async () => {
+    const { app, f, credits } = await setup();
+    const body = { address: MIXED, usd: 1 };
+    const transaction = hederaTx();
+    const first = await request(app).post("/compute/credits").set("payment-signature", await signature(app, body, { transaction })).send(body);
+    expect(first.status).toBe(200);
+    const reformatted = await signature(app, body, { padding: "x", transaction });
+    const again = await request(app).post("/compute/credits").set("payment-signature", reformatted).send(body);
+    expect(again.status).toBe(409);
+    expect(again.body).toEqual({ error: "this payment was already used" });
+    expect(credits.calls).toHaveLength(1);
+    expect(f.mainnet.settle).toHaveBeenCalledOnce();
+  });
+
+  it("answers 400 without buying when the payload carries no decodable Hedera transaction", async () => {
+    const { app, f, credits } = await setup();
+    const body = { address: MIXED, usd: 1 };
+    const res = await request(app).post("/compute/credits").set("payment-signature", await signature(app, body, { transaction: "bm90IGEgdHg=" })).send(body);
+    expect(res.status).toBe(400);
+    expect(credits.calls).toHaveLength(0);
+    expect(f.mainnet.settle).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /compute/credits client disconnect", () => {
+  it("keeps the reservation of a purchase whose client left until LibertAI answers", async () => {
+    const { libertai, release } = gated();
+    const { app, credits } = await setup({ usdc: "4.5", libertai });
+    const body = { address: MIXED, usd: 2 };
+    const sig = await signature(app, body);
+    const server = app.listen(0);
+    const sockets: import("node:net").Socket[] = [];
+    server.on("connection", (s) => sockets.push(s));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const abort = new AbortController();
+      const a = fetch(`http://127.0.0.1:${port}/compute/credits`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "payment-signature": sig },
+        body: JSON.stringify(body),
+        signal: abort.signal,
+      }).catch(() => undefined);
+      await vi.waitFor(() => expect(credits.calls).toHaveLength(1));
+      abort.abort();
+      await a;
+      await vi.waitFor(() => expect(sockets.every((s) => s.destroyed)).toBe(true));
+      await new Promise((r) => setImmediate(r));
+      // 4.5 - 2 still reserved - 2 < 1
+      expect((await request(app).post("/compute/credits").send(body)).status).toBe(503);
+      release();
+      // 4.5 - 2 just spent - 1 >= 1 once the reservation is gone
+      await vi.waitFor(async () => expect((await request(app).post("/compute/credits").send({ address: MIXED, usd: 1 })).status).toBe(402));
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+});
+
+describe("POST /compute/credits unpaid payers", () => {
+  const body = { address: MIXED, usd: 1 };
+
+  it("refuses a payer with an unpaid delivery before verifying or buying, also after a restart over the same DB", async () => {
+    const first = await setup();
+    vi.mocked(first.f.mainnet.settle).mockResolvedValueOnce({ success: false, errorReason: "expired", transaction: "", network: "hedera:mainnet" } as never);
+    expect((await buy(first.app, body)).res.status).toBeGreaterThanOrEqual(400);
+    expect(first.credits.calls).toHaveLength(1);
+
+    const again = (await buy(first.app, body)).res;
+    expect(again.status).toBe(403);
+    expect(again.body).toEqual({ error: "compute credits are not available for this payer" });
+    expect(first.credits.calls).toHaveLength(1);
+
+    const restarted = await setup({ db: first.db });
+    const res = (await buy(restarted.app, body)).res;
+    expect(res.status).toBe(403);
+    expect(restarted.f.mainnet.verify).not.toHaveBeenCalled();
+    expect(restarted.credits.calls).toHaveLength(0);
+    expect((await buy(restarted.app, body, "0.0.10")).res.status).toBe(200);
+  });
+
+  it("answers 503 before any 402 once unpaid deliveries of the last 24 h reach $5", async () => {
+    const db = openDb(":memory:");
+    const loss = (usd: number, note: string) => recordUpstreamLoss(db, { env: "mainnet", requestId: "r", costAtomic: BigInt(Math.round(usd * 1e6)), note });
+    loss(4.99, "unpaid delivery: h1 (payer 0.0.1)");
+    loss(3, "owed by LibertAI: boom");
+    const old = loss(3, "unpaid delivery: h0 (payer 0.0.2)");
+    db.prepare(`UPDATE ledger_entries SET ts = ? WHERE id = ?`).run(new Date(Date.now() - 25 * 3600_000).toISOString(), old);
+    const { app } = await setup({ db });
+    expect((await request(app).post("/compute/credits").send(body)).status).toBe(402);
+    loss(0.01, "unpaid delivery: h2 (payer 0.0.3)");
+    const res = await request(app).post("/compute/credits").send(body);
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ error: "compute credits temporarily unavailable" });
+    expect(res.headers["payment-required"]).toBeUndefined();
+  });
+
+  it("refuses a second concurrent order from the same payer with 409 before buying", async () => {
+    const { libertai, release } = gated();
+    const { app, credits } = await setup({ libertai });
+    const a = buy(app, body);
+    await vi.waitFor(() => expect(credits.calls).toHaveLength(1));
+    const b = (await buy(app, body)).res;
+    expect(b.status).toBe(409);
+    expect(b.body).toEqual({ error: "a credits order from this payer is already in progress" });
+    expect(credits.calls).toHaveLength(1);
+    release();
+    expect((await a).res.status).toBe(200);
+    expect((await buy(app, body)).res.status).toBe(200);
   });
 });
