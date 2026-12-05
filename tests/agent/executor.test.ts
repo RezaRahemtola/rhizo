@@ -3,7 +3,7 @@ import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, getAddre
 import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
 import { createTreasuryExecutor, runBaseDefi, type BaseDefi, type HederaOps, type TreasuryDeps } from "../../src/agent/tools.js";
 import { lpBasisUsd } from "../../src/db/defi.js";
-import { longZero } from "../../src/treasury/mirror.js";
+import { longZero, MIRROR_BASE } from "../../src/treasury/mirror.js";
 import { ROUTER_V1_ABI, SAUCER_V1 } from "../../src/treasury/saucerswap-v1.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { insertEntry, listEntries } from "../../src/db/ledger.js";
@@ -159,9 +159,12 @@ describe("SaucerSwap V1 LP", () => {
   const RES_TINYBAR = 2_000_000_000_000n;
   const SUPPLY = 1_000_000_000n;
 
-  function lpSetup(o: { lpHeld?: bigint; price?: number; executeFails?: boolean } = {}) {
+  function lpSetup(o: { lpHeld?: bigint; price?: number; executeFails?: boolean; hbar?: number; env?: "mainnet" | "testnet"; urls?: string[] } = {}) {
+    const env = o.env ?? "mainnet";
+    const V1 = SAUCER_V1[env];
     const fetchImpl = (async (url: string, init?: RequestInit) => {
       const u = String(url);
+      o.urls?.push(u);
       const json = (b: unknown) => new Response(JSON.stringify(b));
       if (u.endsWith("/api/v1/contracts/call")) {
         const body = JSON.parse(String(init?.body));
@@ -180,7 +183,7 @@ describe("SaucerSwap V1 LP", () => {
         return json({ tokens: o.lpHeld === undefined ? [] : [{ token_id: V1.lpToken, balance: Number(o.lpHeld) }] });
       }
       if (u.includes("/api/v1/accounts/0.0.1")) {
-        return json({ evm_address: EVM, balance: { balance: 500 * 1e8, tokens: [{ token_id: V1.usdc, balance: 50_000_000 }] } });
+        return json({ evm_address: EVM, balance: { balance: (o.hbar ?? 500) * 1e8, tokens: [{ token_id: V1.usdc, balance: 50_000_000 }] } });
       }
       return new Response("{}", { status: 404 });
     }) as unknown as typeof fetch;
@@ -201,7 +204,7 @@ describe("SaucerSwap V1 LP", () => {
     };
     return createTreasuryExecutor({
       db,
-      env: "mainnet",
+      env,
       ops,
       account: "0.0.1",
       chainlink: async () => ({ price: o.price ?? 0.05, updatedAt: 0 }),
@@ -232,6 +235,24 @@ describe("SaucerSwap V1 LP", () => {
   it("lpAdd skips the association when the LP token is already associated", async () => {
     await lpSetup({ lpHeld: 0n })({ type: "saucerswap_add_liquidity", usd: 10, reason: "" }, { decisionId: 4 });
     expect(events.filter((e) => e.startsWith("associate"))).toEqual([]);
+  });
+
+  it("lpAdd keeps the HBAR reserve after association, approve and gas fees", async () => {
+    // 200 HBAR goes in; at 0.05 USD/HBAR: association ~1 HBAR, approve ~1.06 HBAR, gas ~0.52 HBAR.
+    const add = (o: { lpHeld?: bigint; hbar: number }) => lpSetup(o)({ type: "saucerswap_add_liquidity", usd: 10, reason: "" }, { decisionId: 1 });
+    await expect(add({ hbar: 206 })).rejects.toThrow(/reserve is 5 HBAR/);
+    await expect(add({ hbar: 207 })).rejects.toThrow(/reserve is 5 HBAR/);
+    await expect(add({ lpHeld: 0n, hbar: 206 })).rejects.toThrow(/reserve is 5 HBAR/);
+    expect(events).toEqual([]);
+    await add({ lpHeld: 0n, hbar: 207 });
+    expect(events.at(-1)).toMatch(/^execute:/);
+  });
+
+  it("lpAdd on testnet reads only the testnet mirror", async () => {
+    const urls: string[] = [];
+    await lpSetup({ env: "testnet", urls })({ type: "saucerswap_add_liquidity", usd: 10, reason: "" }, { decisionId: 1 });
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.every((u) => u.startsWith(MIRROR_BASE.testnet))).toBe(true);
   });
 
   it("lpAdd refuses when pair price deviates >2% from Chainlink", async () => {

@@ -85,6 +85,15 @@ export const DEFAULT_LIMITS: Limits = {
 
 /** Base USDC never put in Aave: the largest credit buy plus the float that credit sales never touch. */
 export const BASE_USDC_FLOOR_USD = CREDIT_MAX_USD + Number(CREDIT_FLOAT_FLOOR_ATOMIC) / 1e6;
+/**
+ * Base USDC kept above the floor by Aave deposits and withdraws, while the auto-withdraw fires only under the floor:
+ * without this gap, every sale after a deposit down to the floor would trigger a withdraw whose gas exceeds the yield.
+ */
+export const AAVE_BUFFER_USD = 2;
+
+/** Base USDC an Aave deposit leaves and a withdraw refills to: `aaveDepositRunwayDays` of spend, at least floor + buffer. */
+export const aaveKeepUsd = (spendPerDayUsd: number, l: Limits): number =>
+  Math.max(l.aaveDepositRunwayDays * spendPerDayUsd, BASE_USDC_FLOOR_USD + AAVE_BUFFER_USD);
 /** Smallest swap_usdc_to_eth. */
 const ETH_SWAP_MIN_USD = 0.1;
 const LP_YIELD_DAYS = 30;
@@ -237,8 +246,8 @@ function intervalCheck(s: AgentState, lastAt: string | null, intervalMs: number,
 const aaveFlagsCheck = (f: { active: boolean; frozen: boolean; paused: boolean }): ActionAllowance | undefined =>
   !f.active ? notAllowed("Aave USDC reserve is not active") : f.paused ? notAllowed("Aave USDC reserve is paused") : f.frozen ? notAllowed("Aave USDC reserve is frozen") : undefined;
 
-/** Base USDC to hold before supplying to / after withdrawing from Aave: `days` of spend, at least the floor. */
-const runwayTarget = (s: AgentState, days: number) => Math.max(days * s.baseSpendPerDayUsd, BASE_USDC_FLOOR_USD);
+/** Base USDC under which aave_withdraw is offered: `aaveWithdrawRunwayDays` of spend, at least the floor. */
+const withdrawBelowUsd = (s: AgentState, l: Limits) => Math.max(l.aaveWithdrawRunwayDays * s.baseSpendPerDayUsd, BASE_USDC_FLOOR_USD);
 
 /** USD aave_supply accepts right now: Base USDC above 90 days of spend, at most $50, at least the 30-day gas break-even. */
 export function allowedAaveDeposit(s: AgentState, l: Limits = DEFAULT_LIMITS): ActionAllowance {
@@ -249,8 +258,8 @@ export function allowedAaveDeposit(s: AgentState, l: Limits = DEFAULT_LIMITS): A
   if ("reason" in b) return b;
   const recent = intervalCheck(s, s.counters.lastAaveSupplyAt, l.aaveIntervalMs, "Aave supply");
   if (recent) return recent;
-  const target = runwayTarget(s, l.aaveDepositRunwayDays);
-  const targetWhat = `the $${fmt(target, 2)} kept on Base (max of ${l.aaveDepositRunwayDays} days of $${fmt(s.baseSpendPerDayUsd, 4)}/day spend and the $${BASE_USDC_FLOOR_USD} floor)`;
+  const target = aaveKeepUsd(s.baseSpendPerDayUsd, l);
+  const targetWhat = `the $${fmt(target, 2)} kept on Base (max of ${l.aaveDepositRunwayDays} days of $${fmt(s.baseSpendPerDayUsd, 4)}/day spend and the $${BASE_USDC_FLOOR_USD} floor + $${AAVE_BUFFER_USD} buffer)`;
   const room = floor2(b.usdc - target);
   if (room <= 0) return { reason: `Base USDC ${fmt(b.usdc, 2)} is not above ${targetWhat}`, verdict: "not needed" };
   const max = Math.min(l.aaveMaxDepositUsd, room);
@@ -271,13 +280,13 @@ export function allowedAaveWithdraw(s: AgentState, l: Limits = DEFAULT_LIMITS): 
   if (s.aave.valueUsd < 0.01) return { reason: "nothing supplied to Aave", verdict: "not needed" };
   const recent = intervalCheck(s, s.counters.lastAaveWithdrawAt, l.aaveIntervalMs, "Aave withdraw");
   if (recent) return recent;
-  const low = runwayTarget(s, l.aaveWithdrawRunwayDays);
+  const low = withdrawBelowUsd(s, l);
   if (b.usdc >= low) {
     return { reason: `Base USDC ${fmt(b.usdc, 2)} >= $${fmt(low, 2)} (${l.aaveWithdrawRunwayDays} days of spend, at least the $${BASE_USDC_FLOOR_USD} floor)`, verdict: "not needed" };
   }
-  const target = runwayTarget(s, l.aaveDepositRunwayDays);
+  const target = aaveKeepUsd(s.baseSpendPerDayUsd, l);
   const max = Math.min(ceil2(target - b.usdc), ceil2(s.aave.valueUsd));
-  return { min: 0.01, max, basis: `Base USDC ${fmt(b.usdc, 2)} < $${fmt(low, 2)}: back to $${fmt(target, 2)} (${l.aaveDepositRunwayDays} days of spend), capped by the $${fmt(s.aave.valueUsd, 2)} in Aave` };
+  return { min: 0.01, max, basis: `Base USDC ${fmt(b.usdc, 2)} < $${fmt(low, 2)}: back to $${fmt(target, 2)} (${l.aaveDepositRunwayDays} days of spend, at least the floor + $${AAVE_BUFFER_USD} buffer), capped by the $${fmt(s.aave.valueUsd, 2)} in Aave` };
 }
 
 /** USD swap_usdc_to_eth accepts right now: only while Base ETH is worth less than $0.25, $0.10 to min($1, Base USDC). */

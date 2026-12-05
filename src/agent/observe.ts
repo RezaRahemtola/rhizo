@@ -180,8 +180,11 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
   let aave: AgentState["aave"] = null;
   if (defi) {
     const valueUsd = Number(defi.position.aTokenAtomic) / 1e6;
-    const principalUsd = round6(aavePrincipalUsd(deps.db, deps.env));
-    // Realized interest plus what the aToken holds above the booked principal.
+    const booked = round6(aavePrincipalUsd(deps.db, deps.env));
+    // No booked principal with an aToken balance: the books lost the supplies (ephemeral DB), so the whole balance
+    // counts as principal and only realized interest as earned.
+    const principalUsd = booked <= 1e-6 && valueUsd > 0 ? valueUsd : booked;
+    // Realized interest plus what the aToken holds above the principal.
     const earnedUsd = round6(aaveYieldUsd(deps.db, deps.env) + valueUsd - principalUsd);
     aave = { principalUsd, valueUsd, earnedUsd, apr: defi.position.apr, flags: defi.position.flags };
   }

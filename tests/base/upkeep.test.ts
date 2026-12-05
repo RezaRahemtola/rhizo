@@ -64,10 +64,21 @@ describe("base upkeep", () => {
     expect(buyEth).not.toHaveBeenCalled();
   });
 
-  it("withdraws to the floor when there is no spend", async () => {
+  it("withdraws to the floor plus the buffer when there is no spend", async () => {
     const { upkeep, withdraw } = setup({ usdc: 4, aToken: 20, spend: 0 });
     await upkeep.tick();
-    expect(withdraw).toHaveBeenCalledExactlyOnceWith(2);
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(4);
+  });
+
+  it("small spend: a sale after a deposit triggers no withdraw; under the floor it refills to floor + buffer", async () => {
+    // spend 0.01/day: 90 d = 0.9 USD; a deposit leaves 8 USD on Base, a 0.05 USD sale cost takes it to 7.95.
+    const above = setup({ usdc: 7.95, aToken: 12, spend: 0.01 });
+    await above.upkeep.tick();
+    expect(above.withdraw).not.toHaveBeenCalled();
+    const below = setup({ usdc: 5.95, aToken: 12, spend: 0.01 });
+    await below.upkeep.tick();
+    expect(below.withdraw).toHaveBeenCalledOnce();
+    expect(below.world.usdc).toBeGreaterThanOrEqual(8);
   });
 
   it("withdraws the whole aToken balance when less than a cent would remain", async () => {
@@ -94,7 +105,7 @@ describe("base upkeep", () => {
     const { upkeep, withdraw, buyEth } = setup({ usdc: 6.5, eth: 0.05 / ETH_USD, aToken: 20, spend: 0 });
     await upkeep.tick();
     expect(buyEth).toHaveBeenCalledOnce();
-    expect(withdraw).toHaveBeenCalledExactlyOnceWith(0.5);
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(2.5);
   });
 
   it("buys no ETH within 24 h of the last auto top-up", async () => {

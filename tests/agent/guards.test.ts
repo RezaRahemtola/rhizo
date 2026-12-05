@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  AAVE_BUFFER_USD,
   allowedAaveDeposit,
   allowedAaveWithdraw,
   allowedBridgeToBase,
@@ -309,8 +310,8 @@ describe("Base DeFi and LP allowances", () => {
     expect(allowedAaveDeposit(state({ base: { usdc: 200, eth: 0.001 }, baseSpendPerDayUsd: 0.1, aave: aave() }))).toMatchObject({ max: 50 });
   });
 
-  it("no spend: deposit room = wallet - floor", () => {
-    expect(allowedAaveDeposit(state({ base: { usdc: 20, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: aave() }))).toMatchObject({ max: 14 });
+  it("no spend: deposit room = wallet - (floor + buffer)", () => {
+    expect(allowedAaveDeposit(state({ base: { usdc: 20, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: aave() }))).toMatchObject({ max: 12 });
     expect(verdict(allowedAaveDeposit(state({ base: { usdc: 5, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: aave() })))).toMatch(/^not needed: /);
   });
 
@@ -324,7 +325,7 @@ describe("Base DeFi and LP allowances", () => {
   it("one deposit per 24h", () => {
     const s = (h: number) => state({ base: { usdc: 20, eth: 0.001 }, aave: aave(), baseSpendPerDayUsd: 0, counters: counters({ lastAaveSupplyAt: hoursAgo(h) }) });
     expect(verdict(allowedAaveDeposit(s(23)))).toMatch(/^not allowed: .*24 h/);
-    expect(allowedAaveDeposit(s(25))).toMatchObject({ max: 14 });
+    expect(allowedAaveDeposit(s(25))).toMatchObject({ max: 12 });
   });
 
   it("paused/frozen reserve blocks deposit", () => {
@@ -344,8 +345,17 @@ describe("Base DeFi and LP allowances", () => {
     expect(verdict(allowedAaveWithdraw(s(10, 0)))).toMatch(/nothing supplied/);
     expect(verdict(allowedAaveWithdraw(s(10, 50, 23)))).toMatch(/^not allowed: .*24 h/);
     expect(allowedAaveWithdraw(s(10, 50, 25))).toMatchObject({ max: 8 });
-    // No spend: below the 6 USD floor, back to it.
-    expect(allowedAaveWithdraw(state({ base: { usdc: 2, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: aave() }))).toMatchObject({ max: 4 });
+    // No spend: below the 6 USD floor, back to floor + buffer.
+    expect(allowedAaveWithdraw(state({ base: { usdc: 2, eth: 0.001 }, baseSpendPerDayUsd: 0, aave: aave() }))).toMatchObject({ max: 6 });
+  });
+
+  it("small spend: deposit and withdraw keep floor + buffer on Base", () => {
+    expect(AAVE_BUFFER_USD).toBe(2);
+    // spend 0.01/day: 90 d = 0.9, below the 6 USD floor.
+    const dep = allowedAaveDeposit(state({ base: { usdc: 20, eth: 0.001 }, baseSpendPerDayUsd: 0.01, aave: aave() }));
+    expect(dep).toMatchObject({ max: 12 });
+    expect(verdict(allowedAaveWithdraw(state({ base: { usdc: 7.95, eth: 0.001 }, baseSpendPerDayUsd: 0.01, aave: aave() })))).toMatch(/^not needed: /);
+    expect(allowedAaveWithdraw(state({ base: { usdc: 5.9, eth: 0.001 }, baseSpendPerDayUsd: 0.01, aave: aave() }))).toMatchObject({ max: 2.1 });
   });
 
   it("the guard enforces the Aave ranges with the allowance in the message", () => {
@@ -469,9 +479,11 @@ describe("Base DeFi and LP state text and prompts", () => {
   });
 
   it("system prompts state the Base DeFi rules and the automatic upkeep", () => {
-    const upkeep = "below $6 Base USDC the system withdraws from Aave, and below $0.10 of ETH it buys ETH, without you";
+    const upkeep = "below $6 Base USDC the system withdraws from Aave back to the aave_supply level, and below $0.10 of ETH it buys ETH, without you";
     const main = systemPrompt(DEFAULT_LIMITS);
     expect(main).toContain(upkeep);
+    expect(main).toMatch(/aave_supply.*at least \$8 stays: the \$6 floor \+ \$2 buffer/);
+    expect(main).toMatch(/aave_withdraw.*back up to 90 days \(at least \$8\)/);
     expect(main).toMatch(/aave_supply.*at most \$50 per deposit/);
     expect(main).toMatch(/swap_usdc_to_eth.*less than \$0\.25.*at most \$1/);
     expect(main).toMatch(/saucerswap_add_liquidity.*at most \$20/);

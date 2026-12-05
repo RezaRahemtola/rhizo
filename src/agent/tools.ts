@@ -17,7 +17,7 @@ import { formatUsdc, insertEntry } from "../db/ledger.js";
 import { hashscanTx } from "../explorer.js";
 import { BRIDGE_GAS_HBAR, BRIDGE_PCT_FEE, bridgeCalldata, bridgeEconomics, ETA_BRIDGE, ETA_BRIDGE_ID } from "../treasury/bridge.js";
 import type { ChainlinkReader } from "../treasury/chainlink.js";
-import { longZero, mirrorCall, readAccount, type MirrorDeps } from "../treasury/mirror.js";
+import { longZero, MIRROR_BASE, mirrorCall, readAccount, type MirrorDeps } from "../treasury/mirror.js";
 import {
   decodeAmountOut,
   impliedHbarUsd,
@@ -31,6 +31,8 @@ import {
 import {
   addLiquidityCalldata,
   hbarForUsdc,
+  LP_ADD_GAS,
+  LP_ASSOCIATE_FEE_USD,
   LP_REMOVE_GAS_LIMIT,
   pairHbarUsd,
   readLpPosition,
@@ -41,6 +43,7 @@ import {
 } from "../treasury/saucerswap-v1.js";
 import type { Action } from "./actions.js";
 import type { Limits } from "./guards.js";
+import { DEFAULT_APPROVE_FEE_HBAR, DEFAULT_GAS_PRICE_TINYBAR } from "./fees.js";
 import { log as logger } from "../log.js";
 
 /** Runs an allowed action; resolves to a short outcome detail, throws on failure. */
@@ -150,9 +153,14 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
   const quote = deps.quote ?? ((dir, amt) => quoteExactIn(dir, amt, deps.mirror));
   const env = deps.env;
 
-  async function gasFor(sim: { from: string; to: string; data: string; value: number }, fallback = GAS_FALLBACK, max = GAS_MAX): Promise<number> {
+  async function gasFor(
+    sim: { from: string; to: string; data: string; value: number },
+    fallback = GAS_FALLBACK,
+    max = GAS_MAX,
+    mirror: MirrorDeps | undefined = deps.mirror,
+  ): Promise<number> {
     try {
-      const est = Number(hexToBigInt(await mirrorCall({ ...sim, estimate: true }, deps.mirror)));
+      const est = Number(hexToBigInt(await mirrorCall({ ...sim, estimate: true }, mirror)));
       if (est > 0) return Math.min(max, Math.ceil(est * GAS_HEADROOM));
     } catch {
       // keep the fallback limit
@@ -302,7 +310,7 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
   }
 
   const v1 = deps.saucerV1 ?? SAUCER_V1[env];
-  const v1Mirror = deps.mirror ?? {};
+  const v1Mirror: MirrorDeps = { ...deps.mirror, mirrorBase: deps.mirror?.mirrorBase ?? MIRROR_BASE[env] };
 
   async function lpAdd(usd: number, decisionId: number): Promise<string> {
     const usdcAtomic = BigInt(Math.round(usd * 1e6));
@@ -321,8 +329,10 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
     if (acct.usdcAtomic < usdcAtomic) throw new Error(`only ${formatUsdc(acct.usdcAtomic)} USDC on the account`);
     const tinybar = hbarForUsdc(usdcAtomic, pair);
     if (tinybar <= 0n) throw new Error("HBAR side rounds to 0");
-    if (acct.hbar - Number(tinybar) / 1e8 < deps.limits.minHbarReserve) {
-      throw new Error(`adding ${Number(tinybar) / 1e8} HBAR would leave ${(acct.hbar - Number(tinybar) / 1e8).toFixed(2)} HBAR, reserve is ${deps.limits.minHbarReserve} HBAR`);
+    const feeHbar = (pos.associated ? 0 : LP_ASSOCIATE_FEE_USD / cl.price) + DEFAULT_APPROVE_FEE_HBAR + (LP_ADD_GAS * GAS_HEADROOM * DEFAULT_GAS_PRICE_TINYBAR) / 1e8;
+    const left = acct.hbar - Number(tinybar) / 1e8 - feeHbar;
+    if (left < deps.limits.minHbarReserve) {
+      throw new Error(`adding ${Number(tinybar) / 1e8} HBAR + ~${feeHbar.toFixed(2)} HBAR fees would leave ${left.toFixed(2)} HBAR, reserve is ${deps.limits.minHbarReserve} HBAR`);
     }
     if (!pos.associated) await deps.ops.associateToken(v1.lpToken);
     const data = addLiquidityCalldata(env, {
@@ -338,7 +348,7 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
       usdcAtomic,
       async () => {
         await mirrorCall({ ...sim, gas: GAS_MAX }, v1Mirror);
-        const gas = await gasFor(sim);
+        const gas = await gasFor(sim, GAS_FALLBACK, GAS_MAX, v1Mirror);
         return deps.ops.contractExecute({ contractId: v1.router, gas, data, payableTinybar: tinybar });
       },
       v1.usdc,
@@ -384,7 +394,7 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
       lp,
       async () => {
         await mirrorCall({ ...sim, gas: LP_REMOVE_GAS_LIMIT }, v1Mirror);
-        const gas = await gasFor(sim, LP_REMOVE_GAS_LIMIT, LP_REMOVE_GAS_LIMIT);
+        const gas = await gasFor(sim, LP_REMOVE_GAS_LIMIT, LP_REMOVE_GAS_LIMIT, v1Mirror);
         return deps.ops.contractExecute({ contractId: v1.router, gas, data });
       },
       v1.lpToken,

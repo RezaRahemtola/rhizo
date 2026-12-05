@@ -169,7 +169,7 @@ describe("createAgentRuntime", () => {
       log: () => {},
     });
     await u.tick();
-    expect(calls).toEqual(["eth 1 auto=true", "withdraw 0.5 auto=true"]);
+    expect(calls).toEqual(["eth 1 auto=true", "withdraw 2.5 auto=true"]);
     expect(invalidate).toHaveBeenCalled();
   });
 

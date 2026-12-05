@@ -7,9 +7,19 @@ const DAY_MS = 86_400_000;
 const sumWhere = (db: Db, col: string, where: string, ...args: unknown[]): number =>
   (db.prepare(`SELECT COALESCE(SUM(${col}), 0) AS v FROM ledger_entries WHERE ${where}`).get(...args) as { v: number }).v;
 
-/** Net USDC supplied to Aave: supplies are negative transfers, withdrawn principal positive. */
+/** Ends the note of an Aave withdraw transfer booked while no principal was on the books; aavePrincipalUsd skips those rows. */
+export const AAVE_UNKNOWN_PRINCIPAL = "(unknown principal)";
+
+/** Net USDC supplied to Aave: supplies are negative transfers, withdrawn principal positive; unknown-principal withdraws excluded. */
 export function aavePrincipalUsd(db: Db, env: Env): number {
-  return -sumWhere(db, "CAST(amount AS REAL)", `env = ? AND kind = 'transfer' AND counterparty = ?`, env, AAVE_POOL);
+  return -sumWhere(
+    db,
+    "CAST(amount AS REAL)",
+    `env = ? AND kind = 'transfer' AND counterparty = ? AND (note IS NULL OR note NOT LIKE '%' || ?)`,
+    env,
+    AAVE_POOL,
+    AAVE_UNKNOWN_PRINCIPAL,
+  );
 }
 
 export function aaveYieldUsd(db: Db, env: Env): number {

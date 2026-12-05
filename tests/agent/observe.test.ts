@@ -226,6 +226,12 @@ describe("Base DeFi and LP observation", () => {
     expect(s.lp).toEqual({ lpAtomic: "100", usdc: 2, hbar: 40, valueUsd: 3.896, basisUsd: 3.9, pairHbarUsd: 0.05, associated: true });
   });
 
+  it("with no booked principal, shows the aToken value as principal and only realized interest as earned", async () => {
+    insertEntry(db, { ts: t(24), env: "mainnet", kind: "yield", chain: "base", asset: "USDC", amount: "0.05", usdValue: 0.05, counterparty: AAVE_POOL });
+    const s = await observe(deps({ readBaseDefi: baseDefi }));
+    expect(s.aave).toEqual({ principalUsd: 20.1, valueUsd: 20.1, earnedUsd: 0.05, apr: 0.029, flags });
+  });
+
   it("leaves Aave, ETH/USD, Base gas and LP null when their reads fail", async () => {
     const s = await observe(
       deps({

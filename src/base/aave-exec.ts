@@ -14,7 +14,7 @@ import {
 } from "viem";
 import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
-import { aavePrincipalUsd } from "../db/defi.js";
+import { AAVE_UNKNOWN_PRINCIPAL, aavePrincipalUsd } from "../db/defi.js";
 import { formatUsdc, insertEntry } from "../db/ledger.js";
 import { basescanTx } from "../explorer.js";
 import { log as logger } from "../log.js";
@@ -195,11 +195,13 @@ export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
     const w = await received(logs, before);
     if (w <= 0n) throw new Error(`withdraw tx ${hash} delivered ${formatUsdc(w)} USDC`);
 
-    // Principal <= 0 with an aToken balance means the books lost the supplies (ephemeral DB): all of w is principal.
+    // Principal <= 0 with an aToken balance means the books lost the supplies (ephemeral DB): all of w is principal,
+    // booked as an unknown-principal transfer that aavePrincipalUsd skips, so the books stay at 0 principal.
     const booked = BigInt(Math.round(aavePrincipalUsd(db, env) * 1e6));
     const p = booked < b ? booked : b;
+    const unknown = p <= 0n;
     let share: bigint;
-    if (p <= 0n) share = w;
+    if (unknown) share = w;
     else if (full) share = p;
     else {
       share = (p * w) / b;
@@ -221,7 +223,7 @@ export function createAaveExecutor(d: AaveExecutorDeps): AaveExecutor {
         decisionId: o.decisionId,
         note: `${note}: ${what}`,
       });
-    if (share !== 0n) row("transfer", share, "principal");
+    if (share !== 0n) row("transfer", share, unknown ? `principal ${AAVE_UNKNOWN_PRINCIPAL}` : "principal");
     if (interest > 0n) row("yield", interest, "interest");
     log(`withdrew ${formatUsdc(w)} USDC from Aave (principal ${formatUsdc(share)}, interest ${formatUsdc(interest)}): ${hash}`);
     return `withdrew ${formatUsdc(w)} USDC from Aave v3 (interest ${formatUsdc(interest)}), tx ${hash}`;

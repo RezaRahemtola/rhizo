@@ -1,4 +1,4 @@
-import { BASE_USDC_FLOOR_USD, type Limits } from "../agent/guards.js";
+import { aaveKeepUsd, BASE_USDC_FLOOR_USD, type Limits } from "../agent/guards.js";
 import { log as logger } from "../log.js";
 
 export type BaseUpkeepDeps = {
@@ -38,7 +38,7 @@ const GAS_WARN_EVERY_MS = 3600_000;
 /**
  * Keeps the Base wallet operable whether or not the agent runs: (1) buys ETH for gas when ETH is nearly gone, at most
  * once per `ethSwapIntervalMs`; (2) withdraws from Aave when wallet USDC is under BASE_USDC_FLOOR_USD, back to
- * `aaveDepositRunwayDays` of spend (at least the floor), with no daily limit. A failed move waits `failureBackoffMs`.
+ * `aaveKeepUsd` (at least the floor + AAVE_BUFFER_USD), with no daily limit. A failed move waits `failureBackoffMs`.
  */
 export function createBaseUpkeep(d: BaseUpkeepDeps): BaseUpkeep {
   const l = d.limits;
@@ -113,7 +113,7 @@ export function createBaseUpkeep(d: BaseUpkeepDeps): BaseUpkeep {
         say(`Aave auto-withdraw failed recently, retry after ${retryAt(withdrawFailedAt)}`);
         return out;
       }
-      const target = Math.max(l.aaveDepositRunwayDays * d.spendPerDayUsd(), BASE_USDC_FLOOR_USD);
+      const target = aaveKeepUsd(d.spendPerDayUsd(), l);
       const want = Math.ceil((target - usdc) * 1e6) / 1e6;
       const amount: number | "all" = aToken - want < DUST_USD ? "all" : want;
       try {

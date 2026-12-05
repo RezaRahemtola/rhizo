@@ -12,6 +12,7 @@ import {
   allowedLpRemove,
   allowedSwapHbarToUsdc,
   allowedSwapUsdcToHbar,
+  AAVE_BUFFER_USD,
   BASE_USDC_FLOOR_USD,
   DEFAULT_LIMITS,
   type Limits,
@@ -21,9 +22,10 @@ import type { AgentState } from "./state.js";
 const hours = (ms: number) => `${ms / 3600_000} h`;
 
 function baseDefiRules(l: Limits): string[] {
+  const keep = BASE_USDC_FLOOR_USD + AAVE_BUFFER_USD;
   return [
-    `- aave_supply: Aave v3 USDC on Base, only the Base USDC above ${l.aaveDepositRunwayDays} days of spend (at least $${BASE_USDC_FLOOR_USD} stays), at most $${l.aaveMaxDepositUsd} per deposit and one per ${hours(l.aaveIntervalMs)}, and only when ${l.aaveMinYieldDays} days of interest cover the round-trip gas;`,
-    `- aave_withdraw: only while Base USDC is below ${l.aaveWithdrawRunwayDays} days of spend (or the $${BASE_USDC_FLOOR_USD} floor), back up to ${l.aaveDepositRunwayDays} days, one per ${hours(l.aaveIntervalMs)};`,
+    `- aave_supply: Aave v3 USDC on Base, only the Base USDC above ${l.aaveDepositRunwayDays} days of spend (at least $${keep} stays: the $${BASE_USDC_FLOOR_USD} floor + $${AAVE_BUFFER_USD} buffer), at most $${l.aaveMaxDepositUsd} per deposit and one per ${hours(l.aaveIntervalMs)}, and only when ${l.aaveMinYieldDays} days of interest cover the round-trip gas;`,
+    `- aave_withdraw: only while Base USDC is below ${l.aaveWithdrawRunwayDays} days of spend (or the $${BASE_USDC_FLOOR_USD} floor), back up to ${l.aaveDepositRunwayDays} days (at least $${keep}), one per ${hours(l.aaveIntervalMs)};`,
     `- swap_usdc_to_eth: Base ETH pays Base gas; only while it is worth less than $${l.ethSwapBelowUsd}, at most $${l.ethSwapMaxUsd} and one per ${hours(l.ethSwapIntervalMs)}, Uniswap within ${l.maxPriceDeviation * 100}% of Chainlink ETH/USD; Base gas price at most ${l.maxBaseGasGwei} gwei for any Base action;`,
   ];
 }
@@ -35,7 +37,7 @@ function lpRules(l: Limits): string[] {
 }
 
 const upkeepNote = (l: Limits) =>
-  `Upkeep outside your control: below $${BASE_USDC_FLOOR_USD} Base USDC the system withdraws from Aave, and below $${l.ethAutoTopUpBelowUsd.toFixed(2)} of ETH it buys ETH, without you.`;
+  `Upkeep outside your control: below $${BASE_USDC_FLOOR_USD} Base USDC the system withdraws from Aave back to the aave_supply level, and below $${l.ethAutoTopUpBelowUsd.toFixed(2)} of ETH it buys ETH, without you.`;
 
 function testnetSystemPrompt(maxSteps: number): string {
   return [

@@ -24,6 +24,8 @@ export const SAUCER_V1: Record<Env, { router: string; usdc: string; whbar: strin
 };
 
 export const LP_ADD_GAS = 240_000;
+/** Hedera fee schedule price of a TokenAssociateTransaction, paid in HBAR at the network rate. */
+export const LP_ASSOCIATE_FEE_USD = 0.05;
 export const LP_REMOVE_GAS_LIMIT = 2_800_000;
 
 export const ROUTER_V1_ABI = parseAbi([

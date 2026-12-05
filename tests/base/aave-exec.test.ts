@@ -284,6 +284,17 @@ describe("aave withdraw", () => {
     expect(rows("yield")).toHaveLength(0);
   });
 
+  it("a withdraw with unknown principal leaves the booked principal at 0", async () => {
+    chain.aToken = 10_000_000n;
+    const ex = make();
+    await ex.withdraw(4);
+    expect(rows("transfer")[0]).toMatchObject({ amount: "4.000000", note: expect.stringMatching(/unknown principal/) });
+    expect(aavePrincipalUsd(db, "mainnet")).toBeCloseTo(0, 9);
+    expect(aaveYieldUsd(db, "mainnet")).toBe(0);
+    await ex.supply(2);
+    expect(aavePrincipalUsd(db, "mainnet")).toBe(2);
+  });
+
   it("a reverted withdraw throws and books no transfer or yield", async () => {
     const ex = make();
     await ex.supply(10);
