@@ -50,6 +50,8 @@ export function checkAction(a: Action, s: AgentState, l: Limits = DEFAULT_LIMITS
   switch (a.type) {
     case "hold":
       return { ok: true };
+    case "buy_compute_credits":
+      return no("buy_compute_credits is not wired yet");
     case "stake_hbar": {
       if (!Number.isInteger(a.nodeId) || !s.nodes.some((n) => n.nodeId === a.nodeId)) return no(`node ${a.nodeId} is not in the network node list`);
       if (!s.staking) return no("staking status unknown");

@@ -21,6 +21,8 @@ export type LoopDeps = {
   /** Records and publishes decisions but never executes them. */
   dryRun: boolean;
   limits?: Limits;
+  /** TEE beta agent: staking-only state text and prompt on mainnet. */
+  tee?: boolean;
   /** toolsFor(env) when absent. */
   tools?: ToolDef[];
   /** Model turns per cycle; DEFAULT_MAX_STEPS when absent. */
@@ -127,7 +129,7 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
   let text: string;
   try {
     state = await deps.observe();
-    text = stateText(state, limits);
+    text = stateText(state, limits, deps.tee);
   } catch (e) {
     text = `observation failed: ${errMsg(e)}`;
   }
@@ -145,7 +147,7 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
       actions = [{ type: "hold", reason: text }];
     } else {
       try {
-        const r = await deps.decide({ system: systemPrompt(limits, maxSteps, deps.env), state: prompt, tools: deps.tools ?? toolsFor(deps.env), history: [...history] });
+        const r = await deps.decide({ system: systemPrompt(limits, maxSteps, deps.tee ? "tee" : deps.env), state: prompt, tools: deps.tools ?? toolsFor(deps.tee ? "tee" : deps.env), history: [...history] });
         actions = r.actions.length > 0 ? r.actions : [{ type: "hold", reason: "no action returned" }];
         reasoning = r.reasoning;
         model = r.model;
@@ -220,7 +222,7 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
         note = `Re-observation failed (${errMsg(e)}): the state below is estimated from the previous one.\n`;
       }
     } else note = "Dry run: nothing was executed; the state below assumes the accepted actions ran.\n";
-    text = stateText(state, limits);
+    text = stateText(state, limits, deps.tee);
     prompt = `${resultsText(step, decisions)}\n\n${note}Updated state:\n${text}\n\n${stepLine(step + 1, maxSteps)}`;
   }
 

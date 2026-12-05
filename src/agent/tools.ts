@@ -262,6 +262,8 @@ export function createTreasuryExecutor(deps: TreasuryDeps): Executor {
         return swap("usdc_to_hbar", a.usdc, ctx.decisionId);
       case "bridge_to_base":
         return bridge(a.usdc, ctx.decisionId);
+      case "buy_compute_credits":
+        throw new Error("buy_compute_credits is only available in the TEE");
       case "hold":
         return "held";
     }

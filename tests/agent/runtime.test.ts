@@ -11,6 +11,7 @@ import { toolsFor } from "../../src/agent/actions.js";
 import { runCycle } from "../../src/agent/loop.js";
 import { stateText, systemPrompt } from "../../src/agent/prompt.js";
 import { createAgentRuntime } from "../../src/agent/runtime.js";
+import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
 import { loadConfig } from "../../src/config.js";
 import { listDecisions } from "../../src/db/decisions.js";
 import { openDb, type Db } from "../../src/db/index.js";
@@ -50,6 +51,32 @@ describe("createAgentRuntime", () => {
     const m = runtime("mainnet");
     expect(m.deps.env).toBe("mainnet");
     expect(toolsFor(m.deps.env).map((x) => x.name)).toEqual(["stake_hbar", "swap_hbar_to_usdc", "swap_usdc_to_hbar", "bridge_to_base", "hold"]);
+  });
+
+  it("tee runtime offers stake, compute credits and hold on mainnet; others never get buy_compute_credits", () => {
+    const tee = createAgentRuntime(
+      loadConfig({ ...base, TEE_MODE: "true", ENABLED_NETWORKS: "mainnet", ALEPH_CREDITS_OWNER: `0x${"cd".repeat(20)}` }),
+      db,
+      "mainnet",
+      { publish: async (id) => id, dryRun: true },
+    );
+    closers.push(tee.close);
+    expect(tee.deps.env).toBe("mainnet");
+    expect(tee.deps.tools!.map((t) => t.name)).toEqual(["stake_hbar", "buy_compute_credits", "hold"]);
+    expect(toolsFor("mainnet").map((t) => t.name)).not.toContain("buy_compute_credits");
+    expect(toolsFor("testnet").map((t) => t.name)).not.toContain("buy_compute_credits");
+    expect(systemPrompt(DEFAULT_LIMITS, 1, "tee")).toContain("buy_compute_credits");
+  });
+
+  it("tee executor rejects buy_compute_credits until wired", async () => {
+    const tee = createAgentRuntime(
+      loadConfig({ ...base, TEE_MODE: "true", ENABLED_NETWORKS: "mainnet", ALEPH_CREDITS_OWNER: `0x${"cd".repeat(20)}` }),
+      db,
+      "mainnet",
+      { publish: async (id) => id, dryRun: true },
+    );
+    closers.push(tee.close);
+    await expect(tee.deps.execute({ type: "buy_compute_credits", usd: 1, reason: "" }, { decisionId: 1 })).rejects.toThrow(/not wired yet/);
   });
 
   it("needs the network's account", () => {

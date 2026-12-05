@@ -78,7 +78,61 @@ export type RuntimeOpts = {
 
 /** Wires the treasury agent of one network; the agent's Base wallet pays mainnet's escalated reasoning. */
 export function createAgentRuntime(cfg: Config, db: Db, env: Env, opts: RuntimeOpts): AgentRuntime {
+  if (cfg.tee) return teeRuntime(cfg, db, opts);
   return env === "mainnet" ? mainnetRuntime(cfg, db, opts) : testnetRuntime(cfg, db, opts);
+}
+
+/** TEE beta on mainnet: staking and compute credits only, free models only; no swaps, bridge, pool or Base reads. */
+function teeRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
+  const env = "mainnet" as const;
+  const account = cfg.hedera.mainnet?.account;
+  if (!account) throw new Error("the agent needs HEDERA_MAINNET_ACCOUNT");
+  const limits = opts.limits ?? DEFAULT_LIMITS;
+  const chainlink = createChainlinkReader(hederaEvmClient());
+  const observeFn = () =>
+    observe({
+      db,
+      env,
+      account,
+      readAccount: () => readAccount(account, SAUCER.usdc),
+      readNodes: () => readNodes(),
+      readStakeNetwork: () => readStakeNetwork(),
+      readLastReward: () => readLastReward(account),
+      readStakeChangeFee: () => readStakeChangeFeeHbar(account),
+      chainlink,
+      gasUsd24h: () => gasUsdSince(opts.gas, Date.now() - 24 * 3600_000),
+    });
+  const completions = new Map<string, CompleteFn>();
+  const freeComplete = (model: string): CompleteFn => (body) => {
+    let c = completions.get(model);
+    if (!c) completions.set(model, (c = gatewayInference(cfg, model, { freeOnly: true })));
+    return c(body);
+  };
+  const client = hederaClient(env, account, cfg.agentKey);
+  const ops = sdkOps(client, account);
+  const execute: Executor = async (a) => {
+    if (a.type === "hold") return "held";
+    if (a.type === "buy_compute_credits") throw new Error("buy_compute_credits is not wired yet");
+    if (a.type !== "stake_hbar") throw new Error(`${a.type} is not available in the TEE`);
+    const txId = await ops.stake(a.nodeId);
+    console.log(`[agent] staked ${account} to node ${a.nodeId} (tee): ${txId}`);
+    return `staked to node ${a.nodeId}, tx ${txId}`;
+  };
+  const deps: LoopDeps = {
+    db,
+    env,
+    tee: true,
+    observe: observeFn,
+    decide: (input) =>
+      decideWithFallback(input, cfg.agentModels, (model, i) => decide(i, { complete: freeComplete(model), model, db, env })),
+    publish: opts.publish,
+    execute,
+    dryRun: opts.dryRun ?? cfg.agent.dryRun,
+    limits,
+    tools: toolsFor("tee"),
+    maxSteps: cfg.agent.maxSteps,
+  };
+  return { deps, observe: observeFn, close: () => client.close() };
 }
 
 /**

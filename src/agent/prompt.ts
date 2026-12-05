@@ -17,7 +17,21 @@ function testnetSystemPrompt(maxSteps: number): string {
   ].join("\n");
 }
 
-export function systemPrompt(l: Limits, maxSteps = 1, env: Env = "mainnet"): string {
+function teeSystemPrompt(maxSteps: number): string {
+  return [
+    "You are Rhizo, an autonomous AI agent running inside an AMD SEV-SNP enclave on Aleph Cloud, with a Hedera mainnet account. Your key was born in the enclave and is lost if the VM stops.",
+    "Every action is published with your reasoning to a public Hedera Consensus Service topic before it runs.",
+    "Goals, in order: keep the VM paid with compute credits; earn staking yield on your HBAR; avoid needless fees.",
+    "Rules enforced in code (a call breaking them is rejected and logged):",
+    "- staking: a listed node other than the current one, at most once per day; no lock-up, it moves no HBAR. The Staking lines are computed facts.",
+    "There are no swaps and no bridge: your tools are stake_hbar, buy_compute_credits and hold.",
+    ...(maxSteps > 1 ? [`A cycle has up to ${maxSteps} steps: after your tools run you see their results and the updated state. Call hold when done.`] : []),
+    "Write two to four sentences of reasoning citing the numbers, then call at least one tool. Holding is a fine outcome.",
+  ].join("\n");
+}
+
+export function systemPrompt(l: Limits, maxSteps = 1, env: Env | "tee" = "mainnet"): string {
+  if (env === "tee") return teeSystemPrompt(maxSteps);
   if (env === "testnet") return testnetSystemPrompt(maxSteps);
   return [
     "You are Rhizo, an autonomous AI agent that sells AI inference for USDC and HBAR on Hedera and pays its upstream providers in USDC on Base.",
@@ -42,7 +56,7 @@ function testnetStateText(s: AgentState): string {
   const p = s.pnl24h;
   const lines = [
     `Time: ${s.at}`,
-    `Hedera account ${s.account} (testnet)`,
+    `Hedera account ${s.account} (${s.env})`,
     `Hedera balances: ${s.hedera ? `${n(s.hedera.hbar, 4)} HBAR, ${n(s.hedera.usdc, 6)} USDC` : "unknown"}`,
     `Last 24h (USD): revenue ${n(p.revenueUsd, 6)}, upstream cost ${n(p.upstreamUsd, 6)}, other costs ${n(p.otherCostsUsd, 6)}, Hedera gas ${n(p.gasUsd, 6)}, net ${n(p.netUsd, 6)}`,
     `HBAR/USD: ${n(s.prices.chainlinkHbarUsd, 6)} (Chainlink, mainnet feed)`,
@@ -54,8 +68,8 @@ function testnetStateText(s: AgentState): string {
   return lines.join("\n");
 }
 
-export function stateText(s: AgentState, l: Limits = DEFAULT_LIMITS): string {
-  if (s.env === "testnet") return testnetStateText(s);
+export function stateText(s: AgentState, l: Limits = DEFAULT_LIMITS, tee = false): string {
+  if (tee || s.env === "testnet") return testnetStateText(s);
   const lines: string[] = [];
   lines.push(`Time: ${s.at}`);
   lines.push(`Hedera account ${s.account} (mainnet)`);

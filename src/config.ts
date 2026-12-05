@@ -31,6 +31,8 @@ export type Config = {
   ownerAddresses: string[];
   /** Raw CAPITAL_ENTRIES JSON; validated at boot by recordCapitalEntries, never here. */
   capitalEntries?: string;
+  /** Set when running inside the TEE beta enclave (TEE_MODE=true). */
+  tee?: { alephOwner: `0x${string}`; alephApiBase: string; creditsUrl: string };
   hcs: {
     testnet?: { ledgerTopic: string; decisionsTopic: string };
     mainnet?: { ledgerTopic: string; decisionsTopic: string };
@@ -72,6 +74,10 @@ const schema = z.object({
   AGENT_UAID: optional,
   OWNER_ADDRESSES: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
   CAPITAL_ENTRIES: optional,
+  TEE_MODE: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["true", "false"]).default("false")),
+  ALEPH_CREDITS_OWNER: optional,
+  ALEPH_API_BASE: withDefault("https://api2.aleph.im"),
+  LIBERTAI_CREDITS_URL: withDefault("https://api.libertai.io/libertai/aleph-credits"),
   HEDERA_TESTNET_ACCOUNT: optional,
   HEDERA_MAINNET_ACCOUNT: optional,
   HCS_TESTNET_LEDGER_TOPIC: optional,
@@ -100,6 +106,17 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     hcs.mainnet = { ledgerTopic: e.HCS_MAINNET_LEDGER_TOPIC, decisionsTopic: e.HCS_MAINNET_DECISIONS_TOPIC };
   }
 
+  let tee: Config["tee"];
+  if (e.TEE_MODE === "true") {
+    if (!e.ALEPH_CREDITS_OWNER || !/^0x[0-9a-fA-F]{40}$/.test(e.ALEPH_CREDITS_OWNER)) {
+      throw new Error("Invalid configuration: TEE_MODE=true requires ALEPH_CREDITS_OWNER (0x-prefixed 20-byte address)");
+    }
+    if (e.ENABLED_NETWORKS.length !== 1 || e.ENABLED_NETWORKS[0] !== "mainnet") {
+      throw new Error("Invalid configuration: TEE_MODE=true requires ENABLED_NETWORKS=mainnet");
+    }
+    tee = { alephOwner: e.ALEPH_CREDITS_OWNER as `0x${string}`, alephApiBase: e.ALEPH_API_BASE, creditsUrl: e.LIBERTAI_CREDITS_URL };
+  }
+
   return {
     port: e.PORT,
     trustProxyHops: e.TRUST_PROXY_HOPS,
@@ -120,6 +137,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     agentUaid: e.AGENT_UAID,
     ownerAddresses: e.OWNER_ADDRESSES.split(",").map((a) => a.trim()).filter(Boolean),
     capitalEntries: e.CAPITAL_ENTRIES,
+    tee,
     hcs,
   };
 }

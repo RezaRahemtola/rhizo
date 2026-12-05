@@ -6,6 +6,7 @@ export type Action =
   | { type: "swap_hbar_to_usdc"; hbar: number; reason: string }
   | { type: "swap_usdc_to_hbar"; usdc: number; reason: string }
   | { type: "bridge_to_base"; usdc: number; reason: string }
+  | { type: "buy_compute_credits"; usd: number; reason: string }
   | { type: "hold"; reason: string };
 
 export type ToolDef = {
@@ -23,10 +24,22 @@ export const ACTION_ARGS = {
   swap_hbar_to_usdc: z.object({ hbar: num, reason }),
   swap_usdc_to_hbar: z.object({ usdc: num, reason }),
   bridge_to_base: z.object({ usdc: num, reason }),
+  buy_compute_credits: z.object({ usd: num, reason }),
   hold: z.object({ reason: z.string() }),
 } satisfies Record<Action["type"], z.ZodType>;
 
 const reasonProp = { type: "string", description: "One or two sentences: why, citing the numbers from the state." };
+
+const BUY_COMPUTE_CREDITS: ToolDef = {
+  name: "buy_compute_credits",
+  description:
+    "Buy Aleph compute credits for the TEE that runs you, paid in USDC on Base. Credits pay your VM by the hour; at zero the VM stops and you lose your key and funds.",
+  parameters: {
+    type: "object",
+    properties: { usd: { type: "number", description: "USD of credits to buy." }, reason: reasonProp },
+    required: ["usd", "reason"],
+  },
+};
 
 export const TOOL_DEFS: ToolDef[] = [
   {
@@ -77,7 +90,11 @@ export const TOOL_DEFS: ToolDef[] = [
 /** Testnet has no SaucerSwap pool for its USDC and no bridge: the agent only stakes there. */
 export const STAKING_TOOL_DEFS: ToolDef[] = TOOL_DEFS.filter((t) => t.name === "stake_hbar" || t.name === "hold");
 
-export const toolsFor = (env: Env): ToolDef[] => (env === "mainnet" ? TOOL_DEFS : STAKING_TOOL_DEFS);
+/** The TEE agent stakes, keeps its own VM paid and holds; it never swaps or bridges. */
+export const TEE_TOOL_DEFS: ToolDef[] = [STAKING_TOOL_DEFS[0]!, BUY_COMPUTE_CREDITS, STAKING_TOOL_DEFS[1]!];
+
+export const toolsFor = (env: Env | "tee"): ToolDef[] =>
+  env === "tee" ? TEE_TOOL_DEFS : env === "mainnet" ? TOOL_DEFS : STAKING_TOOL_DEFS;
 
 /** Offered to the free first pass only; never an action. */
 export const ESCALATE_TOOL: ToolDef = {
