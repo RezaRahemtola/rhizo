@@ -110,6 +110,7 @@ export type LedgerKind =
   | "refund"
   | "upstream_cost"
   | "agent_inference_cost"
+  | "compute_cost"
   | "hedera_fee"
   | "trade_open"
   | "trade_close"

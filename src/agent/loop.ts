@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { insertDecision, lastCycleStart, updateDecisionOutcome } from "../db/decisions.js";
+import { CREDITS_PER_USD } from "../tee/credits.js";
 import { BRIDGE_PCT_FEE } from "../treasury/bridge.js";
 import { toolsFor, type Action, type ToolDef } from "./actions.js";
 import { checkAction, DEFAULT_LIMITS, type GuardResult, type Limits } from "./guards.js";
@@ -21,7 +22,7 @@ export type LoopDeps = {
   /** Records and publishes decisions but never executes them. */
   dryRun: boolean;
   limits?: Limits;
-  /** TEE beta agent: staking-only state text and prompt on mainnet. */
+  /** TEE beta agent on mainnet: its own prompt and state text, staking and compute credits only. */
   tee?: boolean;
   /** toolsFor(env) when absent. */
   tools?: ToolDef[];
@@ -96,6 +97,13 @@ function applyToState(s: AgentState, a: Action, now: number): void {
     s.bridgeInFlightUsdc += a.usdc * (1 - BRIDGE_PCT_FEE);
     if (s.base?.usdc != null && s.avgDailyBaseSpendUsd > 0) {
       s.baseRunwayDays = Math.round(((s.base.usdc + s.bridgeInFlightUsdc) / s.avgDailyBaseSpendUsd) * 10) / 10;
+    }
+  } else if (a.type === "buy_compute_credits") {
+    s.counters.creditBuysToday++;
+    if (s.base?.usdc != null) s.base.usdc -= a.usd;
+    if (s.compute) {
+      s.compute.credits += a.usd * CREDITS_PER_USD;
+      if (s.compute.costPerHour > 0) s.compute.runwayDays = s.compute.credits / (s.compute.costPerHour * 24);
     }
   }
 }
@@ -202,6 +210,8 @@ export async function runCycle(deps: LoopDeps): Promise<CycleReport> {
           if (state) applyToState(state, action, now());
         } catch (e) {
           outcome = `failed: ${errMsg(e)}`;
+          // The payment may have settled before the failure: the buy still counts against the daily cap.
+          if (state && action.type === "buy_compute_credits") state.counters.creditBuysToday++;
         }
       }
       updateDecisionOutcome(deps.db, id, outcome!, guardResult);

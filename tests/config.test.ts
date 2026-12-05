@@ -79,31 +79,31 @@ describe("TRUST_PROXY_HOPS", () => {
     expect(loadConfig({ ...base, TRUST_PROXY_HOPS: "1" }).trustProxyHops).toBe(1);
     expect(() => loadConfig({ ...base, TRUST_PROXY_HOPS: "-1" })).toThrow();
   });
+});
 
-  describe("TEE_MODE", () => {
-    const OWNER = `0x${"cd".repeat(20)}`;
-    const tee = { AGENT_PRIVATE_KEY: KEY, TEE_MODE: "true", ENABLED_NETWORKS: "mainnet", ALEPH_CREDITS_OWNER: OWNER };
+describe("TEE_MODE", () => {
+  const OWNER = `0x${"cd".repeat(20)}`;
+  const tee = { AGENT_PRIVATE_KEY: KEY, TEE_MODE: "true", ENABLED_NETWORKS: "mainnet", ALEPH_CREDITS_OWNER: OWNER };
 
-    it("is off by default", () => {
-      expect(loadConfig({ AGENT_PRIVATE_KEY: KEY }).tee).toBeUndefined();
-    });
+  it("is off by default", () => {
+    expect(loadConfig({ AGENT_PRIVATE_KEY: KEY }).tee).toBeUndefined();
+  });
 
-    it("requires ALEPH_CREDITS_OWNER", () => {
-      expect(() => loadConfig({ ...tee, ALEPH_CREDITS_OWNER: "" })).toThrow(/ALEPH_CREDITS_OWNER/);
-      expect(() => loadConfig({ ...tee, ALEPH_CREDITS_OWNER: "0x1234" })).toThrow(/ALEPH_CREDITS_OWNER/);
-    });
+  it("requires ALEPH_CREDITS_OWNER", () => {
+    expect(() => loadConfig({ ...tee, ALEPH_CREDITS_OWNER: "" })).toThrow(/ALEPH_CREDITS_OWNER/);
+    expect(() => loadConfig({ ...tee, ALEPH_CREDITS_OWNER: "0x1234" })).toThrow(/ALEPH_CREDITS_OWNER/);
+  });
 
-    it("requires ENABLED_NETWORKS=mainnet", () => {
-      expect(() => loadConfig({ ...tee, ENABLED_NETWORKS: "testnet,mainnet" })).toThrow(/ENABLED_NETWORKS/);
-      expect(() => loadConfig({ ...tee, ENABLED_NETWORKS: "testnet" })).toThrow(/ENABLED_NETWORKS/);
-    });
+  it("requires ENABLED_NETWORKS=mainnet", () => {
+    expect(() => loadConfig({ ...tee, ENABLED_NETWORKS: "testnet,mainnet" })).toThrow(/ENABLED_NETWORKS/);
+    expect(() => loadConfig({ ...tee, ENABLED_NETWORKS: "testnet" })).toThrow(/ENABLED_NETWORKS/);
+  });
 
-    it("parses the tee section with defaults", () => {
-      expect(loadConfig(tee).tee).toEqual({
-        alephOwner: OWNER,
-        alephApiBase: "https://api2.aleph.im",
-        creditsUrl: "https://api.libertai.io/libertai/aleph-credits",
-      });
+  it("parses the tee section with defaults", () => {
+    expect(loadConfig(tee).tee).toEqual({
+      alephOwner: OWNER,
+      alephApiBase: "https://api2.aleph.im",
+      creditsUrl: "https://api.libertai.io/libertai/aleph-credits",
     });
   });
 });

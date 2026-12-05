@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { observe, type ObserveDeps } from "../../src/agent/observe.js";
-import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
+import { checkAction, DEFAULT_LIMITS } from "../../src/agent/guards.js";
 import { stateText, systemPrompt } from "../../src/agent/prompt.js";
 import { cachedAsync } from "../../src/agent/runtime.js";
 import { fees } from "./fixtures.js";
@@ -106,6 +106,40 @@ describe("observe", () => {
     expect((await observe(deps())).counters.bridgesToday).toBe(1);
   });
 
+  it("counts today's executed and failed credit buys", async () => {
+    insertDecision(db, { cycleId: "c", ts: new Date(NOW - 3600_000).toISOString(), env: "mainnet", action: "buy_compute_credits", outcome: "executed: x" });
+    insertDecision(db, { cycleId: "c", ts: new Date(NOW - 13 * 3600_000).toISOString(), env: "mainnet", action: "buy_compute_credits", outcome: "executed: y" });
+    insertDecision(db, { cycleId: "c", ts: new Date(NOW - 3600_000).toISOString(), env: "mainnet", action: "buy_compute_credits", outcome: "rejected by guard" });
+    expect((await observe(deps())).counters.creditBuysToday).toBe(1);
+    insertDecision(db, { cycleId: "c", ts: new Date(NOW - 3600_000).toISOString(), env: "mainnet", action: "buy_compute_credits", outcome: "failed: credits endpoint answered 500" });
+    const s = await observe(deps({ readCompute: async () => ({ credits: 3_000_000, costPerHour: 41_666, runwayDays: 3 }), readBase: async () => ({ usdc: "10", eth: null }) }));
+    expect(s.counters.creditBuysToday).toBe(2);
+    expect(checkAction({ type: "buy_compute_credits", usd: 2, reason: "" }, s, DEFAULT_LIMITS, NOW)).toMatchObject({ ok: false, reason: expect.stringMatching(/credit buy today/) });
+  });
+
+  it("reads compute credits where wired, and shows them in the tee state text", async () => {
+    expect((await observe(deps())).compute).toBeNull();
+    const s = await observe(deps({ readCompute: async () => ({ credits: 20_000_000, costPerHour: 57_000, runwayDays: 14.6 }) }));
+    expect(s.compute).toEqual({ credits: 20_000_000, costPerHour: 57_000, runwayDays: 14.6 });
+    const text = stateText(s, DEFAULT_LIMITS, true);
+    expect(text).toMatch(/Compute \(Aleph credits\): balance \$20, cost \$1\.368\/day, runway 14\.6 days/);
+    expect(text).toMatch(/Base balances: 3 USDC/);
+    expect(text).toMatch(/Today: 0 credit buys executed/);
+  });
+
+  it("shows compute as unknown when the Aleph read fails", async () => {
+    const s = await observe(
+      deps({
+        readCompute: async () => {
+          throw new Error("aleph down");
+        },
+      }),
+    );
+    expect(s.compute).toBeNull();
+    expect(s.errors.join()).toMatch(/aleph compute: aleph down/);
+    expect(stateText(s, DEFAULT_LIMITS, true)).toMatch(/Compute \(Aleph credits\): unknown/);
+  });
+
   it("caches a successful async read for its ttl only", async () => {
     let t = 0;
     let n = 0;
@@ -156,7 +190,7 @@ describe("per-network counters", () => {
     insertEntry(db, { ts: t, env: "mainnet", kind: "revenue", chain: "hedera", asset: "USDC", amount: "1", usdValue: 1 });
     const s = await observe(deps({ env: "testnet", readPool: undefined, readBase: undefined, quoteBridgeFee: undefined }));
     expect(s.env).toBe("testnet");
-    expect(s.counters).toEqual({ swapsToday: 0, bridgesToday: 0, lastStakeAt: null });
+    expect(s.counters).toEqual({ swapsToday: 0, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: null });
     expect(s.pnl24h.revenueUsd).toBe(0);
     expect(s.bridge).toBeNull();
     expect(s.prices.saucerHbarUsd).toBeNull();

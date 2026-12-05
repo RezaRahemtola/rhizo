@@ -71,8 +71,9 @@ function baseClient(cfg: Cfg, schemes: readonly PayScheme[]): x402Client {
 }
 
 // Only `exact` (EIP-3009) is offered here: it needs no prior approval.
-export function paidFetch(cfg: Cfg): PaidFetch {
+export function paidFetch(cfg: Cfg, opts: { maxAtomic?: bigint } = {}): PaidFetch {
   let last: Payment | undefined;
+  let overCeiling: bigint | undefined;
   const client = baseClient(cfg, ["exact"]).onPaymentResponse(async ({ requirements, settleResponse }) => {
     if (settleResponse && !settleResponse.success) return;
     last = {
@@ -80,11 +81,26 @@ export function paidFetch(cfg: Cfg): PaidFetch {
       transaction: settleResponse?.transaction || undefined,
     };
   });
+  const max = opts.maxAtomic;
+  if (max !== undefined) {
+    // The library caps each payment at $1 by default; under an explicit ceiling this policy is the only cap.
+    client.setSpendControls({ maxAmountPerPayment: false }).registerPolicy((_v, reqs) => {
+      const within = reqs.filter((r) => BigInt(r.amount) <= max);
+      if (within.length === 0) overCeiling = reqs.reduce((m, r) => (BigInt(r.amount) < m ? BigInt(r.amount) : m), BigInt(reqs[0]!.amount));
+      return within;
+    });
+  }
 
   const wrapped = wrapFetchWithPayment(fetch, client);
   const pay = (async (input, init) => {
     last = undefined;
-    return wrapped(input, init);
+    overCeiling = undefined;
+    try {
+      return await wrapped(input, init);
+    } catch (err) {
+      if (overCeiling !== undefined) throw new PriceCeilingError(overCeiling, max!);
+      throw err;
+    }
   }) as PaidFetch;
   pay.takePayment = () => {
     const p = last;

@@ -1,5 +1,6 @@
 import { BRIDGE_PCT_FEE, bridgeEconomics } from "../treasury/bridge.js";
 import type { Action } from "./actions.js";
+import { CREDIT_MIN_USD } from "../tee/credits.js";
 import type { AgentState } from "./state.js";
 
 export type Limits = {
@@ -17,6 +18,11 @@ export type Limits = {
   /** Largest estimated swap fee / swap value; waived for USDC -> HBAR while HBAR is below the reserve. */
   maxSwapGasShare: number;
   maxBridgesPerDay: number;
+  maxCreditBuyUsd: number;
+  maxCreditBuysPerDay: number;
+  /** Credits are bought only while compute runway is below this. */
+  creditRunwayDaysToBuy: number;
+  minBaseUsdcAfterBuy: number;
 };
 
 export const DEFAULT_LIMITS: Limits = {
@@ -30,6 +36,10 @@ export const DEFAULT_LIMITS: Limits = {
   baseRunwayDaysForBridge: 3,
   maxSwapGasShare: 0.02,
   maxBridgesPerDay: 1,
+  maxCreditBuyUsd: 5,
+  maxCreditBuysPerDay: 1,
+  creditRunwayDaysToBuy: 7,
+  minBaseUsdcAfterBuy: 1,
 };
 
 export type GuardResult = { ok: true } | { ok: false; reason: string };
@@ -50,8 +60,22 @@ export function checkAction(a: Action, s: AgentState, l: Limits = DEFAULT_LIMITS
   switch (a.type) {
     case "hold":
       return { ok: true };
-    case "buy_compute_credits":
-      return no("buy_compute_credits is not wired yet");
+    case "buy_compute_credits": {
+      if (!(Number.isFinite(a.usd) && a.usd > 0)) return no("amount must be positive");
+      if (a.usd < CREDIT_MIN_USD) return no(`${a.usd} USD is below the endpoint minimum ${CREDIT_MIN_USD} USD`);
+      if (a.usd > l.maxCreditBuyUsd) return no(`buy of ${fmt(a.usd, 2)} USD exceeds max ${l.maxCreditBuyUsd} USD`);
+      if (s.counters.creditBuysToday >= l.maxCreditBuysPerDay) {
+        return no(`${s.counters.creditBuysToday} credit buy today, max ${l.maxCreditBuysPerDay} per UTC day`);
+      }
+      if (s.compute?.runwayDays == null) return no("compute runway unknown");
+      if (s.compute.runwayDays >= l.creditRunwayDaysToBuy) {
+        return no(`compute runway ${fmt(s.compute.runwayDays, 1)} days >= ${l.creditRunwayDaysToBuy} days`);
+      }
+      if (s.base?.usdc == null) return no("Base USDC balance unknown");
+      const left = s.base.usdc - a.usd;
+      if (left < l.minBaseUsdcAfterBuy) return no(`would leave ${fmt(left, 2)} USDC on Base, minimum ${l.minBaseUsdcAfterBuy} USDC`);
+      return { ok: true };
+    }
     case "stake_hbar": {
       if (!Number.isInteger(a.nodeId) || !s.nodes.some((n) => n.nodeId === a.nodeId)) return no(`node ${a.nodeId} is not in the network node list`);
       if (!s.staking) return no("staking status unknown");

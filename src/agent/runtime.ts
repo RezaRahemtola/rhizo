@@ -4,6 +4,8 @@ import type { BaseBalanceReader } from "../base/balance.js";
 import type { GasSource } from "../dashboard/gas.js";
 import { hederaClient } from "../hcs/client.js";
 import { baseAccount } from "../base/wallet.js";
+import { paidFetch, type PaidFetch } from "../base/x402client.js";
+import { CREDITS_PER_USD, executeCreditBuy, readCompute } from "../tee/credits.js";
 import { baseBridgeLiquidity, quoteBridgeFeeTinybar } from "../treasury/bridge.js";
 import { createChainlinkReader, hederaEvmClient } from "../treasury/chainlink.js";
 import { lastGasUsed } from "../db/gas.js";
@@ -74,6 +76,8 @@ export type RuntimeOpts = {
   baseBalance?: BaseBalanceReader;
   limits?: Limits;
   dryRun?: boolean;
+  /** Paid fetch for one credit buy, refusing any requirement above `maxAtomic`; paidFetch(cfg) by default. */
+  creditsFetch?: (maxAtomic: bigint) => PaidFetch;
 };
 
 /** Wires the treasury agent of one network; the agent's Base wallet pays mainnet's escalated reasoning. */
@@ -82,11 +86,12 @@ export function createAgentRuntime(cfg: Config, db: Db, env: Env, opts: RuntimeO
   return env === "mainnet" ? mainnetRuntime(cfg, db, opts) : testnetRuntime(cfg, db, opts);
 }
 
-/** TEE beta on mainnet: staking and compute credits only, free models only; no swaps, bridge, pool or Base reads. */
+/** TEE beta on mainnet: staking and compute credits only, free models only; no swaps, bridge or pool. */
 function teeRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
   const env = "mainnet" as const;
   const account = cfg.hedera.mainnet?.account;
   if (!account) throw new Error("the agent needs HEDERA_MAINNET_ACCOUNT");
+  const tee = cfg.tee!;
   const limits = opts.limits ?? DEFAULT_LIMITS;
   const chainlink = createChainlinkReader(hederaEvmClient());
   const observeFn = () =>
@@ -100,8 +105,11 @@ function teeRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
       readLastReward: () => readLastReward(account),
       readStakeChangeFee: () => readStakeChangeFeeHbar(account),
       chainlink,
+      readBase: opts.baseBalance ? () => opts.baseBalance!.get() : undefined,
+      readCompute: () => readCompute(tee.alephOwner, tee.alephApiBase),
       gasUsd24h: () => gasUsdSince(opts.gas, Date.now() - 24 * 3600_000),
     });
+  const creditsFetch = opts.creditsFetch ?? ((maxAtomic: bigint) => paidFetch(cfg, { maxAtomic }));
   const completions = new Map<string, CompleteFn>();
   const freeComplete = (model: string): CompleteFn => (body) => {
     let c = completions.get(model);
@@ -110,9 +118,20 @@ function teeRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
   };
   const client = hederaClient(env, account, cfg.agentKey);
   const ops = sdkOps(client, account);
-  const execute: Executor = async (a) => {
+  const execute: Executor = async (a, ctx) => {
     if (a.type === "hold") return "held";
-    if (a.type === "buy_compute_credits") throw new Error("buy_compute_credits is not wired yet");
+    if (a.type === "buy_compute_credits") {
+      const out = await executeCreditBuy(a, {
+        db,
+        env,
+        paidFetch: creditsFetch(BigInt(Math.round(a.usd * CREDITS_PER_USD))),
+        url: tee.creditsUrl,
+        owner: tee.alephOwner,
+        decisionId: ctx.decisionId,
+      });
+      console.log(`[agent] ${out} (tee)`);
+      return out;
+    }
     if (a.type !== "stake_hbar") throw new Error(`${a.type} is not available in the TEE`);
     const txId = await ops.stake(a.nodeId);
     console.log(`[agent] staked ${account} to node ${a.nodeId} (tee): ${txId}`);

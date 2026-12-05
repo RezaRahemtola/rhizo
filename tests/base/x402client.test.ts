@@ -72,6 +72,23 @@ describe("paidFetch spending guard", () => {
     await expect(res).rejects.toThrow(/refused|filtered out|rejected/);
   });
 
+  it("refuses a requirement above its ceiling, before signing", async () => {
+    const { fake } = server402([req({ amount: "2000001" })]);
+    globalThis.fetch = fake as unknown as typeof fetch;
+    const err = await paidFetch(cfg, { maxAtomic: 2_000_000n })("http://x/").catch((e) => e);
+    expect(err).toBeInstanceOf(PriceCeilingError);
+    expect(err.askedAtomic).toBe(2_000_001n);
+    expect(fake).toHaveBeenCalledOnce();
+  });
+
+  it("pays a requirement at its ceiling", async () => {
+    const { fake } = server402([req({ amount: "2000000" })]);
+    globalThis.fetch = fake as unknown as typeof fetch;
+    const pay = paidFetch(cfg, { maxAtomic: 2_000_000n });
+    expect((await pay("http://x/")).status).toBe(200);
+    expect(pay.takePayment()).toEqual({ amountAtomic: 2_000_000n, transaction: "0xabc" });
+  });
+
   it("does not leak a payment into a later unpaid call", async () => {
     const { pay, fake, res } = await run(cfg, [req()]);
     await res;

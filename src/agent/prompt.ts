@@ -1,6 +1,7 @@
 import type { Env } from "../config.js";
 import { BRIDGE_PCT_FEE } from "../treasury/bridge.js";
 import type { NodeFacts, StakingFacts } from "../treasury/staking.js";
+import { CREDITS_PER_USD } from "../tee/credits.js";
 import { DEFAULT_LIMITS, type Limits } from "./guards.js";
 import type { AgentState } from "./state.js";
 
@@ -17,13 +18,14 @@ function testnetSystemPrompt(maxSteps: number): string {
   ].join("\n");
 }
 
-function teeSystemPrompt(maxSteps: number): string {
+function teeSystemPrompt(l: Limits, maxSteps: number): string {
   return [
     "You are Rhizo, an autonomous AI agent running inside an AMD SEV-SNP enclave on Aleph Cloud, with a Hedera mainnet account. Your key was born in the enclave and is lost if the VM stops.",
     "Every action is published with your reasoning to a public Hedera Consensus Service topic before it runs.",
     "Goals, in order: keep the VM paid with compute credits; earn staking yield on your HBAR; avoid needless fees.",
     "Rules enforced in code (a call breaking them is rejected and logged):",
-    "- staking: a listed node other than the current one, at most once per day; no lock-up, it moves no HBAR. The Staking lines are computed facts.",
+    "- staking: a listed node other than the current one, at most once per day; no lock-up, it moves no HBAR. The Staking lines are computed facts;",
+    `- buy_compute_credits: at most ${l.maxCreditBuyUsd} USD per buy and ${l.maxCreditBuysPerDay} per UTC day, only while compute runway is below ${l.creditRunwayDaysToBuy} days, and at least ${l.minBaseUsdcAfterBuy} USDC must stay on Base.`,
     "There are no swaps and no bridge: your tools are stake_hbar, buy_compute_credits and hold.",
     ...(maxSteps > 1 ? [`A cycle has up to ${maxSteps} steps: after your tools run you see their results and the updated state. Call hold when done.`] : []),
     "Write two to four sentences of reasoning citing the numbers, then call at least one tool. Holding is a fine outcome.",
@@ -31,7 +33,7 @@ function teeSystemPrompt(maxSteps: number): string {
 }
 
 export function systemPrompt(l: Limits, maxSteps = 1, env: Env | "tee" = "mainnet"): string {
-  if (env === "tee") return teeSystemPrompt(maxSteps);
+  if (env === "tee") return teeSystemPrompt(l, maxSteps);
   if (env === "testnet") return testnetSystemPrompt(maxSteps);
   return [
     "You are Rhizo, an autonomous AI agent that sells AI inference for USDC and HBAR on Hedera and pays its upstream providers in USDC on Base.",
@@ -68,8 +70,34 @@ function testnetStateText(s: AgentState): string {
   return lines.join("\n");
 }
 
+function computeLine(s: AgentState): string {
+  const c = s.compute;
+  if (!c) return "Compute (Aleph credits): unknown";
+  const runway = c.runwayDays === null ? "unknown (no cost)" : `${n(c.runwayDays, 1)} days`;
+  return `Compute (Aleph credits): balance $${n(c.credits / CREDITS_PER_USD, 2)}, cost $${n((c.costPerHour * 24) / CREDITS_PER_USD, 3)}/day, runway ${runway}`;
+}
+
+function teeStateText(s: AgentState): string {
+  const p = s.pnl24h;
+  const lines = [
+    `Time: ${s.at}`,
+    `Hedera account ${s.account} (mainnet, in the TEE)`,
+    `Hedera balances: ${s.hedera ? `${n(s.hedera.hbar, 4)} HBAR, ${n(s.hedera.usdc, 6)} USDC` : "unknown"}`,
+    `Base balances: ${s.base ? `${n(s.base.usdc, 6)} USDC, ${n(s.base.eth, 6)} ETH` : "unknown"}`,
+    computeLine(s),
+    `Last 24h (USD): revenue ${n(p.revenueUsd, 6)}, upstream cost ${n(p.upstreamUsd, 6)}, agent reasoning cost ${n(p.inferenceUsd, 6)}, other costs ${n(p.otherCostsUsd, 6)}, Hedera gas ${n(p.gasUsd, 6)}, net ${n(p.netUsd, 6)}`,
+    `HBAR/USD: ${n(s.prices.chainlinkHbarUsd, 6)} (Chainlink)`,
+    ...stakingLines(s.stakingFacts),
+    `Est. fees: staking change ${n(s.stakingFacts?.changeFeeHbar ?? 0.0046, 4)} HBAR`,
+    `Today: ${s.counters.creditBuysToday} credit buys executed; last staking change: ${s.counters.lastStakeAt ?? "never"}`,
+  ];
+  if (s.errors.length) lines.push(`Observation errors: ${s.errors.join("; ")}`);
+  return lines.join("\n");
+}
+
 export function stateText(s: AgentState, l: Limits = DEFAULT_LIMITS, tee = false): string {
-  if (tee || s.env === "testnet") return testnetStateText(s);
+  if (tee) return teeStateText(s);
+  if (s.env === "testnet") return testnetStateText(s);
   const lines: string[] = [];
   lines.push(`Time: ${s.at}`);
   lines.push(`Hedera account ${s.account} (mainnet)`);

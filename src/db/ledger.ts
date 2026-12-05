@@ -7,6 +7,7 @@ export type LedgerKind =
   | "refund"
   | "upstream_cost"
   | "agent_inference_cost"
+  | "compute_cost"
   | "hedera_fee"
   | "trade_open"
   | "trade_close"
@@ -232,7 +233,7 @@ export function summary(db: Db, env: Env): Summary {
   const ownerLegacyCost = `kind = 'upstream_cost' AND request_id IS NOT NULL AND request_id IN ${ownerRequestIds}`;
   const notOwnerLegacyCost = `(kind <> 'upstream_cost' OR request_id IS NULL OR request_id NOT IN ${ownerRequestIds})`;
   const costsUsd = round6(
-    sumAbs(`kind IN ('upstream_cost','agent_inference_cost','hedera_fee','trading_fee','bridge') AND ${notOwnerLegacyCost}`) +
+    sumAbs(`kind IN ('upstream_cost','agent_inference_cost','compute_cost','hedera_fee','trading_fee','bridge') AND ${notOwnerLegacyCost}`) +
       sumText("upstream_cost", "kind = 'sale'") -
       sum("kind = 'swap'"),
   );

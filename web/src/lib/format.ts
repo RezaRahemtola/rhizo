@@ -71,6 +71,7 @@ export const KIND_LABEL: Record<string, string> = {
   refund: "Refund",
   upstream_cost: "Upstream cost",
   agent_inference_cost: "Agent reasoning",
+  compute_cost: "Compute (Aleph)",
   hedera_fee: "Hedera fee",
   trade_open: "Trade open",
   trade_close: "Trade close",

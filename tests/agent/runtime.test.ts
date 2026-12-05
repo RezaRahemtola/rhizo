@@ -14,6 +14,8 @@ import { createAgentRuntime } from "../../src/agent/runtime.js";
 import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
 import { loadConfig } from "../../src/config.js";
 import { listDecisions } from "../../src/db/decisions.js";
+import { listEntries } from "../../src/db/ledger.js";
+import type { PaidFetch } from "../../src/base/x402client.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { state } from "./fixtures.js";
 
@@ -68,15 +70,30 @@ describe("createAgentRuntime", () => {
     expect(systemPrompt(DEFAULT_LIMITS, 1, "tee")).toContain("buy_compute_credits");
   });
 
-  it("tee executor rejects buy_compute_credits until wired", async () => {
-    const tee = createAgentRuntime(
-      loadConfig({ ...base, TEE_MODE: "true", ENABLED_NETWORKS: "mainnet", ALEPH_CREDITS_OWNER: `0x${"cd".repeat(20)}` }),
-      db,
-      "mainnet",
-      { publish: async (id) => id, dryRun: true },
-    );
+  it("tee executor buys credits through a paid fetch capped at the requested amount", async () => {
+    const OWNER = `0x${"cd".repeat(20)}`;
+    const ceilings: bigint[] = [];
+    const posted: { url: string; body: unknown }[] = [];
+    const tee = createAgentRuntime(loadConfig({ ...base, TEE_MODE: "true", ENABLED_NETWORKS: "mainnet", ALEPH_CREDITS_OWNER: OWNER }), db, "mainnet", {
+      publish: async (id) => id,
+      dryRun: true,
+      creditsFetch: (maxAtomic) => {
+        ceilings.push(maxAtomic);
+        let paid = false;
+        const f = (async (url: string, init: RequestInit) => {
+          posted.push({ url, body: JSON.parse(String(init.body)) });
+          paid = true;
+          return new Response(JSON.stringify({ item_hash: "h1" }), { status: 200 });
+        }) as unknown as PaidFetch;
+        f.takePayment = () => (paid ? { amountAtomic: maxAtomic, transaction: "0xtx" } : undefined);
+        return f;
+      },
+    });
     closers.push(tee.close);
-    await expect(tee.deps.execute({ type: "buy_compute_credits", usd: 1, reason: "" }, { decisionId: 1 })).rejects.toThrow(/not wired yet/);
+    expect(await tee.deps.execute({ type: "buy_compute_credits", usd: 1.5, reason: "" }, { decisionId: 1 })).toMatch(/h1/);
+    expect(ceilings).toEqual([1_500_000n]);
+    expect(posted).toEqual([{ url: "https://api.libertai.io/libertai/aleph-credits", body: { address: OWNER, amount: 1.5 } }]);
+    expect(listEntries(db, "mainnet", 10, 0)).toMatchObject([{ kind: "compute_cost", amount: "-1.500000", txId: "0xtx" }]);
   });
 
   it("needs the network's account", () => {

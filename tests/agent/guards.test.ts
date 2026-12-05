@@ -80,7 +80,7 @@ describe("checkAction", () => {
   });
 
   it("caps swaps per day", () => {
-    const s = state({ counters: { swapsToday: 4, bridgesToday: 0, lastStakeAt: null } });
+    const s = state({ counters: { swapsToday: 4, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: null } });
     expect(reason(check({ type: "swap_usdc_to_hbar", usdc: 1, reason: "" }, s))).toMatch(/4 swaps today/);
   });
 
@@ -99,9 +99,9 @@ describe("checkAction", () => {
     expect(reason(check({ type: "stake_hbar", nodeId: 2, reason: "" }))).toMatch(/not in the network node list/);
     const staked = state({ staking: { stakedNodeId: 3, pendingRewardHbar: 0, declineReward: false, stakePeriodStart: null } });
     expect(reason(check({ type: "stake_hbar", nodeId: 3, reason: "" }, staked))).toMatch(/already staked/);
-    const recent = state({ counters: { swapsToday: 0, bridgesToday: 0, lastStakeAt: "2026-12-04T01:00:00.000Z" } });
+    const recent = state({ counters: { swapsToday: 0, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: "2026-12-04T01:00:00.000Z" } });
     expect(reason(check({ type: "stake_hbar", nodeId: 5, reason: "" }, recent))).toMatch(/once per day/);
-    const older = state({ counters: { swapsToday: 0, bridgesToday: 0, lastStakeAt: "2026-12-03T11:00:00.000Z" } });
+    const older = state({ counters: { swapsToday: 0, bridgesToday: 0, creditBuysToday: 0, lastStakeAt: "2026-12-03T11:00:00.000Z" } });
     expect(check({ type: "stake_hbar", nodeId: 5, reason: "" }, older)).toEqual({ ok: true });
   });
 
@@ -146,6 +146,44 @@ describe("checkAction", () => {
       expect(reason(check(bridge(400), rich({ bridge: null })))).toMatch(/no bridge quote/);
       expect(check(bridge(0), rich()).ok).toBe(false);
       expect(check(bridge(Number.NaN), rich()).ok).toBe(false);
+    });
+  });
+
+  describe("buy_compute_credits", () => {
+    const buy = (usd: number) => ({ type: "buy_compute_credits" as const, usd, reason: "" });
+    const tee = (over: Parameters<typeof state>[0] = {}) =>
+      state({ base: { usdc: 10, eth: null }, compute: { credits: 3_000_000, costPerHour: 41_666, runwayDays: 3 }, ...over });
+
+    it("accepts a buy within the limits", () => {
+      expect(check(buy(2), tee())).toEqual({ ok: true });
+    });
+
+    it("caps the buy size", () => {
+      expect(reason(check(buy(6), tee()))).toMatch(/6 USD exceeds max 5 USD/);
+    });
+
+    it("allows one buy per UTC day", () => {
+      expect(reason(check(buy(2), tee({ counters: { swapsToday: 0, bridgesToday: 0, creditBuysToday: 1, lastStakeAt: null } })))).toMatch(/1 credit buy today, max 1/);
+    });
+
+    it("buys only when runway is short", () => {
+      expect(reason(check(buy(2), tee({ compute: { credits: 1e7, costPerHour: 41_666, runwayDays: 10 } })))).toMatch(/runway 10 days >= 7 days/);
+    });
+
+    it("rejects when compute runway is unknown", () => {
+      expect(reason(check(buy(2), tee({ compute: null })))).toMatch(/compute runway unknown/);
+      expect(reason(check(buy(2), tee({ compute: { credits: 0, costPerHour: 0, runwayDays: null } })))).toMatch(/compute runway unknown/);
+    });
+
+    it("keeps USDC on Base after the buy", () => {
+      expect(reason(check(buy(2.5), tee({ base: { usdc: 3, eth: null } })))).toMatch(/would leave 0\.5 USDC on Base, minimum 1/);
+      expect(reason(check(buy(2), tee({ base: null })))).toMatch(/Base USDC balance unknown/);
+    });
+
+    it("rejects a bad amount or one below the endpoint minimum", () => {
+      expect(check(buy(0), tee()).ok).toBe(false);
+      expect(check(buy(Number.NaN), tee()).ok).toBe(false);
+      expect(reason(check(buy(0.001), tee()))).toMatch(/minimum 0\.005 USD/);
     });
   });
 });

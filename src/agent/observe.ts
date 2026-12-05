@@ -5,6 +5,7 @@ import type { ChainlinkReader } from "../treasury/chainlink.js";
 import { bestNode, type AccountInfo, type NodeInfo, type RewardPayout, type StakeNetwork } from "../treasury/mirror.js";
 import { stakingFacts } from "../treasury/staking.js";
 import { midHbarUsd, type PoolState } from "../treasury/saucerswap.js";
+import type { Compute } from "../tee/credits.js";
 import { defaultActionFees, type ActionFees } from "./fees.js";
 import type { AgentState } from "./state.js";
 
@@ -25,6 +26,8 @@ export type ObserveDeps = {
   readPool?: () => Promise<PoolState>;
   chainlink: ChainlinkReader;
   readBase?: () => Promise<{ usdc: string | null; eth: string | null }>;
+  /** TEE only: Aleph credits of the VM owner. */
+  readCompute?: () => Promise<Compute>;
   /** Native bridge fee in tinybars for this amount and receiver. */
   quoteBridgeFee?: (usdcAtomic: bigint, receiver: `0x${string}`) => Promise<bigint>;
   /** Hedera fees paid by the account over the last 24 h, in USD. */
@@ -63,7 +66,7 @@ export function ledgerWindow(db: Db, env: Env, sinceIso: string) {
     one(`SELECT SUM(ABS(usd_value)) AS v FROM ledger_entries WHERE ${where} AND kind = 'upstream_cost'`);
   const inference = one(`SELECT SUM(ABS(usd_value)) AS v FROM ledger_entries WHERE ${where} AND kind = 'agent_inference_cost'`);
   const other =
-    one(`SELECT SUM(ABS(usd_value)) AS v FROM ledger_entries WHERE ${where} AND kind IN ('hedera_fee','bridge','trading_fee')`) -
+    one(`SELECT SUM(ABS(usd_value)) AS v FROM ledger_entries WHERE ${where} AND kind IN ('hedera_fee','bridge','trading_fee','compute_cost')`) -
     one(`SELECT SUM(usd_value) AS v FROM ledger_entries WHERE ${where} AND kind = 'swap'`);
   return { revenue: round6(revenue), upstream: round6(upstream), inference: round6(inference), other: round6(other) };
 }
@@ -88,16 +91,23 @@ export function decisionCounters(db: Db, env: Env, nowMs: number): AgentState["c
   const bridges = db
     .prepare(`SELECT COUNT(*) AS n FROM decisions WHERE env = ? AND action = 'bridge_to_base' AND outcome LIKE 'executed%' AND ts >= ?`)
     .get(env, dayStart.toISOString()) as { n: number };
+  const creditBuys = db
+    // A failed buy may have settled its payment, so it counts against the daily cap too.
+    .prepare(
+      `SELECT COUNT(*) AS n FROM decisions WHERE env = ? AND action = 'buy_compute_credits'
+         AND (outcome LIKE 'executed%' OR outcome LIKE 'failed%') AND ts >= ?`,
+    )
+    .get(env, dayStart.toISOString()) as { n: number };
   const stake = db
     .prepare(`SELECT MAX(ts) AS ts FROM decisions WHERE env = ? AND action = 'stake_hbar' AND outcome LIKE 'executed%'`)
     .get(env) as { ts: string | null };
-  return { swapsToday: swaps.n, bridgesToday: bridges.n, lastStakeAt: stake.ts };
+  return { swapsToday: swaps.n, bridgesToday: bridges.n, creditBuysToday: creditBuys.n, lastStakeAt: stake.ts };
 }
 
 export async function observe(deps: ObserveDeps): Promise<AgentState> {
   const now = (deps.now ?? Date.now)();
   const errors: string[] = [];
-  const [acct, nodes, pool, cl, base, network, lastReward, changeFee, estFees] = await Promise.all([
+  const [acct, nodes, pool, cl, base, network, lastReward, changeFee, estFees, compute] = await Promise.all([
     settle("hedera account", deps.readAccount(), errors),
     settle("node list", deps.readNodes(), errors),
     settle("saucerswap pool", deps.readPool?.(), errors),
@@ -107,6 +117,7 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
     settle("staking rewards", deps.readLastReward?.(), errors),
     settle("staking change fee", deps.readStakeChangeFee?.(), errors),
     settle("fee estimate", deps.estimateFees?.(), errors),
+    settle("aleph compute", deps.readCompute?.(), errors),
   ]);
   const fees = estFees ?? defaultActionFees();
 
@@ -166,6 +177,7 @@ export async function observe(deps: ObserveDeps): Promise<AgentState> {
     bestNodeId: nodes ? (bestNode(nodes)?.nodeId ?? null) : null,
     bridge,
     fees,
+    compute: compute ?? null,
     counters: decisionCounters(deps.db, deps.env, now),
     errors,
   };

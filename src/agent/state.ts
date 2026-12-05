@@ -3,6 +3,7 @@ import type { ActionFees } from "./fees.js";
 import type { BridgeQuote } from "../treasury/bridge.js";
 import type { NodeInfo } from "../treasury/mirror.js";
 import type { StakingFacts } from "../treasury/staking.js";
+import type { Compute } from "../tee/credits.js";
 
 export type AgentState = {
   at: string;
@@ -35,7 +36,9 @@ export type AgentState = {
   bridge: BridgeQuote | null;
   /** Expected Hedera fee per action. */
   fees: ActionFees;
-  counters: { swapsToday: number; bridgesToday: number; lastStakeAt: string | null };
+  /** Aleph credits of the TEE's VM owner; null outside the TEE or when the read failed. */
+  compute: Compute | null;
+  counters: { swapsToday: number; bridgesToday: number; creditBuysToday: number; lastStakeAt: string | null };
   /** Observation failures, shown to the model. */
   errors: string[];
 };

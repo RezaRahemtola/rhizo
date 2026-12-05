@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Action } from "../../src/agent/actions.js";
 import { decide, type DecideInput } from "../../src/agent/llm.js";
 import { runCycle, startLoop, type LoopDeps } from "../../src/agent/loop.js";
-import { stateText } from "../../src/agent/prompt.js";
+import { stateText, systemPrompt } from "../../src/agent/prompt.js";
+import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
 import { bridgedSince, decisionCounters } from "../../src/agent/observe.js";
 import { insertEntry } from "../../src/db/ledger.js";
 import { openDb, type Db } from "../../src/db/index.js";
@@ -50,6 +51,51 @@ function deps(actions: Action[] | Error, over: Partial<LoopDeps> = {}): LoopDeps
 const rows = () => listDecisions(db, "mainnet", 50).reverse();
 
 describe("runCycle", () => {
+  it("guards a second credit buy in the same cycle against the first", async () => {
+    const s = state({ base: { usdc: 10, eth: null }, compute: { credits: 3_000_000, costPerHour: 41_666, runwayDays: 3 } });
+    const buy = { type: "buy_compute_credits" as const, usd: 2, reason: "" };
+    await runCycle(deps([buy, buy], { tee: true, observe: async () => s }));
+    expect(rows().map((r) => r.guardResult)).toEqual(["ok", expect.stringMatching(/1 credit buy today/)]);
+  });
+
+  it("counts a failed credit buy against the daily cap within the cycle", async () => {
+    const s = state({ base: { usdc: 10, eth: null }, compute: { credits: 3_000_000, costPerHour: 41_666, runwayDays: 3 } });
+    const buy = { type: "buy_compute_credits" as const, usd: 2, reason: "" };
+    let n = 0;
+    await runCycle(
+      deps([buy, buy], {
+        tee: true,
+        observe: async () => s,
+        execute: async () => {
+          n++;
+          throw new Error("credits endpoint answered 500");
+        },
+      }),
+    );
+    expect(n).toBe(1);
+    expect(rows().map((r) => r.guardResult)).toEqual(["ok", expect.stringMatching(/1 credit buy today/)]);
+    expect(rows()[0]!.outcome).toMatch(/^failed/);
+  });
+
+  it("gives the tee agent its own system prompt and state text", async () => {
+    const inputs: DecideInput[] = [];
+    const s = state({ compute: { credits: 20_000_000, costPerHour: 57_000, runwayDays: 14.6 } });
+    await runCycle(
+      deps([], {
+        tee: true,
+        observe: async () => s,
+        decide: async (input) => {
+          inputs.push(input);
+          return { actions: [{ type: "hold", reason: "ok" }], reasoning: "", usage: { prompt_tokens: 0, completion_tokens: 0 }, costUsd: 0, model: "m" };
+        },
+      }),
+    );
+    expect(inputs[0]!.system).toBe(systemPrompt(DEFAULT_LIMITS, 1, "tee"));
+    expect(inputs[0]!.state).toBe(stateText(s, DEFAULT_LIMITS, true));
+    expect(inputs[0]!.state).toMatch(/Compute \(Aleph credits\)/);
+    expect(inputs[0]!.tools.map((t) => t.name)).toEqual(["stake_hbar", "buy_compute_credits", "hold"]);
+  });
+
   it("publishes each decision before executing it", async () => {
     const r = await runCycle(deps([{ type: "swap_usdc_to_hbar", usdc: 5, reason: "low HBAR" }, { type: "stake_hbar", nodeId: 3, reason: "yield" }]));
     expect(calls).toEqual(["publish:1", "execute:1:swap_usdc_to_hbar", "publish:2", "execute:2:stake_hbar"]);
