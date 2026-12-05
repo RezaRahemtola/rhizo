@@ -63,7 +63,7 @@ export function buildLlmsTxt(cfg: Config): string {
     .map((n) => `- hedera:${n}: USDC ${USDC_ID[n]} or HBAR (asset ${HBAR_ASSET}), facilitator ${FACILITATOR_URL[n]}`)
     .join("\n");
   const net = cfg.enabledNetworks.includes("testnet") ? "testnet" : "mainnet";
-  const listed = MODELS.filter((m) => m.networks.some((n) => cfg.enabledNetworks.includes(n)));
+  const listed = MODELS.filter((m) => !m.delisted && m.networks.some((n) => cfg.enabledNetworks.includes(n)));
   const models = listed.filter((m) => kindOf(m) === "chat");
   const images = listed.filter((m) => kindOf(m) === "image");
   const speech = listed.filter((m) => kindOf(m) === "speech");

@@ -68,6 +68,8 @@ export type ModelSpec = {
   slow?: boolean;
   /** False while the upstream's own catalog marks the model unavailable; absent means not known to be limited. */
   available?: boolean;
+  /** True while the upstream's latest successfully read catalog omits the model; delisted models are neither listed nor served. */
+  delisted?: boolean;
   /** Other `model` values the upstream returns for this model, matched as is or followed by a `-YYYYMMDD` or `-YYYY-MM-DD` date. */
   servedPrefixes?: string[];
 };

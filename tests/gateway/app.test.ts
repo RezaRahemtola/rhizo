@@ -117,6 +117,26 @@ describe("gateway app", () => {
     }
   });
 
+  it("omits a delisted model from /v1/models and rejects requests for it before payment", async () => {
+    const { MODELS } = await import("../../src/gateway/models.js");
+    const model = MODELS.find((m) => m.id === "nvidia/nemotron-3-super-120b")!;
+    model.delisted = true;
+    try {
+      const { app, upstream } = build();
+      const ids = (await request(app).get("/v1/models")).body.data.map((m: { id: string }) => m.id);
+      expect(ids).not.toContain(model.id);
+      const res = await request(app).post("/v1/chat/completions").send(validBody);
+      expect(res.status).toBe(404);
+      expect(res.headers["payment-required"]).toBeUndefined();
+      expect(res.body).toEqual({
+        error: { message: `model ${model.id} is no longer offered by its provider`, type: "invalid_request_error", code: "model_not_found" },
+      });
+      expect(upstream).not.toHaveBeenCalled();
+    } finally {
+      delete model.delisted;
+    }
+  });
+
   it("lists the free models with pricing", async () => {
     const { app } = build();
     const res = await request(app).get("/v1/models");

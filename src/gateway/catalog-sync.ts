@@ -67,12 +67,25 @@ function libertaiImagePrices(json: any): SizePrices {
 async function load(url: string, fetchImpl: typeof fetch): Promise<unknown> {
   const res = await fetchImpl(url, { signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(`${url} returned ${res.status}`);
-  return res.json();
+  const json: any = await res.json();
+  if (!Array.isArray(json?.data) || json.data.length === 0) throw new Error(`${url} returned no models`);
+  return json;
+}
+
+/** Marks the model delisted or listed again; only called after a successful read of the upstream's list. */
+function setListed(upstream: string, m: ModelSpec, listed: boolean): void {
+  if (!listed && !m.delisted) console.warn(`[catalog] ${upstream} no longer lists ${m.upstreamId}`);
+  m.delisted = !listed;
+}
+
+function listedIds(json: any): Set<string> {
+  return new Set((json?.data ?? []).map((m: any) => m?.id).filter((id: unknown): id is string => typeof id === "string"));
 }
 
 /**
- * Refreshes the published per-token prices of the metered models, matched by upstream model id.
- * Upstreams that fail to answer keep their previous prices. Prices only feed `/v1/models` and the
+ * Refreshes the published per-token prices of the metered models, matched by upstream model id, and marks models the
+ * upstream's list omits as delisted (an `available: false` entry is still listed).
+ * Upstreams that fail to answer keep their previous prices and delisted state. Prices only feed `/v1/models` and the
  * LibertAI usage formula; quotes come from the upstream's own 402.
  */
 export async function syncPaidModels(cfg: Cfg, fetchImpl: typeof fetch = fetch, models: ModelSpec[] = MODELS): Promise<ModelSpec[]> {
@@ -85,18 +98,19 @@ export async function syncPaidModels(cfg: Cfg, fetchImpl: typeof fetch = fetch, 
     const mine = metered.filter((m) => m.upstream === upstream);
     if (mine.length === 0) continue;
     let prices: Map<string, Prices>;
+    let ids: Set<string>;
     try {
-      prices = sources[upstream].parse(await load(sources[upstream].url, fetchImpl));
+      const json = await load(sources[upstream].url, fetchImpl);
+      prices = sources[upstream].parse(json);
+      ids = listedIds(json);
     } catch (err) {
       console.error(`[catalog] ${upstream} price sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
       continue;
     }
     for (const m of mine) {
       const p = prices.get(m.upstreamId);
-      if (!p) {
-        console.warn(`[catalog] ${upstream} no longer lists ${m.upstreamId}`);
-        continue;
-      }
+      setListed(upstream, m, ids.has(m.upstreamId));
+      if (!p) continue;
       m.inPrice = p.inPrice;
       m.outPrice = p.outPrice;
       m.cachedPrice = p.cachedPrice;
@@ -119,18 +133,19 @@ export async function syncImageModels(cfg: Cfg, fetchImpl: typeof fetch = fetch,
     const mine = images.filter((m) => m.upstream === upstream);
     if (mine.length === 0) continue;
     let prices: SizePrices;
+    let ids: Set<string>;
     try {
-      prices = sources[upstream].parse(await load(sources[upstream].url, fetchImpl));
+      const json = await load(sources[upstream].url, fetchImpl);
+      prices = sources[upstream].parse(json);
+      ids = listedIds(json);
     } catch (err) {
       console.error(`[catalog] ${upstream} image price sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
       continue;
     }
     for (const m of mine) {
       const p = prices.get(m.upstreamId);
-      if (!p) {
-        console.warn(`[catalog] ${upstream} no longer lists ${m.upstreamId}`);
-        continue;
-      }
+      setListed(upstream, m, ids.has(m.upstreamId));
+      if (!p) continue;
       const sizes = Object.fromEntries(Object.entries(m.image!.sizes).map(([size, old]) => [size, p[size] ?? p["*"] ?? old]));
       m.image = { ...m.image!, sizes };
     }
@@ -173,18 +188,19 @@ export async function syncSpeechModels(cfg: Cfg, fetchImpl: typeof fetch = fetch
     const mine = speech.filter((m) => m.upstream === upstream);
     if (mine.length === 0) continue;
     let prices: CharPrices;
+    let ids: Set<string>;
     try {
-      prices = sources[upstream].parse(await load(sources[upstream].url, fetchImpl));
+      const json = await load(sources[upstream].url, fetchImpl);
+      prices = sources[upstream].parse(json);
+      ids = listedIds(json);
     } catch (err) {
       console.error(`[catalog] ${upstream} speech price sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
       continue;
     }
     for (const m of mine) {
       const p = prices.get(m.upstreamId);
-      if (!p) {
-        console.warn(`[catalog] ${upstream} no longer lists ${m.upstreamId}`);
-        continue;
-      }
+      setListed(upstream, m, ids.has(m.upstreamId));
+      if (!p) continue;
       m.speech = { ...m.speech!, per1kChars: p.per1kChars, ...(p.requestFee !== undefined ? { requestFee: p.requestFee } : {}) };
     }
   }

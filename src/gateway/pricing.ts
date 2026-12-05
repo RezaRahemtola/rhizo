@@ -1,7 +1,7 @@
 import { getEncoding } from "js-tiktoken";
 import { z } from "zod";
 import type { Env } from "../config.js";
-import { HttpError } from "./errors.js";
+import { HttpError, delistedError } from "./errors.js";
 import { catalogImageCostAtomic, type ImageBody } from "./images.js";
 import { FIXED_FEE_ATOMIC, FLAT_PRICE_ATOMIC, MARKUP_DEN, MARKUP_NUM, billedOnMaxTokens, findModel, kindOf, priceAtomic, wrongRoute, type ModelSpec } from "./models.js";
 import { catalogSpeechCostAtomic, type SpeechBody } from "./speech.js";
@@ -61,6 +61,7 @@ export function normalizeBody(raw: unknown, networks: Env | readonly Env[]): { b
   if (data.stream) throw new HttpError(400, "streaming not supported yet");
   const model = findModel(data.model, networks);
   if (!model) throw new HttpError(400, `unknown model: ${data.model}`);
+  if (model.delisted) throw delistedError(model.id);
   if (kindOf(model) !== "chat") throw new HttpError(400, wrongRoute(model));
   if (!model.inputModalities.includes("image") && hasImageParts(data.messages)) {
     throw new HttpError(400, `model ${model.id} does not accept image input`);

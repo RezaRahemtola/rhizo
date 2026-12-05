@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Env } from "../config.js";
-import { HttpError } from "./errors.js";
+import { HttpError, delistedError } from "./errors.js";
 import { findModel, kindOf, speechCostAtomic, wrongRoute, type ModelSpec, type SpeechFormat } from "./models.js";
 
 /** A validated speech request; equal requests quote equal. */
@@ -35,6 +35,7 @@ export function normalizeSpeechBody(raw: unknown, networks: Env | readonly Env[]
   const data = parsed.data;
   const model = findModel(data.model, networks);
   if (!model) throw new HttpError(400, `unknown model: ${data.model}`);
+  if (model.delisted) throw delistedError(model.id);
   const sp = model.speech;
   if (kindOf(model) !== "speech" || !sp) throw new HttpError(400, wrongRoute(model));
   const extra = Object.keys(data).filter((k) => !KNOWN.has(k));

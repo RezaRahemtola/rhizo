@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Env } from "../config.js";
-import { HttpError } from "./errors.js";
+import { HttpError, delistedError } from "./errors.js";
 import { MAX_IMAGES, MAX_PROMPT_CHARS, findModel, imageCostAtomic, kindOf, wrongRoute, type ImageFormat, type ModelSpec } from "./models.js";
 
 /** A validated image request; every field is set, so equal requests quote equal. */
@@ -35,6 +35,7 @@ export function normalizeImageBody(raw: unknown, networks: Env | readonly Env[])
   const data = parsed.data;
   const model = findModel(data.model, networks);
   if (!model) throw new HttpError(400, `unknown model: ${data.model}`);
+  if (model.delisted) throw delistedError(model.id);
   if (kindOf(model) !== "image" || !model.image) {
     throw new HttpError(400, wrongRoute(model));
   }

@@ -169,7 +169,7 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.get("/v1/models", (_req, res) => {
-    const listed = MODELS.filter((m) => m.networks.some((n) => validationNetworks.includes(n)));
+    const listed = MODELS.filter((m) => !m.delisted && m.networks.some((n) => validationNetworks.includes(n)));
     res.json({ object: "list", data: listed.map((m) => toOpenRouterModel(m, validationNetworks)) });
   });
 

@@ -48,6 +48,70 @@ describe("syncPaidModels", () => {
   });
 });
 
+describe("delisting", () => {
+  const haiku = "anthropic/claude-haiku-4.5";
+  const onlyLibertai = Response.json({ data: [{ id: "glm-5.3-flash", pricing: { prompt: "0.0000002", completion: "0.0000006" } }] });
+
+  it("marks chat models the upstream omits, clears the mark when listed again, keeps it on a failed read", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const models = copy();
+    const get = () => models.find((m) => m.id === haiku)!;
+    await syncPaidModels(cfg, lists({ br: Response.json({ data: [{ id: "other/model", pricing: { input: 1, output: 2 } }] }) }), models);
+    expect(get().delisted).toBe(true);
+    expect(models.find((m) => m.upstreamId === "glm-5.3-flash")!.delisted).toBe(false);
+    await syncPaidModels(cfg, lists({ br: new Response("down", { status: 500 }) }), models);
+    expect(get().delisted).toBe(true);
+    await syncPaidModels(cfg, lists(), models);
+    expect(get().delisted).toBe(false);
+    await syncPaidModels(cfg, lists({ lt: onlyLibertai, br: new Response("down", { status: 500 }) }), models);
+    expect(get().delisted).toBe(false);
+  });
+
+  it("treats an empty list as a failed read and leaves the flags unchanged", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const models = copy();
+    await syncPaidModels(cfg, lists({ br: Response.json({ data: [] }) }), models);
+    expect(models.find((m) => m.id === haiku)!.delisted).toBeUndefined();
+    expect(err).toHaveBeenCalled();
+  });
+
+  it("treats an unavailable BlockRun entry as still listed", async () => {
+    const models = copy();
+    const br = Response.json({ data: [{ id: haiku, available: false, pricing: { input: 1, output: 2 } }] });
+    await syncPaidModels(cfg, lists({ br }), models);
+    expect(models.find((m) => m.id === haiku)!.delisted).toBe(false);
+  });
+
+  it("marks image models missing from the image list and keeps the mark on a failed read", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const models = copy();
+    const get = () => models.find((m) => m.id === "openai/gpt-image-1")!;
+    const imageFetch = (br: () => Response) =>
+      vi.fn(async (url: string | URL | Request) => {
+        const u = String(url);
+        if (u === "https://br.test/api/v1/images/models") return br();
+        if (u === "https://lt.test/v1/models") return Response.json({ data: [] });
+        return new Response("nope", { status: 404 });
+      }) as unknown as typeof fetch;
+    await syncImageModels(cfg, imageFetch(() => Response.json({ data: [{ id: "other/img", pricing: { sizes: [] } }] })), models);
+    expect(get().delisted).toBe(true);
+    await syncImageModels(cfg, imageFetch(() => new Response("down", { status: 500 })), models);
+    expect(get().delisted).toBe(true);
+    const unparseable = () => Response.json({ data: [{ id: "openai/gpt-image-1", pricing: {} }] });
+    await syncImageModels(cfg, imageFetch(unparseable), models);
+    expect(get().delisted).toBe(false);
+    await syncImageModels(cfg, imageFetch(() => Response.json({ data: [{ id: "other/img", pricing: { sizes: [] } }] })), models);
+    expect(get().delisted).toBe(true);
+    const listed = () => Response.json({ data: [{ id: "openai/gpt-image-1", pricing: { sizes: [{ width: 1024, height: 1024, price: 0.025 }] } }] });
+    await syncImageModels(cfg, imageFetch(listed), models);
+    expect(get().delisted).toBe(false);
+    expect(MODELS.find((m) => m.id === "openai/gpt-image-1")!.delisted).toBeUndefined();
+  });
+});
+
 describe("syncImageModels", () => {
   const fetchImpl = vi.fn(async (url: string | URL | Request) => {
     const u = String(url);
