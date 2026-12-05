@@ -191,6 +191,9 @@ importers:
       '@hiero-ledger/sdk':
         specifier: ^2.91.0
         version: 2.91.0(bufferutil@4.2.0)(utf-8-validate@5.0.10)
+      '@libertai/confidential-inference':
+        specifier: 0.2.0
+        version: 0.2.0
       '@nktkas/hyperliquid':
         specifier: ^0.33.3
         version: 0.33.3(typescript@7.0.2)
@@ -223,10 +226,13 @@ importers:
         version: 1.0.21
       openai:
         specifier: ^7.68.0
-        version: 7.68.0(ws@8.21.0(bufferutil@4.2.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+        version: 7.68.0(undici@7.30.3)(ws@8.21.0(bufferutil@4.2.0)(utf-8-validate@5.0.10))(zod@4.6.7)
       tsx:
         specifier: ^4.23.15
         version: 4.23.15
+      undici:
+        specifier: ^7.30.3
+        version: 7.30.3
       viem:
         specifier: ^2.58.8
         version: 2.58.8(bufferutil@4.2.0)(typescript@7.0.2)(utf-8-validate@5.0.10)(zod@4.6.7)
@@ -870,6 +876,10 @@ packages:
     resolution: {integrity: sha512-FPiUmjH1+Xgg6seW5ZeOjNocuUn2uVe/760fGLnbxmFevGaOBqoSMJ5tAY6PVKjjQAnq8iMv/bkOdH0oPkxyaQ==}
     peerDependencies:
       '@hashgraph/sdk': ^2.77.0
+
+  '@libertai/confidential-inference@0.2.0':
+    resolution: {integrity: sha512-Rsg1vNyKSYbasVQmddcZx0/Slnt5UCIOoWg2UoyRYAn1LyCXmvagio6geMF8+rYTMAXXjm69rgn1uB3uYiC6jA==}
+    engines: {node: '>=20'}
 
   '@lit-labs/ssr-dom-shim@1.6.0':
     resolution: {integrity: sha512-VHb0ALPMTlgKjM6yIxxoQNnpKyUKLD04VzeQdsiXkMqkvYlAHxq9glGLmgbb889/1GsohSOAjvQYoiBppXFqrQ==}
@@ -5623,6 +5633,10 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
+  undici@7.30.3:
+    resolution: {integrity: sha512-Zlb+QdzEW3+j3Yt5GyAycC7nFHhrGQaZhK0C65WWslTvEh11sN3G5EkBkboFt+dcNZEGSFuK3XoDSq6YqmXo5Q==}
+    engines: {node: '>=20.18.1'}
+
   unpipe@1.0.0:
     resolution: {integrity: sha512-pjy2bYhSsufwWlKwPc+l3cN7+wuJlK6uz0YdJEOlQDbl6jo/YlPi4mb8agUkVC8BF7V8NuzeyPNqRksA3hztKQ==}
     engines: {node: '>= 0.8'}
@@ -6995,6 +7009,10 @@ snapshots:
       - ethers
       - supports-color
       - utf-8-validate
+
+  '@libertai/confidential-inference@0.2.0':
+    dependencies:
+      undici: 7.30.3
 
   '@lit-labs/ssr-dom-shim@1.6.0': {}
 
@@ -13439,8 +13457,9 @@ snapshots:
       is-docker: 2.2.1
       is-wsl: 2.2.0
 
-  openai@7.68.0(ws@8.21.0(bufferutil@4.2.0)(utf-8-validate@5.0.10))(zod@4.6.7):
+  openai@7.68.0(undici@7.30.3)(ws@8.21.0(bufferutil@4.2.0)(utf-8-validate@5.0.10))(zod@4.6.7):
     optionalDependencies:
+      undici: 7.30.3
       ws: 8.21.0(bufferutil@4.2.0)(utf-8-validate@5.0.10)
       zod: 4.6.7
 
@@ -14434,6 +14453,8 @@ snapshots:
   undici-types@8.14.0: {}
 
   undici-types@8.9.0: {}
+
+  undici@7.30.3: {}
 
   unpipe@1.0.0: {}
 

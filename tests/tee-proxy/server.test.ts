@@ -1,0 +1,262 @@
+import https from "node:https";
+import type { IncomingMessage, Server } from "node:http";
+import net, { type AddressInfo } from "node:net";
+import { X509Certificate } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from "vitest";
+import { createTeeProxy, type Attestation, type TeeProxy } from "../../src/tee-proxy/server.js";
+import { spkiSha256 } from "../../src/tee-proxy/verify.js";
+
+const HASH = "27be6abe".padEnd(64, "0");
+const FLOOR = { bootloader: 9, tee: 0, snp: 21, microcode: 84 };
+const fixture = (name: string) => readFileSync(new URL(`../fixtures/tee-proxy/${name}`, import.meta.url));
+const cert = fixture("upstream-cert.pem");
+const key = fixture("upstream-key.pem");
+const upstreamSpki = spkiSha256(new X509Certificate(cert).raw);
+
+interface Seen {
+  method?: string;
+  url?: string;
+  headers: IncomingMessage["headers"];
+  body: string;
+}
+
+let upstream: https.Server;
+let upstreamPort: number;
+let seen: Seen[] = [];
+
+beforeAll(async () => {
+  upstream = https.createServer({ key, cert }, (req, res) => {
+    let body = "";
+    req.on("data", (c: Buffer) => (body += c.toString()));
+    req.on("end", () => {
+      seen.push({ method: req.method, url: req.url, headers: req.headers, body });
+      if (req.url === "/api/stream") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("data: first\n\n");
+        setTimeout(() => res.end("data: second\n\n"), 300);
+        return;
+      }
+      if (req.url?.startsWith("/api/paid")) {
+        res.writeHead(402, { "content-type": "application/json", "PAYMENT-REQUIRED": "req-b64" });
+        res.end(JSON.stringify({ x402: true }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json", "PAYMENT-RESPONSE": "resp-b64" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
+  upstreamPort = (upstream.address() as AddressInfo).port;
+});
+
+afterAll(async () => {
+  await new Promise((r) => upstream.close(r));
+});
+
+async function closedPort(): Promise<number> {
+  const s = net.createServer();
+  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+  const port = (s.address() as AddressInfo).port;
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+/** Sends raw bytes and resolves with whatever the proxy answers before closing. */
+function rawRequest(payload: string, endAfterWrite = false): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const { hostname, port } = new URL(base);
+    const sock = net.connect(Number(port), hostname, () => {
+      sock.write(payload);
+      if (endAfterWrite) sock.end();
+    });
+    let out = "";
+    sock.on("data", (d: Buffer) => {
+      out += d.toString();
+      if (out.includes("\r\n\r\n") && !endAfterWrite) sock.end();
+    });
+    sock.on("close", () => resolve(out));
+    sock.on("error", reject);
+  });
+}
+
+function attestation(spki = upstreamSpki, port?: number): Attestation {
+  return {
+    itemHash: HASH,
+    host: "127.0.0.1",
+    port: port ?? upstreamPort,
+    measurement: "3aa49b39".padEnd(96, "a"),
+    certSpkiSha256: spki,
+    tcbFloor: FLOOR,
+    certHex: "30",
+    reportHex: null,
+    verifiedAt: new Date().toISOString(),
+  };
+}
+
+let proxy: TeeProxy | undefined;
+let base = "";
+
+async function startProxy(
+  attest: () => Promise<Attestation>,
+  extra: { minReverifyIntervalMs?: number } = {},
+): Promise<TeeProxy> {
+  proxy = createTeeProxy({ itemHash: HASH, tcbFloor: FLOOR, attest, retryMinMs: 20, retryMaxMs: 40, reverifyMs: 60_000, ...extra });
+  const server: Server = proxy.server;
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  await proxy.verifyNow();
+  return proxy;
+}
+
+afterEach(async () => {
+  await proxy?.close();
+  proxy = undefined;
+  seen = [];
+});
+
+describe("tee proxy", () => {
+  it("answers 503 while the enclave is unverified and reports why", async () => {
+    await startProxy(async () => {
+      throw new Error("guest still booting");
+    });
+    const res = await fetch(`${base}/api/summary`);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "enclave not verified" });
+    expect(seen).toHaveLength(0);
+
+    const att = await fetch(`${base}/api/tee/attestation`);
+    expect(att.status).toBe(200);
+    expect(await att.json()).toMatchObject({
+      verified: false,
+      itemHash: HASH,
+      tcbFloor: FLOOR,
+      error: "guest still booting",
+    });
+  });
+
+  it("retries verification with backoff until it passes", async () => {
+    let calls = 0;
+    const p = await startProxy(async () => {
+      calls++;
+      if (calls < 3) throw new Error("booting");
+      return attestation();
+    });
+    await vi.waitFor(() => expect(p.status().verified).toBe(true), { timeout: 2000 });
+    expect(calls).toBe(3);
+    expect((await fetch(`${base}/api/summary`)).status).toBe(200);
+  });
+
+  it("refuses an upstream whose key differs from the pinned one and re-verifies", async () => {
+    const attest = vi.fn(async () => attestation("00".repeat(32)));
+    await startProxy(attest, { minReverifyIntervalMs: 100 });
+    expect(attest).toHaveBeenCalledTimes(1);
+
+    const res = await fetch(`${base}/api/summary`);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "enclave not verified" });
+    expect(seen).toHaveLength(0);
+    await vi.waitFor(() => expect(attest).toHaveBeenCalledTimes(2), { timeout: 1000 });
+  });
+
+  it("forwards method, path, query, body and x402 headers, appending X-Forwarded-For", async () => {
+    await startProxy(async () => attestation());
+    const res = await fetch(`${base}/api/paid/run?x=1&y=2`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "PAYMENT-SIGNATURE": "sig-b64",
+        "X-Forwarded-For": "203.0.113.7",
+      },
+      body: JSON.stringify({ hello: "enclave" }),
+    });
+    expect(res.status).toBe(402);
+    expect(res.headers.get("payment-required")).toBe("req-b64");
+    expect(await res.json()).toEqual({ x402: true });
+
+    expect(seen).toHaveLength(1);
+    const up = seen[0]!;
+    expect(up.method).toBe("POST");
+    expect(up.url).toBe("/api/paid/run?x=1&y=2");
+    expect(up.body).toBe(JSON.stringify({ hello: "enclave" }));
+    expect(up.headers["payment-signature"]).toBe("sig-b64");
+    expect(up.headers["x-forwarded-for"]).toMatch(/^203\.0\.113\.7, (::ffff:)?127\.0\.0\.1$/);
+    expect(up.headers.host).toBe(`127.0.0.1:${upstreamPort}`);
+    expect(up.headers["x-forwarded-host"]).toBe(new URL(base).host);
+
+    const ok = await fetch(`${base}/api/summary`);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("payment-response")).toBe("resp-b64");
+    expect(seen[1]!.headers["x-forwarded-for"]).toMatch(/^(::ffff:)?127\.0\.0\.1$/);
+  });
+
+  it("streams the response as it arrives", async () => {
+    await startProxy(async () => attestation());
+    const started = Date.now();
+    const res = await fetch(`${base}/api/stream`);
+    expect(res.headers.get("content-type")).toBe("text/event-stream");
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toBe("data: first\n\n");
+    expect(Date.now() - started).toBeLessThan(250);
+    let rest = "";
+    for (let r = await reader.read(); !r.done; r = await reader.read()) rest += new TextDecoder().decode(r.value);
+    expect(rest).toBe("data: second\n\n");
+  });
+
+  it("serves the last verification at /api/tee/attestation", async () => {
+    await startProxy(async () => attestation());
+    const res = await fetch(`${base}/api/tee/attestation`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      verified: true,
+      itemHash: HASH,
+      measurement: "3aa49b39".padEnd(96, "a"),
+      certSpkiSha256: upstreamSpki,
+      tcbFloor: FLOOR,
+    });
+    expect(seen).toHaveLength(0);
+  });
+
+  it("does not re-verify because of a client's body framing", async () => {
+    const attest = vi.fn(async () => attestation());
+    await startProxy(attest, { minReverifyIntervalMs: 0 });
+
+    const full = await rawRequest("GET /api/summary HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
+    expect(full).toMatch(/^HTTP\/1\.1 200/);
+    expect(seen.at(-1)?.body).toBe("hello");
+
+    await rawRequest("POST /api/summary HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\nshort", true);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(attest).toHaveBeenCalledTimes(1);
+    expect(proxy!.status().verified).toBe(true);
+  });
+
+  it("re-verifies at most once per interval, counted from the last verification", async () => {
+    const dead = await closedPort();
+    const attest = vi.fn(async () => attestation(upstreamSpki, dead));
+    await startProxy(attest, { minReverifyIntervalMs: 400 });
+
+    expect((await fetch(`${base}/api/summary`)).status).toBe(502);
+    expect((await fetch(`${base}/api/summary`)).status).toBe(502);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(attest).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(attest).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(attest).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers 502 on a refused connection, re-verifies once and follows the new target", async () => {
+    const dead = await closedPort();
+    let calls = 0;
+    const attest = vi.fn(async () => (++calls === 1 ? attestation(upstreamSpki, dead) : attestation()));
+    const p = await startProxy(attest, { minReverifyIntervalMs: 50 });
+
+    const res = await fetch(`${base}/api/summary`);
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "enclave unreachable" });
+    await vi.waitFor(() => expect(p.status()).toMatchObject({ verified: true, port: upstreamPort }), { timeout: 1000 });
+    expect(attest).toHaveBeenCalledTimes(2);
+    expect((await fetch(`${base}/api/summary`)).status).toBe(200);
+  });
+});

@@ -12,7 +12,7 @@ COPY src src
 RUN pnpm build
 # Runtime node_modules holds only the externals, pinned to the lockfile version.
 RUN mkdir /runtime && cd /runtime \
-  && node -e "const v=require('/app/node_modules/better-sqlite3/package.json').version;require('fs').writeFileSync('package.json',JSON.stringify({private:true,dependencies:{'better-sqlite3':v}}))" \
+  && node -e "const v=(n)=>require('/app/node_modules/'+n+'/package.json').version;const ext=['better-sqlite3','@libertai/confidential-inference'];require('fs').writeFileSync('package.json',JSON.stringify({private:true,dependencies:Object.fromEntries(ext.map((n)=>[n,v(n)]))}))" \
   && npm install --omit=dev --no-audit --no-fund
 
 FROM node:26-slim AS runtime
