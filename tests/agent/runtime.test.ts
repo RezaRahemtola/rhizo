@@ -86,6 +86,7 @@ describe("createAgentRuntime", () => {
           return new Response(JSON.stringify({ item_hash: "h1" }), { status: 200 });
         }) as unknown as PaidFetch;
         f.takePayment = () => (paid ? { amountAtomic: maxAtomic, transaction: "0xtx" } : undefined);
+        f.signedPayTo = () => undefined;
         return f;
       },
     });

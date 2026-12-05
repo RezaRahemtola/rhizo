@@ -6,11 +6,14 @@ import { wrapFetchWithPayment } from "@x402/fetch";
 import type { Config } from "../config.js";
 import { baseAccount } from "./wallet.js";
 
-export type Payment = { amountAtomic: bigint; transaction?: string };
+/** `payTo` is the recipient of the accepted requirement. */
+export type Payment = { amountAtomic: bigint; transaction?: string; payTo?: string };
 
 export type PaidFetch = typeof fetch & {
   /** Returns the payment settled by the latest call and clears it. */
   takePayment(): Payment | undefined;
+  /** Recipient of the payment signed by the latest call, settled or not. */
+  signedPayTo(): string | undefined;
 };
 
 export type PayScheme = "exact" | "upto";
@@ -73,14 +76,20 @@ function baseClient(cfg: Cfg, schemes: readonly PayScheme[]): x402Client {
 // Only `exact` (EIP-3009) is offered here: it needs no prior approval.
 export function paidFetch(cfg: Cfg, opts: { maxAtomic?: bigint } = {}): PaidFetch {
   let last: Payment | undefined;
+  let signedPayTo: string | undefined;
   let overCeiling: bigint | undefined;
-  const client = baseClient(cfg, ["exact"]).onPaymentResponse(async ({ requirements, settleResponse }) => {
-    if (settleResponse && !settleResponse.success) return;
-    last = {
-      amountAtomic: BigInt(settleResponse?.amount ?? requirements.amount),
-      transaction: settleResponse?.transaction || undefined,
-    };
-  });
+  const client = baseClient(cfg, ["exact"])
+    .onAfterPaymentCreation(async ({ selectedRequirements: r }) => {
+      signedPayTo = r.payTo;
+    })
+    .onPaymentResponse(async ({ requirements, settleResponse }) => {
+      if (settleResponse && !settleResponse.success) return;
+      last = {
+        amountAtomic: BigInt(settleResponse?.amount ?? requirements.amount),
+        transaction: settleResponse?.transaction || undefined,
+        payTo: requirements.payTo,
+      };
+    });
   const max = opts.maxAtomic;
   if (max !== undefined) {
     // The library caps each payment at $1 by default; under an explicit ceiling this policy is the only cap.
@@ -94,6 +103,7 @@ export function paidFetch(cfg: Cfg, opts: { maxAtomic?: bigint } = {}): PaidFetc
   const wrapped = wrapFetchWithPayment(fetch, client);
   const pay = (async (input, init) => {
     last = undefined;
+    signedPayTo = undefined;
     overCeiling = undefined;
     try {
       return await wrapped(input, init);
@@ -107,6 +117,7 @@ export function paidFetch(cfg: Cfg, opts: { maxAtomic?: bigint } = {}): PaidFetc
     last = undefined;
     return p;
   };
+  pay.signedPayTo = () => signedPayTo;
   return pay;
 }
 

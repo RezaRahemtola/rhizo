@@ -58,8 +58,9 @@ describe("paidFetch spending guard", () => {
   it("pays an in-policy requirement and exposes the payment once", async () => {
     const { pay, res } = await run(cfg, [req()]);
     expect((await res).status).toBe(200);
-    expect(pay.takePayment()).toEqual({ amountAtomic: 10000n, transaction: "0xabc" });
+    expect(pay.takePayment()).toEqual({ amountAtomic: 10000n, transaction: "0xabc", payTo: PAYTO });
     expect(pay.takePayment()).toBeUndefined();
+    expect(pay.signedPayTo()).toBe(PAYTO);
   });
 
   it("refuses the wrong network", async () => {
@@ -86,7 +87,7 @@ describe("paidFetch spending guard", () => {
     globalThis.fetch = fake as unknown as typeof fetch;
     const pay = paidFetch(cfg, { maxAtomic: 2_000_000n });
     expect((await pay("http://x/")).status).toBe(200);
-    expect(pay.takePayment()).toEqual({ amountAtomic: 2_000_000n, transaction: "0xabc" });
+    expect(pay.takePayment()).toEqual({ amountAtomic: 2_000_000n, transaction: "0xabc", payTo: PAYTO });
   });
 
   it("does not leak a payment into a later unpaid call", async () => {
@@ -95,6 +96,7 @@ describe("paidFetch spending guard", () => {
     fake.mockImplementation(async () => new Response("{}", { status: 200 }));
     await pay("http://x/");
     expect(pay.takePayment()).toBeUndefined();
+    expect(pay.signedPayTo()).toBeUndefined();
   });
 });
 

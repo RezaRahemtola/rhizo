@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PaidFetch, Payment } from "../../src/base/x402client.js";
+import { createUpstreamLinker, type LinkerClient } from "../../src/base/upstream-linker.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { listEntries, summary } from "../../src/db/ledger.js";
 import { pnlSeries } from "../../src/dashboard/pnl.js";
@@ -22,6 +23,7 @@ function fakePaid(impl: (input: RequestInfo | URL, init?: RequestInit) => Promis
     last = undefined;
     return p;
   };
+  pay.signedPayTo = () => payment?.payTo;
   pay.mock = mock;
   return pay;
 }
@@ -107,6 +109,42 @@ describe("executeCreditBuy", () => {
       executeCreditBuy({ type: "buy_compute_credits", usd: 2, reason: "" }, { db, env: "mainnet", paidFetch: pay, url: "http://x/", owner: OWNER, decisionId: 7 }),
     ).rejects.toThrow(/refused/);
     expect(listEntries(db, "mainnet", 10, 0)).toEqual([]);
+  });
+});
+
+describe("compute_cost upstream link", () => {
+  const PAY_TO = "0x1111111111111111111111111111111111111111";
+  const AGENT = "0x8a78f67eFf03A5900fc2A156A5F0E71247F8FF51" as const;
+  const T0 = Date.parse("2026-12-04T10:00:00.000Z");
+  const hash = `0x${"7".padStart(64, "0")}` as const;
+  const linkerClient = {
+    getBlockNumber: async () => 1000n,
+    getBlock: async () => ({ timestamp: BigInt(Math.floor((T0 + 60_000) / 1000)) }),
+    getLogs: async (a: { fromBlock: bigint; toBlock: bigint }) =>
+      950n >= a.fromBlock && 950n <= a.toBlock ? [{ blockNumber: 950n, transactionHash: hash, logIndex: 0, args: { from: AGENT, to: PAY_TO, value: 2_000_000n } }] : [],
+  } as unknown as LinkerClient;
+  const row = (db: Db) =>
+    db.prepare(`SELECT tx_id, explorer_url, link_status, upstream_cost, upstream_pay_to, upstream_tx, upstream_link FROM ledger_entries WHERE kind = 'compute_cost'`).get() as any;
+
+  it("stores the cost and payTo when the endpoint returned no tx, then the linker links it", async () => {
+    const db = openDb(":memory:");
+    const pay = fakePaid(async () => json(JSON.stringify({ item_hash: "h" })), { amountAtomic: 2_000_000n, payTo: PAY_TO });
+    await executeCreditBuy({ type: "buy_compute_credits", usd: 2, reason: "" }, { db, env: "mainnet", paidFetch: pay, url: "http://x/", owner: OWNER, decisionId: 1 });
+    expect(row(db)).toEqual({ tx_id: null, explorer_url: null, link_status: "pending", upstream_cost: "2.000000", upstream_pay_to: PAY_TO, upstream_tx: null, upstream_link: "pending" });
+    db.prepare(`UPDATE ledger_entries SET ts = ?`).run(new Date(T0).toISOString());
+    const linker = createUpstreamLinker({ db, publicClient: linkerClient, address: AGENT, now: () => T0 + 10 * 60_000 });
+    expect(await linker.run()).toBe(1);
+    expect(row(db)).toMatchObject({ tx_id: hash, explorer_url: `https://basescan.org/tx/${hash}`, link_status: "linked", upstream_tx: hash, upstream_link: "linked" });
+  });
+
+  it("keeps a row that has a tx linked and out of the linker", async () => {
+    const db = openDb(":memory:");
+    const pay = fakePaid(async () => json(JSON.stringify({ item_hash: "h" })), { amountAtomic: 2_000_000n, transaction: "0xtx", payTo: PAY_TO });
+    await executeCreditBuy({ type: "buy_compute_credits", usd: 2, reason: "" }, { db, env: "mainnet", paidFetch: pay, url: "http://x/", owner: OWNER, decisionId: 1 });
+    db.prepare(`UPDATE ledger_entries SET ts = ?`).run(new Date(T0).toISOString());
+    const linker = createUpstreamLinker({ db, publicClient: linkerClient, address: AGENT, now: () => T0 + 10 * 60_000 });
+    expect(await linker.run()).toBe(0);
+    expect(row(db)).toMatchObject({ tx_id: "0xtx", link_status: "linked", upstream_tx: "0xtx", upstream_link: "linked" });
   });
 });
 
