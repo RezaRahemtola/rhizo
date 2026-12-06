@@ -28,6 +28,8 @@ export type BootDeps = {
   mirror: MirrorFn;
   hedera: (account: string, privateKey: `0x${string}`) => HederaOps;
   exec?: ExecFn;
+  /** Dry init of the main server (config, DB, module graph) without starting it; rejects with the reason it would fail. */
+  preflight: () => Promise<void>;
   importMain: () => Promise<unknown>;
   sleep?: (ms: number) => Promise<void>;
   port?: number;
@@ -127,21 +129,22 @@ export async function boot(deps: BootDeps): Promise<Server | undefined> {
   installCrashGuards(redact);
 
   const data = reportData(identity.evmAddress);
-  const snp = await readSnpReport(data, deps.exec);
   const owner = process.env.ALEPH_CREDITS_OWNER;
   setTeeStatus({
-    status: "awaiting_funding",
+    status: "starting",
     identity,
     reportDataHex: data.toString("hex"),
     ...(owner && /^0x[0-9a-fA-F]{40}$/.test(owner) ? { alephOwner: owner } : {}),
   });
-  if ("reportHex" in snp) updateTeeStatus({ reportHex: snp.reportHex, measurement: measurementOf(snp.reportHex) });
-  else log.error(`[tee] no SNP report: ${redact(snp.error)}`);
 
   const port = deps.port ?? Number(process.env.PORT ?? 3000);
   let waitServer: Server | undefined;
   try {
     waitServer = await startWaitServer(port, redact);
+    await deps.preflight().catch((err: unknown) => {
+      throw new Error(`preflight: ${err instanceof Error ? err.message : String(err)}`);
+    });
+    await attest(data, deps.exec, sleep, redact);
     await handover(deps, { identity, privateKey, port, sleep, redact }, waitServer);
     return undefined;
   } catch (err) {
@@ -155,6 +158,34 @@ export async function boot(deps: BootDeps): Promise<Server | undefined> {
       log.error(`[tee] wait server unavailable: ${redact(listenErr instanceof Error ? listenErr.message : String(listenErr))}`);
       return undefined;
     }
+  }
+}
+
+const NO_ATTESTATION = "no attestation";
+
+/**
+ * Retries the SNP report until it exists: funding an address no report binds would be unverifiable.
+ * Status is "failed" with a NO_ATTESTATION error meanwhile, then "awaiting_funding" unless a crash guard failed the boot.
+ */
+async function attest(data: Buffer, exec: ExecFn | undefined, sleep: (ms: number) => Promise<void>, redact: (s: string) => string): Promise<void> {
+  let delay = BACKOFF_START_MS;
+  for (;;) {
+    const snp = await readSnpReport(data, exec);
+    if ("reportHex" in snp) {
+      const s = getTeeStatus()!;
+      const crashed = s.status === "failed" && !s.error?.startsWith(NO_ATTESTATION);
+      updateTeeStatus({
+        reportHex: snp.reportHex,
+        measurement: measurementOf(snp.reportHex),
+        ...(crashed ? {} : { status: "awaiting_funding", error: undefined }),
+      });
+      return;
+    }
+    const error = `${NO_ATTESTATION}: ${redact(snp.error)}`.slice(0, 300);
+    log.error(`[tee] ${error}; retrying in ${delay / 1000}s`);
+    updateTeeStatus({ status: "failed", error });
+    await sleep(delay);
+    delay = Math.min(delay * 2, BACKOFF_MAX_MS);
   }
 }
 
@@ -255,7 +286,12 @@ const mainnetMirror: MirrorFn = (path) =>
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   installConsoleLevels();
-  const server = await boot({ mirror: mainnetMirror, hedera: mainnetOps, importMain: () => import("../index.js") });
+  const server = await boot({
+    mirror: mainnetMirror,
+    hedera: mainnetOps,
+    preflight: async () => (await import("../main.js")).preflight(process.env),
+    importMain: async () => (await import("../main.js")).start(process.env),
+  });
   // Exiting powers the VM off, so a failed boot without a listening server still stays alive.
   if (getTeeStatus()?.status === "failed" && !server) setInterval(() => {}, 3_600_000);
 }

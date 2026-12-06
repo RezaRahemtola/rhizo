@@ -1,5 +1,5 @@
 import { createServer } from "node:net";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { boot, removeCrashGuards, topicCreateTx, type HederaOps } from "../../src/tee/boot.js";
@@ -14,6 +14,14 @@ function freePort(): Promise<number> {
     });
   });
 }
+
+/** snpguest stand-in: writes a report carrying the requested report_data and a 0xab measurement. */
+const snpExec = async (_file: string, args: string[]) => {
+  const report = Buffer.alloc(1184, 0xab);
+  readFileSync(args[2]!).copy(report, 0x50);
+  writeFileSync(args[1]!, report);
+};
+const preflight = async () => {};
 
 const ENV_KEYS = ["AGENT_PRIVATE_KEY", "HEDERA_MAINNET_ACCOUNT", "HCS_MAINNET_LEDGER_TOPIC", "HCS_MAINNET_DECISIONS_TOPIC", "TEE_MODE"];
 
@@ -69,12 +77,7 @@ describe("boot", () => {
       statusAtImport = getTeeStatus()!.status;
       envAtImport = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
     });
-    const exec = vi.fn(async (_file: string, args: string[]) => {
-      const { readFileSync } = await import("node:fs");
-      const report = Buffer.alloc(1184, 0xab);
-      readFileSync(args[2]!).copy(report, 0x50);
-      writeFileSync(args[1]!, report);
-    });
+    const exec = vi.fn(snpExec);
 
     await boot({
       mirror,
@@ -83,6 +86,7 @@ describe("boot", () => {
         return ops;
       },
       exec,
+      preflight,
       importMain,
       sleep: async () => {},
       port,
@@ -152,9 +156,8 @@ describe("boot", () => {
         key = k;
         return ops;
       },
-      exec: async () => {
-        throw new Error("no sev-guest");
-      },
+      exec: snpExec,
+      preflight,
       importMain: async () => {
         throw new Error(`config rejected ${process.env.AGENT_PRIVATE_KEY}`);
       },
@@ -196,9 +199,8 @@ describe("boot", () => {
     await boot({
       mirror,
       hedera: () => ops,
-      exec: async () => {
-        throw new Error("no sev-guest");
-      },
+      exec: snpExec,
+      preflight,
       importMain: async () => {},
       sleep,
       port: await freePort(),
@@ -206,7 +208,7 @@ describe("boot", () => {
     expect(ops.associate).not.toHaveBeenCalled();
     expect(ops.createTopic).toHaveBeenCalledTimes(4);
     expect(sleep).toHaveBeenCalledTimes(2);
-    expect(getTeeStatus()!.reportHex).toBeUndefined();
+    expect(getTeeStatus()!.measurement).toBe("ab".repeat(48));
   });
 
   it("survives an unhandled rejection after boot and logs it redacted", async () => {
@@ -224,9 +226,8 @@ describe("boot", () => {
         key = k;
         return { associate: async () => {}, createTopic: async () => "0.0.1", submit: async () => ({ seq: 1 }), close: () => {} };
       },
-      exec: async () => {
-        throw new Error("no sev-guest");
-      },
+      exec: snpExec,
+      preflight,
       importMain: async () => {},
       sleep: async () => {},
       port: await freePort(),
@@ -257,9 +258,8 @@ describe("boot", () => {
         return path.includes("/tokens") ? Response.json({ tokens: [] }) : Response.json({ account: "0.0.5" });
       },
       hedera: () => ({ associate: async () => {}, createTopic: async () => "0.0.1", submit: async () => ({ seq: 1 }), close: () => {} }),
-      exec: async () => {
-        throw new Error("no sev-guest");
-      },
+      exec: snpExec,
+      preflight,
       importMain: async () => {
         atImport = { ...getTeeStatus() };
       },
@@ -269,6 +269,72 @@ describe("boot", () => {
     expect(atImport).toMatchObject({ status: "failed", error: expect.stringContaining("socket blew up") });
     expect(getTeeStatus()!.status).toBe("failed");
     expect(exit).not.toHaveBeenCalled();
+  });
+
+  it("reports failed and never awaits funding when the preflight fails", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const port = await freePort();
+    const mirror = vi.fn(async () => Response.json({}));
+    const importMain = vi.fn(async () => {});
+    const server = await boot({
+      mirror,
+      hedera: () => {
+        throw new Error("unreachable");
+      },
+      exec: snpExec,
+      preflight: async () => {
+        throw new Error("Invalid configuration: AGENT_INTERVAL_MS: too small");
+      },
+      importMain,
+      sleep: async () => {},
+      port,
+    });
+    try {
+      expect(server?.listening).toBe(true);
+      const body = await (await fetch(`http://127.0.0.1:${port}/api/tee`)).json();
+      expect(body.status).toBe("failed");
+      expect(body.error).toContain("AGENT_INTERVAL_MS");
+      expect(mirror).not.toHaveBeenCalled();
+      expect(importMain).not.toHaveBeenCalled();
+    } finally {
+      await new Promise((r) => server?.close(r));
+    }
+  });
+
+  it("reports failed while the SNP report is unavailable and awaits funding only once it exists", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const seen: string[] = [];
+    let reportFails = 3;
+    const exec = vi.fn(async (file: string, args: string[]) => {
+      if (reportFails-- > 0) throw new Error("no sev-guest");
+      return snpExec(file, args);
+    });
+    const sleep = vi.fn(async () => {
+      const s = getTeeStatus()!;
+      seen.push(`${s.status}:${s.error ?? ""}`);
+    });
+    let statusAtMirror: { status: string; error?: string } | undefined;
+    await boot({
+      mirror: async (path) => {
+        statusAtMirror ??= { ...getTeeStatus()! };
+        return path.includes("/tokens") ? Response.json({ tokens: [] }) : Response.json({ account: "0.0.5" });
+      },
+      hedera: () => ({ associate: async () => {}, createTopic: async () => "0.0.1", submit: async () => ({ seq: 1 }), close: () => {} }),
+      exec,
+      preflight,
+      importMain: async () => {},
+      sleep,
+      port: await freePort(),
+    });
+    expect(exec).toHaveBeenCalledTimes(4);
+    expect(seen).toHaveLength(3);
+    for (const s of seen) expect(s).toMatch(/^failed:no attestation: .*no sev-guest/);
+    expect(statusAtMirror).toMatchObject({ status: "awaiting_funding" });
+    expect(statusAtMirror!.error).toBeUndefined();
+    expect(getTeeStatus()!.status).toBe("running");
+    expect(getTeeStatus()!.measurement).toBe("ab".repeat(48));
   });
 });
 
