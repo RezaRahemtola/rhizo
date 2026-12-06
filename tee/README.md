@@ -84,10 +84,16 @@ The guest needs some seconds after `ready` before its first call succeeds.
 At boot the enclave creates its own key and logs `<address> awaiting funding`; `GET /api/tee`
 on the attested endpoint returns the same address, with the SNP report binding it.
 
-- **Hedera:** send about 3 HBAR (enough for tests) to that EVM address. The transfer
-  auto-creates the account through its EVM alias; the enclave then associates USDC and continues
-  its boot.
-- **Base:** send USDC on Base to the same address.
+- **Hedera:** send 10 HBAR to that EVM address. The transfer auto-creates the account through its
+  EVM alias; the enclave then associates USDC and continues its boot. Setup costs about 2.55 HBAR
+  (USDC association 1.14, the two HCS topics 0.68 each); the rest pays HCS messages and staking
+  changes.
+- **Base USDC:** send USDC on Base to the same address. It buys the V-PROGRAM's compute credits
+  (about $0.68/day for 1 vCPU / 2 GiB, so ~$15 lasts about 3 weeks; $1 always stays on Base) and
+  pays the reasoning escalation: the free first pass escalates to `AGENT_ESCALATION_MODEL`
+  (`beta.env`), paid per call from this same USDC.
+- **Base ETH:** send about $0.20 of ETH on Base for Aave and ETH-swap gas. Below $0.10 of ETH the
+  enclave then buys ETH itself with its USDC.
 
 ## Teardown
 

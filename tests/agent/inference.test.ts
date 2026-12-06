@@ -19,6 +19,25 @@ describe("gatewayInference", () => {
     expect(out.spend).toEqual({ costAtomic: 7000n, tx: "0xt", payTo: "0xp" });
   });
 
+  it("checks the probed ceiling before paying; a refusal makes no call", async () => {
+    const ceilings: bigint[] = [];
+    let called = false;
+    const complete = gatewayInference(cfg, "anthropic/claude-haiku-4.5", {
+      probe: async () => 7000n,
+      beforePay: async (ceiling) => {
+        ceilings.push(ceiling);
+        throw new Error("reserve");
+      },
+      call: async () => {
+        called = true;
+        return { status: 200, json: { choices: [] } };
+      },
+    });
+    await expect(complete({ model: "x", messages: [{ role: "user", content: "hi" }] })).rejects.toThrow("reserve");
+    expect(ceilings).toEqual([7000n]);
+    expect(called).toBe(false);
+  });
+
   it("calls a free model without probing or paying and reports no spend", async () => {
     const seen: any[] = [];
     const complete = gatewayInference(cfg, "nvidia/nemotron-3-super-120b", {

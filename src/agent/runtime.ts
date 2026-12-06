@@ -149,6 +149,25 @@ export function feeDeps(db: Db, account: string, readAcct: () => Promise<{ evmAd
   };
 }
 
+/**
+ * Refuses a paid escalation whose payment ceiling would take Base USDC below `limits.minBaseUsdcAfterBuy`; an unknown or
+ * stale balance refuses too. Without a balance reader there is no check.
+ */
+export function escalationReserve(baseBalance: BaseBalanceReader | undefined, limits: Limits): ((ceilingAtomic: bigint) => Promise<void>) | undefined {
+  if (!baseBalance) return undefined;
+  return async (ceilingAtomic) => {
+    const b = await baseBalance.get();
+    const usdc = b.usdc == null || baseBalance.stale?.() ? null : Number(b.usdc);
+    if (usdc == null || !Number.isFinite(usdc)) throw new Error("Base USDC balance unknown, the paid escalation is skipped");
+    const cap = Number(ceilingAtomic) / USDC_ATOMIC_PER_USD;
+    if (Math.round(usdc * USDC_ATOMIC_PER_USD) - Number(ceilingAtomic) < Math.round(limits.minBaseUsdcAfterBuy * USDC_ATOMIC_PER_USD)) {
+      throw new Error(
+        `Base USDC ${usdc.toFixed(6)} minus the escalation cap ${cap.toFixed(6)} would leave less than the $${limits.minBaseUsdcAfterBuy} reserve, the paid escalation is skipped`,
+      );
+    }
+  };
+}
+
 export type RuntimeOpts = {
   publish: (decisionId: number) => Promise<number>;
   gas?: GasSource;
@@ -161,13 +180,16 @@ export type RuntimeOpts = {
   baseDefi?: BaseDefi;
 };
 
-/** Wires the treasury agent of one network; the agent's Base wallet pays mainnet's escalated reasoning. */
+/** Wires the treasury agent of one network; the agent's Base wallet pays the escalated reasoning on mainnet and in the TEE. */
 export function createAgentRuntime(cfg: Config, db: Db, env: Env, opts: RuntimeOpts): AgentRuntime {
   if (cfg.tee) return teeRuntime(cfg, db, opts);
   return env === "mainnet" ? mainnetRuntime(cfg, db, opts) : testnetRuntime(cfg, db, opts);
 }
 
-/** TEE beta on mainnet: staking, compute credits, Aave and the Base ETH swap; free models only; no Hedera swaps, bridge or LP. */
+/**
+ * TEE beta on mainnet: staking, compute credits, Aave and the Base ETH swap; no Hedera swaps, bridge or LP. Free first pass,
+ * escalating to AGENT_ESCALATION_MODEL paid from the enclave's own Base wallet (cfg.agentKey is the enclave key).
+ */
 function teeRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
   const env = "mainnet" as const;
   const account = cfg.hedera.mainnet?.account;
@@ -200,6 +222,7 @@ function teeRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
     if (!c) completions.set(model, (c = gatewayInference(cfg, model, { freeOnly: true })));
     return c(body);
   };
+  let second: CompleteFn | undefined;
   const client = hederaClient(env, account, cfg.agentKey);
   const ops = sdkOps(client, account);
   const execute: Executor = async (a, ctx) => {
@@ -229,7 +252,19 @@ function teeRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
     tee: true,
     observe: observeFn,
     decide: (input) =>
-      decideWithFallback(input, cfg.agentModels, (model, i) => decide(i, { complete: freeComplete(model), model, db, env })),
+      decideWithEscalation(input, {
+        firstModel: cfg.agentModel,
+        secondModel: cfg.agentEscalationModel,
+        first: (i) => decideWithFallback(i, cfg.agentModels, (model, j) => decide(j, { complete: freeComplete(model), model, db, env })),
+        second: (i) =>
+          decide(i, {
+            complete: (body) => (second ??= gatewayInference(cfg, cfg.agentEscalationModel, { beforePay: escalationReserve(opts.baseBalance, limits) }))(body),
+            model: cfg.agentEscalationModel,
+            db,
+            env,
+            maxTokens: 4096,
+          }),
+      }),
     publish: opts.publish,
     execute,
     dryRun: opts.dryRun ?? cfg.agent.dryRun,
@@ -366,7 +401,7 @@ function mainnetRuntime(cfg: Config, db: Db, opts: RuntimeOpts): AgentRuntime {
         // Reasoning models spend part of max_tokens thinking before the tool calls.
         second: (i) =>
           decide(i, {
-            complete: (body) => (second ??= gatewayInference(cfg, cfg.agentEscalationModel))(body),
+            complete: (body) => (second ??= gatewayInference(cfg, cfg.agentEscalationModel, { beforePay: escalationReserve(opts.baseBalance, limits) }))(body),
             model: cfg.agentEscalationModel,
             db,
             env,

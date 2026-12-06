@@ -16,6 +16,7 @@ import { loadConfig } from "../../src/config.js";
 import { listDecisions } from "../../src/db/decisions.js";
 import { listEntries } from "../../src/db/ledger.js";
 import type { PaidFetch } from "../../src/base/x402client.js";
+import type { BaseBalanceReader } from "../../src/base/balance.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { state } from "./fixtures.js";
 
@@ -191,6 +192,109 @@ describe("createAgentRuntime", () => {
 
   it("needs the network's account", () => {
     expect(() => createAgentRuntime(loadConfig({ ...base, HEDERA_TESTNET_ACCOUNT: "" }), db, "testnet", { publish: async (id) => id })).toThrow(/HEDERA_TESTNET_ACCOUNT/);
+  });
+
+  describe("tee escalation", () => {
+    const ENCLAVE_KEY = `0x${"22".repeat(32)}` as const;
+    const teeRuntime = (baseBalance?: BaseBalanceReader) => {
+      const r = createAgentRuntime(
+        loadConfig({ ...base, AGENT_PRIVATE_KEY: ENCLAVE_KEY, TEE_MODE: "true", ENABLED_NETWORKS: "mainnet", ALEPH_CREDITS_OWNER: `0x${"cd".repeat(20)}` }),
+        db,
+        "mainnet",
+        { publish: async (id) => id, dryRun: true, baseBalance },
+      );
+      closers.push(r.close);
+      return r;
+    };
+    const teeState = () => state({ compute: { credits: 20_000_000, costPerHour: 57_000, runwayDays: 14.6 } });
+    const reply = (name: string, args: string, content = "") => ({
+      status: 200,
+      json: { choices: [{ message: { content, tool_calls: [{ type: "function", function: { name, arguments: args } }] } }] },
+    });
+    const paid = { scheme: "exact", authorizedAtomic: 7000n, settledAtomic: 7000n, transaction: `0x${"ab".repeat(32)}`, payTo: "0xp" };
+
+    it("free first pass offered escalate; on escalate the reasoning model is paid by the enclave wallet and booked", async () => {
+      const t = teeRuntime();
+      upstream.call.mockResolvedValueOnce(reply("escalate", '{"reason":"runway borderline"}', "unsure")).mockResolvedValueOnce({
+        ...reply("hold", '{"reason":"fine"}', "holding"),
+        payment: paid,
+      });
+      upstream.probe.mockResolvedValue(7000n);
+      await runCycle({ ...t.deps, maxSteps: 1, observe: async () => teeState(), log: () => {} });
+
+      expect(upstream.call).toHaveBeenCalledTimes(2);
+      const [firstCfg, , firstBody, firstOpts] = upstream.call.mock.calls[0]!;
+      expect(firstBody.model).toBe("nvidia/nemotron-3-super-120b");
+      expect(firstBody.tools.map((x: any) => x.function.name)).toContain("escalate");
+      expect(firstBody.messages[0].content).toContain("call escalate");
+      expect(firstOpts.maxPaymentAtomic).toBeUndefined();
+      expect(firstCfg.agentKey).toBe(ENCLAVE_KEY);
+
+      const [secondCfg, , secondBody, secondOpts] = upstream.call.mock.calls[1]!;
+      expect(secondBody.model).toBe("deepseek/deepseek-reasoner");
+      expect(secondBody.tools.map((x: any) => x.function.name)).not.toContain("escalate");
+      expect(secondOpts.maxPaymentAtomic).toBe(7000n);
+      expect(secondCfg.agentKey).toBe(ENCLAVE_KEY);
+      expect(upstream.probe).toHaveBeenCalledTimes(1);
+
+      expect(listDecisions(db, "mainnet", 10)).toMatchObject([
+        { action: "hold", model: "deepseek/deepseek-reasoner", escalation: "runway borderline", firstModel: "nvidia/nemotron-3-super-120b", firstReasoning: "unsure" },
+      ]);
+      expect(listEntries(db, "mainnet", 10, 0)).toMatchObject([{ kind: "agent_inference_cost", amount: "-0.007000", txId: paid.transaction }]);
+    });
+
+    it("a fund move proposed by the free first pass escalates", async () => {
+      const t = teeRuntime();
+      upstream.call
+        .mockResolvedValueOnce(reply("aave_supply", '{"usd":10,"reason":"idle"}'))
+        .mockResolvedValueOnce(reply("hold", '{"reason":"no"}'));
+      upstream.probe.mockResolvedValue(7000n);
+      await runCycle({ ...t.deps, maxSteps: 1, observe: async () => teeState(), log: () => {} });
+      expect(upstream.call).toHaveBeenCalledTimes(2);
+      expect(upstream.call.mock.calls[1]![2].model).toBe("deepseek/deepseek-reasoner");
+      expect(listDecisions(db, "mainnet", 10)[0]).toMatchObject({ action: "hold", escalation: expect.stringMatching(/aave_supply.*only the stronger model may move funds/) });
+    });
+
+    it.each([
+      ["tee", true],
+      ["mainnet", false],
+    ])("%s skips the paid pass when Base USDC minus its cap would go below the 1 USD reserve", async (_name, tee) => {
+      const balance = (usdc: string | null, stale = false): BaseBalanceReader => ({
+        get: async () => ({ address: "0x0", usdc, eth: "0.001", explorerUrl: "" }),
+        stale: () => stale,
+      });
+      const mk = (b: BaseBalanceReader) => {
+        if (tee) return teeRuntime(b);
+        const r = createAgentRuntime(loadConfig(base), db, "mainnet", { publish: async (id) => id, dryRun: true, baseBalance: b });
+        closers.push(r.close);
+        return r;
+      };
+      upstream.probe.mockResolvedValue(7000n);
+      for (const [b, why] of [
+        [balance("1.005"), /Base USDC 1\.005000 minus the escalation cap 0\.007000 would leave less than the \$1 reserve/],
+        [balance(null), /Base USDC balance unknown/],
+        [balance("50", true), /Base USDC balance unknown/],
+      ] as const) {
+        upstream.call.mockReset();
+        upstream.call.mockResolvedValueOnce(reply("escalate", '{"reason":"x"}'));
+        const r = await runCycle({ ...mk(b).deps, maxSteps: 1, observe: async () => (tee ? teeState() : state()), log: () => {} });
+        expect(upstream.call).toHaveBeenCalledTimes(1);
+        expect(r.decisions[0]!.action).toMatchObject({ type: "hold", reason: expect.stringMatching(why) });
+      }
+      upstream.call.mockReset();
+      upstream.call.mockResolvedValueOnce(reply("escalate", '{"reason":"x"}')).mockResolvedValueOnce(reply("hold", '{"reason":"ok"}'));
+      await runCycle({ ...mk(balance("1.007")).deps, maxSteps: 1, observe: async () => (tee ? teeState() : state()), log: () => {} });
+      expect(upstream.call).toHaveBeenCalledTimes(2);
+    });
+
+    it("a failed escalation holds", async () => {
+      const t = teeRuntime();
+      upstream.call.mockResolvedValueOnce(reply("escalate", '{"reason":"x"}')).mockRejectedValueOnce(new Error("payment refused"));
+      upstream.probe.mockResolvedValue(7000n);
+      const r = await runCycle({ ...t.deps, maxSteps: 1, observe: async () => teeState(), log: () => {} });
+      expect(r.decisions.map((d) => d.action)).toEqual([{ type: "hold", reason: "escalation to deepseek/deepseek-reasoner failed: payment refused" }]);
+      expect(listDecisions(db, "mainnet", 10)[0]).toMatchObject({ action: "hold", escalation: "x" });
+    });
   });
 
   it("testnet offers stake_hbar and hold only, without escalate", async () => {

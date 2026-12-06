@@ -65,7 +65,7 @@ function teeSystemPrompt(l: Limits, maxSteps: number): string {
     "When the state says to buy credits, call buy_compute_credits with an amount up to the stated maximum; never above it.",
     "Only call an Aave or ETH swap tool when the state says it is allowed now, with an amount inside the stated range.",
     "Staking: if the state shows you already staked to the best node, do not call stake_hbar.",
-    "There are no Hedera swaps and no bridge: your tools are stake_hbar, buy_compute_credits, aave_supply, aave_withdraw, swap_usdc_to_eth and hold.",
+    "There are no Hedera swaps and no bridge: your actions are stake_hbar, buy_compute_credits, aave_supply, aave_withdraw, swap_usdc_to_eth and hold.",
     ...(maxSteps > 1 ? [`A cycle has up to ${maxSteps} steps: after your tools run you see their results and the updated state. Call hold when done.`] : []),
     "Write two to four sentences of reasoning citing the numbers, then call at least one tool. Holding is a fine outcome.",
   ].join("\n");

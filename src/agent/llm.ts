@@ -204,7 +204,7 @@ export type EscalatingDeps = {
 };
 
 const FIRST_PASS_NOTE =
-  "If you are unsure, the numbers are borderline, or you would move funds (swap, bridge, Aave, liquidity), call escalate instead of acting: a stronger model then decides. Fund moves you propose are never executed without it.";
+  "If you are unsure, the numbers are borderline, or you would move funds (swap, bridge, Aave, liquidity, compute credits), call escalate instead of acting: a stronger model then decides. Fund moves you propose are never executed without it.";
 
 const FUND_MOVES = new Set<Action["type"]>([
   "swap_hbar_to_usdc",
@@ -215,11 +215,12 @@ const FUND_MOVES = new Set<Action["type"]>([
   "swap_usdc_to_eth",
   "saucerswap_add_liquidity",
   "saucerswap_remove_liquidity",
+  "buy_compute_credits",
 ]);
 const movesFunds = (a: Action) => FUND_MOVES.has(a.type);
 
 /**
- * Free first pass; a second pass with the stronger model when the first escalates, proposes a fund move (swap, bridge, Aave, LP), fails or
+ * Free first pass; a second pass with the stronger model when the first escalates, proposes a fund move (swap, bridge, Aave, LP, compute credits), fails or
  * returns unusable output. On escalation the first pass's actions are discarded. Never throws.
  */
 export async function decideWithEscalation(input: DecideInput, deps: EscalatingDeps): Promise<AgentDecision> {

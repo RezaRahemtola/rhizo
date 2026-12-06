@@ -11,6 +11,8 @@ type Cfg = Pick<Config, "blockrunApiBase" | "libertaiApiBase" | "agentKey" | "ba
 export type GatewayInferenceDeps = {
   /** Refuses a model whose upstream takes payment. */
   freeOnly?: boolean;
+  /** Runs with the probed payment ceiling before a paid call; throwing refuses the call before any payment. */
+  beforePay?: (ceilingAtomic: bigint) => Promise<void>;
   probe?: typeof probeUpstreamPrice;
   call?: typeof callUpstream;
 };
@@ -48,6 +50,7 @@ export function gatewayInference(cfg: Cfg, modelId: string, deps: GatewayInferen
       return { status: out.status, json: out.json, retryAfterSec: out.retryAfterSec };
     }
     const ceiling = await probe(cfg, model, req);
+    await deps.beforePay?.(ceiling);
     let out: UpstreamResult;
     try {
       out = await call(cfg, model, req, { timeoutMs: UPSTREAM_TIMEOUT_MS, maxPaymentAtomic: ceiling });

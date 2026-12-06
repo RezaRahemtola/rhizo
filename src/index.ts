@@ -121,7 +121,7 @@ const agentStops = cfg.agent.enabled
       .map(({ env, runtime }) => {
         const stop = startLoop(runtime.deps, cfg.agent.intervalMs);
         const reasoning = cfg.tee
-          ? `free models ${cfg.agentModels.join(", ")}, staking and credits only`
+          ? `free models ${cfg.agentModels.join(", ")} escalating to ${cfg.agentEscalationModel}, no Hedera swaps, bridge or LP`
           : env === "mainnet"
             ? `model ${cfg.agentModel} escalating to ${cfg.agentEscalationModel}`
             : `model ${cfg.agentModel}, staking only`;

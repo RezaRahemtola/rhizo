@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decide, decideWithEscalation, decideWithFallback, type Completion, type DecideDeps, type DecideInput } from "../../src/agent/llm.js";
-import { TOOL_DEFS, type ToolDef } from "../../src/agent/actions.js";
+import { TEE_TOOL_DEFS, TOOL_DEFS, type ToolDef } from "../../src/agent/actions.js";
 import { openDb, type Db } from "../../src/db/index.js";
 import { listEntries } from "../../src/db/ledger.js";
 
@@ -212,10 +212,11 @@ describe("decideWithEscalation", () => {
     ["swap_usdc_to_eth", '{"usd":1,"reason":"r"}'],
     ["saucerswap_add_liquidity", '{"usd":40,"reason":"r"}'],
     ["saucerswap_remove_liquidity", '{"share":0.5,"reason":"r"}'],
+    ["buy_compute_credits", '{"usd":2,"reason":"r"}'],
   ])("forces an escalation when the first pass proposes %s", async (name, args) => {
     const p = passes(completion({ content: "move funds", tool_calls: [toolCall(name, args)] }));
     const r = await decideWithEscalation(
-      { ...input, tools: TOOL_DEFS },
+      { ...input, tools: [...TOOL_DEFS, ...TEE_TOOL_DEFS.filter((t) => t.name === "buy_compute_credits")] },
       {
         firstModel: FREE,
         secondModel: STRONG,
