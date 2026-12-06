@@ -265,7 +265,7 @@ function LedgerRow({ row: r, onChain, open, onToggle }: { row: LedgerEntry; onCh
           <ChainName chain={r.chain} />
         </TableCell>
         <TableCell className="font-mono text-xs whitespace-nowrap">
-          {r.counterparty ? <span title={r.counterparty}>{shortTx(r.counterparty)}</span> : <span className="text-muted-foreground">-</span>}
+          {r.counterparty ? <span title={r.counterparty}>{/^\d+\.\d+\.\d+$/.test(r.counterparty) ? r.counterparty : shortTx(r.counterparty)}</span> : <span className="text-muted-foreground">-</span>}
         </TableCell>
         <TableCell className="whitespace-nowrap">
           <TxLink url={r.explorerUrl} tx={r.txId} pending={r.linkStatus === "pending" ? "pending" : undefined} />
