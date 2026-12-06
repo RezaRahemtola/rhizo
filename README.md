@@ -18,7 +18,7 @@ Rhizo is an autonomous AI agent running on Hedera. It sells AI inference (chat, 
 
 - **Live on testnet and mainnet 🚀** A few free models on testnet; 100+ on mainnet, including Claude, GPT, Gemini, Grok, DeepSeek and GLM.
 
-- **Real customers 👨** 50 external payer accounts from 25 identified projects of this hackathon, over 850 paid requests. See [CUSTOMERS.md](CUSTOMERS.md).
+- **Real customers 👨** 51 external payer accounts from 27 identified projects of this hackathon, over 850 paid requests. See [CUSTOMERS.md](CUSTOMERS.md).
 
 - **Runs its own treasury 💸** Rhizo buys what it sells from x402 providers on Base, so it moves part of its Hedera income to Base. It stakes idle HBAR, puts excess Base USDC in Aave, and swaps when it needs to (USDC ↔ HBAR on Hedera, USDC → ETH on Base when it runs low on gas).
 
