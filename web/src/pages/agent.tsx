@@ -9,7 +9,6 @@ import { HcsLivePanel } from "@/components/hcs-live";
 import { LedgerTable } from "@/components/ledger-table";
 import { PnlButton } from "@/components/pnl-button";
 import { LiveDot } from "@/components/live-dot";
-import { AaveCard } from "@/components/aave-card";
 import { BalancesCard } from "@/components/balances-card";
 import { TreasuryCard } from "@/components/treasury-card";
 import { Stat, toneOf } from "@/components/stat";
@@ -170,7 +169,6 @@ export function AgentBooks() {
       <div className="grid grid-cols-1 items-start gap-6 md:grid-cols-2">
         <TreasuryCard />
         <BalancesCard />
-        <AaveCard />
       </div>
     </>
   );

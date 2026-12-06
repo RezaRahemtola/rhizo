@@ -3,9 +3,9 @@ import { EmptyState, ErrorNote } from "@/components/empty-state";
 import { ExternalLink } from "@/components/external-link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { hashscan } from "@/lib/format";
+import { hashscan, usd } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
-import { useTreasury } from "@/lib/queries";
+import { useBaseBalance, useTreasury } from "@/lib/queries";
 
 const fmt = (v: number | null | undefined, digits = 4) =>
   v == null ? "n/a" : new Intl.NumberFormat("en-US", { maximumFractionDigits: digits }).format(v);
@@ -28,6 +28,8 @@ export function TreasuryCard() {
   const nodeName = (id: number) => s?.nodes.find((n) => n.nodeId === id)?.description;
   const stakingOnly = env === "testnet";
   const f = s?.stakingFacts;
+  const base = useBaseBalance(env);
+  const aave = s?.aave && s.aave.valueUsd > 0 ? s.aave : null;
 
   return (
     <Card className="gap-4">
@@ -69,7 +71,16 @@ export function TreasuryCard() {
                 )}
               </>
             )}
-            {t && <Row label="Agent">{t.agent.enabled ? (t.agent.dryRun ? "on · dry run" : "on") : "off"}</Row>}
+            {aave && (
+              <Row label="Aave">
+                {base.data ? (
+                  <ExternalLink href={`https://basescan.org/address/${base.data.address}`}>{usd(aave.valueUsd)}</ExternalLink>
+                ) : (
+                  usd(aave.valueUsd)
+                )}
+                {` · ${fmt(aave.apr * 100, 2)}% APR · ${usd(aave.earnedUsd, true)}`}
+              </Row>
+            )}
           </dl>
         )}
       </CardContent>

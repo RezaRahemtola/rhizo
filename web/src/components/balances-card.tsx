@@ -5,7 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Skeleton } from "@/components/ui/skeleton";
 import { hashscan, shortId } from "@/lib/format";
 import { useNetwork } from "@/lib/network";
-import { useAccountBalance, useBaseBalance } from "@/lib/queries";
+import { useAccountBalance, useBaseBalance, useTreasury } from "@/lib/queries";
 
 const fmtHbar = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 const fmtEth = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
@@ -15,6 +15,8 @@ export function BalancesCard() {
   const { env, network } = useNetwork();
   const q = useAccountBalance();
   const base = useBaseBalance(env);
+  const treasury = useTreasury();
+  const aaveUsd = treasury.data?.state?.aave?.valueUsd ?? 0;
   const usdc = q.data?.tokens.find((t) => t.tokenId === network?.usdcToken);
 
   return (
@@ -63,7 +65,7 @@ export function BalancesCard() {
                 </ExternalLink>
               )}
             </div>
-            <dl className="mt-2 grid grid-cols-2 gap-2">
+            <dl className={`mt-2 grid grid-cols-2 gap-2 ${aaveUsd > 0 ? "sm:grid-cols-3" : ""}`}>
               <div>
                 <dt className="text-xs text-muted-foreground">USDC</dt>
                 <dd className="font-mono text-lg tabular">
@@ -76,6 +78,12 @@ export function BalancesCard() {
                   {base.isPending ? <Skeleton className="h-7 w-16" /> : base.data?.eth != null ? fmtEth.format(Number(base.data.eth)) : "n/a"}
                 </dd>
               </div>
+              {aaveUsd > 0 && (
+                <div className="col-span-2 sm:col-span-1">
+                  <dt className="text-xs text-muted-foreground">USDC in Aave</dt>
+                  <dd className="font-mono text-lg tabular">{fmtUsdc.format(aaveUsd)}</dd>
+                </div>
+              )}
             </dl>
           </div>
         )}
