@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { sdkTxId } from "../dashboard/capital-detect.js";
-import { basescanTx, hashscanTx, hyperliquidTx } from "../explorer.js";
+import { basescanTx, hashscanTx } from "../explorer.js";
 import type { Db } from "./index.js";
 import { insertEntry } from "./ledger.js";
 import { log } from "../log.js";
@@ -9,7 +9,7 @@ const USD_ASSETS = new Set(["USDC", "USDT", "USD"]);
 
 const entrySchema = z.object({
   env: z.enum(["testnet", "mainnet"]),
-  chain: z.enum(["hedera", "base", "hyperliquid"]),
+  chain: z.enum(["hedera", "base"]),
   asset: z.string().trim().min(1).transform((a) => a.toUpperCase()),
   amount: z.string().regex(/^\d+(\.\d+)?$/).refine((a) => Number(a) > 0, "amount must be positive"),
   tx: z.string().trim().min(1),
@@ -24,7 +24,7 @@ const entrySchema = z.object({
 
 function explorer(e: z.infer<typeof entrySchema>): string {
   if (e.chain === "hedera") return hashscanTx(e.env, e.tx);
-  return e.chain === "base" ? basescanTx(e.tx) : hyperliquidTx(e.tx);
+  return basescanTx(e.tx);
 }
 
 /** Inserts missing capital rows from the CAPITAL_ENTRIES JSON; never throws. Returns the number inserted. */

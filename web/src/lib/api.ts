@@ -80,7 +80,6 @@ export type Summary = {
   costsUsd: number;
   /** Part of costsUsd: the agent's own reasoning, paid upstream at cost. */
   agentInferenceUsd?: number;
-  tradingPnlUsd: number;
   yieldUsd?: number;
   ownerRevenueUsd: number;
   ownerRequests: number;
@@ -120,9 +119,6 @@ export type LedgerKind =
   | "agent_inference_cost"
   | "compute_cost"
   | "hedera_fee"
-  | "trade_open"
-  | "trade_close"
-  | "trade_settlement"
   | "trading_fee"
   | "swap"
   | "bridge"

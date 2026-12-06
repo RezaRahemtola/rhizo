@@ -29,7 +29,6 @@ type Event = { ts: string; order: number; kind: string; label: string; delta: nu
 
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 const COST_KINDS = new Set(["upstream_cost", "agent_inference_cost", "compute_cost", "hedera_fee", "trading_fee", "bridge"]);
-const TRADE_KINDS = new Set(["trade_open", "trade_close", "trade_settlement"]);
 const LABELS: Record<string, string> = {
   revenue: "Payment",
   sale: "Sale",
@@ -42,9 +41,6 @@ const LABELS: Record<string, string> = {
   bridge: "Bridge fee",
   swap: "Swap",
   yield: "Yield",
-  trade_open: "Trade open",
-  trade_close: "Trade close",
-  trade_settlement: "Trade settlement",
 };
 
 /**
@@ -62,7 +58,7 @@ export function pnlSeries(db: Db, env: Env, gas: GasDetails | undefined, include
   const rows = db
     .prepare(
       `SELECT id, ts, kind, usd_value, upstream_cost, note, request_id, model FROM ledger_entries
-       WHERE env = ? AND kind IN ('revenue','sale','refund','upstream_cost','agent_inference_cost','compute_cost','hedera_fee','trading_fee','bridge','swap','yield','trade_open','trade_close','trade_settlement')`,
+       WHERE env = ? AND kind IN ('revenue','sale','refund','upstream_cost','agent_inference_cost','compute_cost','hedera_fee','trading_fee','bridge','swap','yield')`,
     )
     .all(env) as { id: number; ts: string; kind: string; usd_value: number; upstream_cost: string | null; note: string | null; request_id: string | null; model: string | null }[];
 
@@ -77,7 +73,7 @@ export function pnlSeries(db: Db, env: Env, gas: GasDetails | undefined, include
     } else if (COST_KINDS.has(r.kind)) {
       if (r.kind === "upstream_cost" && r.request_id !== null && ownerReq.has(r.request_id)) continue;
       delta = -Math.abs(r.usd_value);
-    } else if (r.kind === "swap" || r.kind === "yield" || TRADE_KINDS.has(r.kind)) delta = r.usd_value;
+    } else if (r.kind === "swap" || r.kind === "yield") delta = r.usd_value;
     else continue;
     const label = r.kind === "sale" && r.model ? `Sale: ${r.model}` : (LABELS[r.kind] ?? r.kind);
     events.push({ ts: r.ts, order: r.id, kind: r.kind, label, delta });

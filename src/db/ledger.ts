@@ -9,9 +9,6 @@ export type LedgerKind =
   | "agent_inference_cost"
   | "compute_cost"
   | "hedera_fee"
-  | "trade_open"
-  | "trade_close"
-  | "trade_settlement"
   | "trading_fee"
   | "swap"
   | "bridge"
@@ -85,7 +82,6 @@ export type Summary = {
   costsUsd: number;
   /** Part of costsUsd: the agent's own reasoning, paid upstream at cost. */
   agentInferenceUsd: number;
-  tradingPnlUsd: number;
   /** Aave interest and LP gains realised on withdrawal; already part of netUsd. */
   yieldUsd: number;
   /** Owner payments minus refunds. */
@@ -253,7 +249,6 @@ export function summary(db: Db, env: Env): Summary {
   );
   const ownerRevenueUsd = round6(sum("kind IN ('owner_revenue', 'owner_sale')") - sumAbs(`kind = 'refund' AND ${ownerNote}`));
   const ownerCostUsd = round6(sumAbs(ownerLegacyCost) + sumText("upstream_cost", "kind = 'owner_sale'"));
-  const tradingPnlUsd = round6(sum("kind IN ('trade_open','trade_close','trade_settlement')"));
   const yieldUsd = round6(sum("kind = 'yield'"));
   // Pending sales hold a worst-case full refund and no cost yet, so they stay out.
   const credits = `kind = 'sale' AND model = 'aleph-credits' AND sale_status <> 'pending'`;
@@ -270,7 +265,6 @@ export function summary(db: Db, env: Env): Summary {
       marginUsd: round6(creditRevenueUsd - creditCostUsd),
     },
     agentInferenceUsd: round6(sumAbs("kind = 'agent_inference_cost'")),
-    tradingPnlUsd,
     yieldUsd,
     ownerRevenueUsd,
     ownerCostUsd,
@@ -278,7 +272,7 @@ export function summary(db: Db, env: Env): Summary {
     ownerRequests: count(`SELECT COUNT(*) AS n FROM ledger_entries WHERE env = ? AND kind IN ('owner_revenue', 'owner_sale')`),
     capitalInUsd: round6(sumAbs("kind = 'capital_in'")),
     capitalOutUsd: round6(sumAbs("kind = 'capital_out'")),
-    netUsd: round6(revenueUsd - costsUsd + tradingPnlUsd + yieldUsd),
+    netUsd: round6(revenueUsd - costsUsd + yieldUsd),
     uniquePayers: count(
       `SELECT COUNT(DISTINCT counterparty) AS n FROM ledger_entries WHERE env = ? AND kind IN ('revenue', 'sale') AND counterparty IS NOT NULL`,
     ),

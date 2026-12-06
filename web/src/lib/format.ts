@@ -73,9 +73,6 @@ export const KIND_LABEL: Record<string, string> = {
   agent_inference_cost: "Agent reasoning",
   compute_cost: "Compute (Aleph)",
   hedera_fee: "Hedera fee",
-  trade_open: "Trade open",
-  trade_close: "Trade close",
-  trade_settlement: "Settlement",
   trading_fee: "Trading fee",
   swap: "Swap",
   bridge: "Bridge",
@@ -101,4 +98,4 @@ export function plainAmount(amount: string): string {
   return abs.includes(".") ? abs.replace(/0+$/, "").replace(/\.$/, "") : abs;
 }
 
-export const CHAIN_LABEL: Record<string, string> = { hedera: "Hedera", base: "Base", hyperliquid: "Hyperliquid" };
+export const CHAIN_LABEL: Record<string, string> = { hedera: "Hedera", base: "Base" };

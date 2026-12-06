@@ -10,7 +10,3 @@ export function hashscanTx(env: Env, txId: string): string {
 export function basescanTx(hash: string): string {
   return `https://basescan.org/tx/${hash}`;
 }
-
-export function hyperliquidTx(hash: string): string {
-  return `https://app.hyperliquid.xyz/explorer/tx/${hash}`;
-}

@@ -40,15 +40,15 @@ const decision: DecisionRow = {
   cycleId: "c1",
   ts: "2026-12-03T10:00:00.000Z",
   env: "testnet",
-  action: "trade_open",
+  action: "stake_hbar",
   model: null,
   escalation: null,
   firstModel: null,
   firstReasoning: null,
   dry: false,
   step: 1,
-  params: JSON.stringify({ market: "ETH", px: 3500.5, edge: 0.07 }),
-  reasoning: "edge above threshold",
+  params: JSON.stringify({ nodeId: 3 }),
+  reasoning: "idle HBAR above reserve",
   inputsDigest: null,
   guardResult: null,
   outcome: null,
@@ -119,10 +119,10 @@ describe("encodeDecision", () => {
     expect(live.out).toBeUndefined();
   });
 
-  it("includes act, p, px and edge", () => {
+  it("includes act and p", () => {
     const m = JSON.parse(encodeDecision(decision));
-    expect(m).toMatchObject({ v: 1, t: "decision", id: 3, env: "testnet", act: "trade_open", px: 3500.5, edge: 0.07, why: "edge above threshold" });
-    expect(JSON.parse(m.p)).toMatchObject({ market: "ETH" });
+    expect(m).toMatchObject({ v: 1, t: "decision", id: 3, env: "testnet", act: "stake_hbar", why: "idle HBAR above reserve" });
+    expect(JSON.parse(m.p)).toMatchObject({ nodeId: 3 });
   });
 
   it("truncates why first, then p", () => {
@@ -130,12 +130,12 @@ describe("encodeDecision", () => {
     expect(bytes(longWhy)).toBeLessThanOrEqual(1024);
     const a = JSON.parse(longWhy);
     expect(a.why.endsWith("…")).toBe(true);
-    expect(JSON.parse(a.p)).toMatchObject({ market: "ETH" });
+    expect(JSON.parse(a.p)).toMatchObject({ nodeId: 3 });
 
     const longBoth = encodeDecision({
       ...decision,
       reasoning: "y".repeat(5000),
-      params: JSON.stringify({ px: 1, edge: 2, blob: "z".repeat(5000) }),
+      params: JSON.stringify({ nodeId: 3, blob: "z".repeat(5000) }),
     });
     expect(bytes(longBoth)).toBeLessThanOrEqual(1024);
     const b = JSON.parse(longBoth);

@@ -88,16 +88,6 @@ export function encodeLedger(row: LedgerRow): string {
   });
 }
 
-function paramField(params: string | null, key: "px" | "edge"): number | undefined {
-  if (!params) return undefined;
-  try {
-    const v = (JSON.parse(params) as Record<string, unknown> | null)?.[key];
-    return typeof v === "number" ? v : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function encodeDecision(row: DecisionRow): string {
   return compact({
     v: 1,
@@ -109,8 +99,6 @@ export function encodeDecision(row: DecisionRow): string {
     cy: row.cycleId,
     st: row.step,
     p: row.params,
-    px: paramField(row.params, "px"),
-    edge: paramField(row.params, "edge"),
     g: row.guardResult,
     d: row.inputsDigest,
     m: row.model,

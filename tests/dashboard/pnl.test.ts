@@ -41,7 +41,7 @@ function seed() {
   finalizeSale(db, s2, { upstreamCostAtomic: 3000n, refundAtomic: 0n });
   insertEntry(db, { ...base, kind: "capital_in", amount: "10.000000", usdValue: 10, ts: t(1_700_000_050) });
   insertEntry(db, { ...base, kind: "agent_inference_cost", amount: "-0.004000", usdValue: -0.004, ts: t(1_700_000_300) });
-  insertEntry(db, { ...base, kind: "trade_close", amount: "0.010000", usdValue: 0.01, ts: t(1_700_000_400) });
+  insertEntry(db, { ...base, kind: "yield", amount: "0.010000", usdValue: 0.01, ts: t(1_700_000_400) });
   insertEntry(db, { ...base, kind: "swap", amount: "-0.001000", usdValue: -0.001, ts: t(1_700_000_500) });
   db.prepare(`UPDATE ledger_entries SET ts = ? WHERE request_id = 'a'`).run(t(1_700_000_100));
   db.prepare(`UPDATE ledger_entries SET ts = ? WHERE request_id = 'b'`).run(t(1_700_000_200));
@@ -70,7 +70,7 @@ describe("GET /api/pnl", () => {
     expect(withSetup.points.at(-1).cumulativeUsd).toBeCloseTo(sum.netAfterGasUsd, 6);
     expect(without.finalUsd).toBeCloseTo(sum.netAfterOperatingGasUsd, 6);
     expect(without.points.at(-1).cumulativeUsd).toBeCloseTo(sum.netAfterOperatingGasUsd, 6);
-    expect(withSetup.points.map((p: { kind: string }) => p.kind)).toEqual(["setup_cost", "sale", "gas", "agent_inference_cost", "trade_close", "gas", "swap"]);
+    expect(withSetup.points.map((p: { kind: string }) => p.kind)).toEqual(["setup_cost", "sale", "gas", "agent_inference_cost", "yield", "gas", "swap"]);
     expect(without.points.some((p: { kind: string }) => p.kind === "setup_cost")).toBe(false);
     expect(withSetup.capped).toBe(false);
   });
@@ -102,7 +102,7 @@ describe("GET /api/pnl", () => {
   it("excludes owner sales and capital", async () => {
     const body = (await request(build([])).get("/api/pnl?env=testnet")).body;
     const kinds = body.points.map((p: { kind: string }) => p.kind);
-    expect(kinds).toEqual(["sale", "agent_inference_cost", "trade_close", "swap"]);
+    expect(kinds).toEqual(["sale", "agent_inference_cost", "yield", "swap"]);
     expect(body.points[0]).toMatchObject({ label: "Sale: m1", deltaUsd: 0.006 });
   });
 

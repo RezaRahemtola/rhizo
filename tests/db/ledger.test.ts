@@ -5,7 +5,7 @@ import { formatUsdc, insertEntry, listEntries, setHcsSeq, summary, unpublished, 
 import { beginSale, recordFlatSale } from "../../src/db/sales.js";
 import { getRequest, insertRequest, updateRequest } from "../../src/db/requests.js";
 import { AAVE_POOL } from "../../src/base/aave.js";
-import { basescanTx, hashscanTx, hyperliquidTx } from "../../src/explorer.js";
+import { basescanTx, hashscanTx } from "../../src/explorer.js";
 
 const base: LedgerEntryInput = {
   env: "testnet",
@@ -43,7 +43,6 @@ describe("summary", () => {
     expect(s.uniquePayers).toBe(2);
     expect(s.paidRequests).toBe(3);
     expect(s.costsUsd).toBe(0);
-    expect(s.tradingPnlUsd).toBe(0);
   });
 
   it("keeps capital out of revenue, costs, pnl, net and counts", () => {
@@ -56,7 +55,6 @@ describe("summary", () => {
     expect(s.capitalOutUsd).toBe(5);
     expect(s.revenueUsd).toBe(0.002);
     expect(s.costsUsd).toBe(0);
-    expect(s.tradingPnlUsd).toBe(0);
     expect(s.netUsd).toBe(0.002);
     expect(s.uniquePayers).toBe(1);
     expect(s.paidRequests).toBe(1);
@@ -77,14 +75,13 @@ describe("summary", () => {
     expect(s.capitalInUsd).toBe(0);
   });
 
-  it("sums trading pnl and costs, net combines them", () => {
-    insertEntry(db, { ...base, kind: "trade_open", chain: "hyperliquid", amount: "-2", usdValue: -2 });
-    insertEntry(db, { ...base, kind: "trade_settlement", chain: "hyperliquid", amount: "3", usdValue: 3 });
+  it("sums yield and costs, net combines them", () => {
+    insertEntry(db, { ...base, kind: "yield", chain: "base", amount: "1", usdValue: 1 });
     insertEntry(db, { ...base, kind: "upstream_cost", chain: "base", amount: "-0.0005", usdValue: -0.0005 });
     insertEntry(db, { ...base, kind: "swap", chain: "hedera", amount: "-0.01", usdValue: -0.01 });
     insertEntry(db, { ...base });
     const s = summary(db, "testnet");
-    expect(s.tradingPnlUsd).toBe(1);
+    expect(s.yieldUsd).toBe(1);
     expect(s.costsUsd).toBe(0.0105);
     expect(s.netUsd).toBe(0.9915);
   });
@@ -178,7 +175,6 @@ describe("explorer links", () => {
     );
     expect(hashscanTx("mainnet", "0.0.1@2.3")).toBe("https://hashscan.io/mainnet/transaction/0.0.1-2-3");
     expect(basescanTx("0xabc")).toBe("https://basescan.org/tx/0xabc");
-    expect(hyperliquidTx("0xdef")).toContain("0xdef");
   });
 });
 

@@ -17,13 +17,6 @@ function Mark({ chain }: { chain: string }) {
           <path d="M12 18.5a6.5 6.5 0 1 1 6.4-7.7H10.2v1.4h8.2a6.5 6.5 0 0 1-6.4 6.3Z" fill="#fff" />
         </>
       );
-    case "hyperliquid":
-      return (
-        <>
-          <circle cx="12" cy="12" r="11" fill="#1F8F82" />
-          <path d="M5 12.5c1.8 0 2.2-3.6 4-3.6 2 0 1.6 5.4 3.6 5.4 1.7 0 1.6-3.2 3-3.2.7 0 1 .6 3.4.6" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-        </>
-      );
     default:
       return <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" strokeWidth="2" />;
   }

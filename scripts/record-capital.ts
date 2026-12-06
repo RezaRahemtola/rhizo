@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import type { Env } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
 import { insertEntry } from "../src/db/ledger.js";
-import { basescanTx, hashscanTx, hyperliquidTx } from "../src/explorer.js";
+import { basescanTx, hashscanTx } from "../src/explorer.js";
 
 const { values: a } = parseArgs({
   options: {
@@ -18,9 +18,7 @@ const { values: a } = parseArgs({
 
 if (a.env !== "testnet" && a.env !== "mainnet") throw new Error("--env must be testnet or mainnet");
 if (a.direction !== "in" && a.direction !== "out") throw new Error("--direction must be in or out");
-if (a.chain !== "hedera" && a.chain !== "base" && a.chain !== "hyperliquid") {
-  throw new Error("--chain must be hedera, base or hyperliquid");
-}
+if (a.chain !== "hedera" && a.chain !== "base") throw new Error("--chain must be hedera or base");
 if (!a.asset) throw new Error("--asset is required");
 if (!["USDC", "USDT", "USD"].includes(a.asset)) throw new Error("--asset must be a USD stablecoin (USDC, USDT, USD)");
 if (!a.amount || !/^\d+(\.\d+)?$/.test(a.amount) || Number(a.amount) <= 0) {
@@ -32,7 +30,6 @@ const explorerUrl = (() => {
   if (!a.tx) return undefined;
   if (a.chain === "hedera") return hashscanTx(env, a.tx);
   if (a.chain === "base") return basescanTx(a.tx);
-  if (a.chain === "hyperliquid") return hyperliquidTx(a.tx);
   return undefined;
 })();
 
