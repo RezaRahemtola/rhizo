@@ -112,6 +112,22 @@ describe("paidRequest", () => {
     expect(fake).toHaveBeenCalledOnce();
   });
 
+  it("pays above $1 when within its own ceiling", async () => {
+    const { fake, calls } = server402([req({ amount: "1500000" })]);
+    const out = await paidRequest(cfg, "http://x/", {}, { maxAtomic: 2_000_000n, schemes: ["exact"], fetchImpl: fake as unknown as typeof fetch });
+    expect(out.response.status).toBe(200);
+    expect(out.payment).toMatchObject({ scheme: "exact", authorizedAtomic: 1_500_000n });
+    expect(calls[1]!.headers.get("PAYMENT-SIGNATURE")).toBeTruthy();
+  });
+
+  it("refuses above its own ceiling when that ceiling is above $1", async () => {
+    const { fake } = server402([req({ amount: "2000001" })]);
+    const err = await paidRequest(cfg, "http://x/", {}, { maxAtomic: 2_000_000n, schemes: ["exact"], fetchImpl: fake as unknown as typeof fetch }).catch((e) => e);
+    expect(err).toBeInstanceOf(PriceCeilingError);
+    expect(err.askedAtomic).toBe(2_000_001n);
+    expect(fake).toHaveBeenCalledOnce();
+  });
+
   it("pays upto within the ceiling and reports the settled amount", async () => {
     const { fake, calls } = server402([req({ amount: "4000" }), upto("4000")]);
     const out = await paidRequest(cfg, "http://x/", {}, { maxAtomic: 4000n, schemes: ["exact", "upto"], fetchImpl: fake as unknown as typeof fetch });

@@ -140,7 +140,9 @@ export async function paidRequest(
   let payment: UpstreamPayment | undefined;
   let signed: SignedPayment | undefined;
   let overCeiling: bigint | undefined;
+  // The library caps each payment at $1 by default; opts.maxAtomic, enforced by the policy below, is the only cap.
   const client = baseClient(cfg, opts.schemes)
+    .setSpendControls({ maxAmountPerPayment: false })
     .registerPolicy((_v, reqs) => {
       const within = reqs.filter((r) => BigInt(r.amount) <= opts.maxAtomic);
       if (within.length === 0) overCeiling = reqs.reduce((m, r) => (BigInt(r.amount) < m ? BigInt(r.amount) : m), BigInt(reqs[0]!.amount));
