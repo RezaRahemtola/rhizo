@@ -81,8 +81,8 @@ printf 'commit=%s\nimage_sha256=%s\n' "$COMMIT" "$IMAGE_SHA" > "$OUT_DIR/$stamp-
 
 aleph vprogram create "$NAME" \
   --workload "$IMAGE" \
-  --vcpus 2 \
-  --memory 4096 \
+  --vcpus 1 \
+  --memory 2048 \
   --crn "$CRN" \
   --wait 1200 \
   --json | tee "$OUT_DIR/$stamp-create.json"

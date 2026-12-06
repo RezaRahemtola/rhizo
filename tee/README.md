@@ -61,7 +61,7 @@ another remote), or when any build input (`package.json`, `pnpm-lock.yaml`, `pnp
 `web/package.json`, `scripts/build.mjs`, `src/`, `tee/`) has uncommitted or untracked changes.
 
 The script builds the image, then runs
-`aleph vprogram create <name> --workload <image> --vcpus 2 --memory 4096 --crn 685ad7a7c344 --wait 1200 --json`,
+`aleph vprogram create <name> --workload <image> --vcpus 1 --memory 2048 --crn 685ad7a7c344 --wait 1200 --json`,
 `aleph vprogram show <hash> --json`, and reads the message itself from the Aleph API
 (`ALEPH_API_URL`, default `https://api2.aleph.im`). It prints the commit, the image sha256, the item
 hash, the attested endpoint, the launch measurements, the workload and hash-tree STORE messages
