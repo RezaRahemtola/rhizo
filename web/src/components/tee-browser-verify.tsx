@@ -1,5 +1,5 @@
 import { CheckIcon, LoaderCircleIcon, XIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { VProgram } from "@/lib/aleph-message";
 import type { TeeAttestation, TeeStatus } from "@/lib/api";
@@ -70,14 +70,20 @@ type State = { kind: "idle" } | { kind: "running" } | { kind: "done"; checks: Ch
 export function TeeBrowserVerify({ att, tee, current }: { att: TeeAttestation; tee?: TeeStatus; current: boolean }) {
   const [state, setState] = useState<State>({ kind: "idle" });
   const ready = !!tee?.reportHex && current;
-  // A result belongs to one report: a new boot (new key, new report) clears it.
-  useEffect(() => setState({ kind: "idle" }), [tee?.reportHex]);
+  // A result belongs to one report: a new boot (new key, new report) clears it, and a run started for an older report
+  // never sets its result.
+  const run = useRef(0);
+  useEffect(() => {
+    run.current++;
+    setState({ kind: "idle" });
+  }, [tee?.reportHex]);
   const verify = () => {
     if (!tee) return;
+    const id = ++run.current;
     setState({ kind: "running" });
     runChecks(att, tee).then(
-      (checks) => setState({ kind: "done", checks }),
-      (e: unknown) => setState({ kind: "error", message: e instanceof Error ? e.message : String(e) }),
+      (checks) => run.current === id && setState({ kind: "done", checks }),
+      (e: unknown) => run.current === id && setState({ kind: "error", message: e instanceof Error ? e.message : String(e) }),
     );
   };
   const passed = state.kind === "done" && state.checks.every((c) => c.ok);

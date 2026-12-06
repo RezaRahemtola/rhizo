@@ -71,7 +71,7 @@ export function TeeVerify({ att, tee, current }: { att: TeeAttestation; tee?: Te
         <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-5 py-4 font-semibold select-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
           <ChevronRightIcon aria-hidden="true" className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
           Verify it yourself
-          <span className="ml-auto text-xs font-normal text-muted-foreground">{rebuild ? "AMD signature, measurement and address checked in your browser" : "check it yourself"}</span>
+          <span className="ml-auto text-xs font-normal text-muted-foreground">{rebuild ? "AMD signature, measurement and address checkable in your browser" : "check it yourself"}</span>
         </summary>
         <div className="flex flex-col gap-6 border-t px-5 py-5">
           <p className="text-sm text-muted-foreground">
