@@ -25,4 +25,13 @@ describe("proxy provenance", () => {
   ])("rejects %j", (env, err) => {
     expect(() => provenanceFromEnv(env)).toThrow(err);
   });
+
+  it("is required in production", () => {
+    expect(() => provenanceFromEnv({ NODE_ENV: "production" })).toThrow(/TEE_SOURCE_COMMIT.*required/);
+    expect(() => provenanceFromEnv({ NODE_ENV: "production", TEE_SOURCE_COMMIT: COMMIT })).toThrow(/TEE_IMAGE_SHA256.*required/);
+    expect(provenanceFromEnv({ NODE_ENV: "production", TEE_SOURCE_COMMIT: COMMIT, TEE_IMAGE_SHA256: IMAGE })).toEqual({
+      sourceCommit: COMMIT,
+      imageSha256: IMAGE,
+    });
+  });
 });

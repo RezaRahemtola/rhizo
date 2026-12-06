@@ -43,6 +43,7 @@ export interface TeeProxy {
 }
 
 const ATTESTATION_PATH = "/api/tee/attestation";
+const KEEP_ALIVE_TIMEOUT_MS = 95_000;
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -292,6 +293,9 @@ export function createTeeProxy(opts: TeeProxyOptions): TeeProxy {
       else res.destroy();
     });
   });
+  // Above Traefik's 90 s idle timeout, so the proxy never closes a connection Traefik is about to reuse.
+  server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = KEEP_ALIVE_TIMEOUT_MS + 1_000;
 
   async function close(): Promise<void> {
     closed = true;

@@ -144,6 +144,12 @@ describe("tee proxy", () => {
     });
   });
 
+  it("keeps idle connections open longer than Traefik's idle timeout, headers timeout above it", () => {
+    const p = createTeeProxy({ itemHash: HASH, tcbFloor: FLOOR, attest: async () => attestation() });
+    expect(p.server.keepAliveTimeout).toBeGreaterThan(90_000);
+    expect(p.server.headersTimeout).toBeGreaterThan(p.server.keepAliveTimeout);
+  });
+
   it("retries verification with backoff until it passes", async () => {
     let calls = 0;
     const p = await startProxy(async () => {
