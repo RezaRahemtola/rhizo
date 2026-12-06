@@ -23,7 +23,7 @@ const snpExec = async (_file: string, args: string[]) => {
 };
 const preflight = async () => {};
 
-const ENV_KEYS = ["AGENT_PRIVATE_KEY", "HEDERA_MAINNET_ACCOUNT", "HCS_MAINNET_LEDGER_TOPIC", "HCS_MAINNET_DECISIONS_TOPIC", "TEE_MODE"];
+const ENV_KEYS = ["AGENT_PRIVATE_KEY", "HEDERA_MAINNET_ACCOUNT", "HCS_MAINNET_LEDGER_TOPIC", "HCS_MAINNET_DECISIONS_TOPIC", "TEE_MODE", "TEE_WALLET_CREATED_AT"];
 
 describe("boot", () => {
   const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -79,6 +79,7 @@ describe("boot", () => {
     });
     const exec = vi.fn(snpExec);
 
+    const bootAt = Date.now();
     await boot({
       mirror,
       hedera: (_account, key) => {
@@ -100,7 +101,11 @@ describe("boot", () => {
       HCS_MAINNET_LEDGER_TOPIC: "0.0.1001",
       HCS_MAINNET_DECISIONS_TOPIC: "0.0.1002",
       TEE_MODE: "true",
+      TEE_WALLET_CREATED_AT: expect.stringMatching(/^\d+$/),
     });
+    const createdAt = Number(envAtImport.TEE_WALLET_CREATED_AT);
+    expect(createdAt).toBeGreaterThanOrEqual(bootAt);
+    expect(createdAt).toBeLessThanOrEqual(Date.now());
     expect(ops.associate).toHaveBeenCalledWith("0.0.456858");
     expect(statusAtImport).toBe("starting");
 

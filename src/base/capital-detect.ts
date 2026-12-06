@@ -2,7 +2,7 @@ import type { Db } from "../db/index.js";
 import { isOwner } from "../db/capital.js";
 import { formatUsdc, insertEntry } from "../db/ledger.js";
 import { basescanTx } from "../explorer.js";
-import { createTransferScanner, measureBlockMs, resumeBlock, type LinkerClient } from "./upstream-linker.js";
+import { START_MARGIN_MS, createTransferScanner, measureBlockMs, resumeBlock, type LinkerClient } from "./upstream-linker.js";
 
 /**
  * Owner capital on Base, from USDC Transfer logs: owner EVM address -> agent is capital_in, agent -> owner
@@ -18,8 +18,11 @@ export type BaseCapitalDeps = {
   publicClient: LinkerClient;
   address: `0x${string}`;
   ownerAddresses: readonly string[];
-  /** Largest eth_getLogs block span; halves on a failed request. */
+  /** Largest eth_getLogs block span; halves on a failed request, grows back after successes. */
   maxRange?: number;
+  /** When the agent wallet was created (TEE enclave key, made at boot): the first scan starts START_MARGIN_MS before it. */
+  walletCreatedAtMs?: number;
+  now?: () => number;
   /** Caps block ranges per run; the cursor lets the next run continue. */
   maxRequests?: number;
   intervalMs?: number;
@@ -39,6 +42,13 @@ export function createBaseCapitalDetector(deps: BaseCapitalDeps) {
        AND (lower(tx_id) = ? OR lower(upstream_tx) = ? OR lower(refund_tx) = ?)`,
   );
 
+  /** At most FIRST_RUN_WINDOW_MS behind the head; for a wallet of known age, from just before its creation. */
+  function firstBlock(head: number, blockMs: number): number {
+    let windowMs = FIRST_RUN_WINDOW_MS;
+    if (deps.walletCreatedAtMs !== undefined) windowMs = Math.min(windowMs, Math.max(0, (deps.now ?? Date.now)() - deps.walletCreatedAtMs) + START_MARGIN_MS);
+    return Math.max(0, head - Math.ceil(windowMs / blockMs));
+  }
+
   /** Scans up to the settled head; returns the number of rows recorded. Throws on RPC failure. */
   async function run(): Promise<number> {
     if (!deps.ownerAddresses.some((o) => /^0x[0-9a-f]{40}$/i.test(o))) return 0;
@@ -46,7 +56,7 @@ export function createBaseCapitalDetector(deps: BaseCapitalDeps) {
     const blockMs = await measureBlockMs(publicClient, head);
     const settled = head - Math.ceil(SETTLE_MS / blockMs);
     const cursor = getCursor();
-    const from = cursor === undefined ? Math.max(0, head - Math.ceil(FIRST_RUN_WINDOW_MS / blockMs)) : resumeBlock(cursor, settled, blockMs);
+    const from = cursor === undefined ? firstBlock(head, blockMs) : resumeBlock(cursor, settled, blockMs);
     let recorded = 0;
     await scan({
       filters: [{ to: deps.address }, { from: deps.address }],

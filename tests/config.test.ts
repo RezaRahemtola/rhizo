@@ -106,4 +106,10 @@ describe("TEE_MODE", () => {
       creditsUrl: "https://api.libertai.io/libertai/aleph-credits",
     });
   });
+
+  it("reads the enclave wallet creation time", () => {
+    expect(loadConfig({ ...tee, TEE_WALLET_CREATED_AT: "1800000000000" }).tee?.walletCreatedAtMs).toBe(1_800_000_000_000);
+    expect(loadConfig(tee).tee?.walletCreatedAtMs).toBeUndefined();
+    expect(() => loadConfig({ ...tee, TEE_WALLET_CREATED_AT: "yesterday" })).toThrow(/TEE_WALLET_CREATED_AT/);
+  });
 });

@@ -91,6 +91,50 @@ describe("Base owner capital", () => {
     expect(rows()).toHaveLength(1);
   });
 
+  it("starts a fresh enclave's first scan 10 min before the wallet was created", async () => {
+    const { client, calls } = stub([
+      { block: 60_000, hash: hash(10), from: OWNER, to: AGENT, value: 1_000_000n },
+      { block: 98_900, hash: hash(11), from: OWNER, to: AGENT, value: 2_000_000n },
+    ]);
+    const walletCreatedAtMs = NOW_S * 1000 - 30 * 60_000;
+    expect(await detector(client, { walletCreatedAtMs, now: () => NOW_S * 1000 }).run()).toBe(1);
+    // (30 + 10) min at 2 s blocks = 1200 blocks behind the head.
+    expect(calls[0]!.from).toBe(BigInt(HEAD - 1200));
+    expect(rows()).toMatchObject([{ tx_id: hash(11) }]);
+  });
+
+  it("never starts a first scan further back than 3 days, even for an older wallet", async () => {
+    const head = 300_000;
+    const calls: bigint[] = [];
+    const client = {
+      getBlockNumber: async () => BigInt(head),
+      getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({ timestamp: BigInt(NOW_S - (head - Number(blockNumber)) * 2) }),
+      getLogs: async (a: { fromBlock: bigint }) => (calls.push(a.fromBlock), []),
+    } as unknown as LinkerClient;
+    await detector(client, { walletCreatedAtMs: NOW_S * 1000 - 10 * 24 * 3600_000, now: () => NOW_S * 1000 }).run();
+    expect(calls[0]).toBe(BigInt(head - 129_600));
+  });
+
+  it("grows its getLogs range back after a failed request", async () => {
+    let fail = 1;
+    const spans: number[] = [];
+    const client = {
+      getBlockNumber: async () => BigInt(HEAD),
+      getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({ timestamp: tsOf(blockNumber) }),
+      getLogs: async (a: { fromBlock: bigint; toBlock: bigint }) => {
+        spans.push(Number(a.toBlock - a.fromBlock) + 1);
+        if (fail-- > 0) throw new Error("rate limited");
+        return [];
+      },
+    } as unknown as LinkerClient;
+    const d = detector(client, { maxRange: 1000, maxRequests: 8 });
+    await expect(d.run()).rejects.toThrow(/rate limited/);
+    spans.length = 0;
+    await d.run();
+    // Two filters per range: 3 ranges at 500, then back to 1000.
+    expect(spans).toEqual([500, 500, 500, 500, 500, 500, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000]);
+  });
+
   it("holds back transfers younger than the settle window", async () => {
     const { client } = stub([{ block: HEAD - 10, hash: hash(6), from: OWNER, to: AGENT, value: 1_000_000n }]);
     expect(await detector(client).run()).toBe(0);

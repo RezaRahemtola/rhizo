@@ -22,7 +22,7 @@ const MIRROR: Record<Env, string> = {
 
 export type CapitalDetectDeps = {
   db: Db;
-  cfg: Pick<Config, "hedera" | "ownerAddresses" | "enabledNetworks">;
+  cfg: Pick<Config, "hedera" | "ownerAddresses" | "enabledNetworks" | "tee">;
   mirrorBase?: Partial<Record<Env, string>>;
   fetchImpl?: typeof fetch;
   intervalMs?: number;
@@ -186,7 +186,12 @@ export function startCapitalDetector(deps: CapitalDetectDeps): () => void {
   if (deps.cfg.ownerAddresses.length === 0) return () => {};
   const base =
     deps.base && deps.cfg.enabledNetworks.includes("mainnet")
-      ? createBaseCapitalDetector({ db: deps.db, ...deps.base, ownerAddresses: deps.cfg.ownerAddresses })
+      ? createBaseCapitalDetector({
+          db: deps.db,
+          ...deps.base,
+          ownerAddresses: deps.cfg.ownerAddresses,
+          walletCreatedAtMs: deps.cfg.tee?.walletCreatedAtMs,
+        })
       : undefined;
   let running = false;
   const scan = async () => {

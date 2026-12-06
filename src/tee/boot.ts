@@ -124,6 +124,7 @@ async function closeServer(server: Server): Promise<void> {
 export async function boot(deps: BootDeps): Promise<Server | undefined> {
   const sleep = deps.sleep ?? defaultSleep;
   const { identity, privateKey } = createIdentity();
+  const createdAtMs = Date.now();
   const keyHex = privateKey.slice(2).toLowerCase();
   const redact = (s: string) => s.replace(new RegExp(`(0x)?${keyHex}`, "gi"), "[redacted]");
   installCrashGuards(redact);
@@ -145,7 +146,7 @@ export async function boot(deps: BootDeps): Promise<Server | undefined> {
       throw new Error(`preflight: ${err instanceof Error ? err.message : String(err)}`);
     });
     await attest(data, deps.exec, sleep, redact);
-    await handover(deps, { identity, privateKey, port, sleep, redact }, waitServer);
+    await handover(deps, { identity, privateKey, createdAtMs, port, sleep, redact }, waitServer);
     return undefined;
   } catch (err) {
     const msg = redact(err instanceof Error ? err.message : String(err)).slice(0, 300);
@@ -191,10 +192,10 @@ async function attest(data: Buffer, exec: ExecFn | undefined, sleep: (ms: number
 
 async function handover(
   deps: BootDeps,
-  ctx: { identity: TeeIdentity; privateKey: `0x${string}`; port: number; sleep: (ms: number) => Promise<void>; redact: (s: string) => string },
+  ctx: { identity: TeeIdentity; privateKey: `0x${string}`; createdAtMs: number; port: number; sleep: (ms: number) => Promise<void>; redact: (s: string) => string },
   waitServer: Server,
 ): Promise<void> {
-  const { identity, privateKey, port, sleep, redact } = ctx;
+  const { identity, privateKey, createdAtMs, port, sleep, redact } = ctx;
   log.info(`[tee] ${identity.evmAddress} awaiting funding; /api/tee on port ${port}`);
 
   const account = await waitForAccount(identity.evmAddress, { mirror: deps.mirror, sleep });
@@ -237,6 +238,7 @@ async function handover(
   process.env.HCS_MAINNET_LEDGER_TOPIC = ledger;
   process.env.HCS_MAINNET_DECISIONS_TOPIC = decisions;
   process.env.TEE_MODE = "true";
+  process.env.TEE_WALLET_CREATED_AT = String(createdAtMs);
   // The key is funded now: a failed start is retried forever, and the wait server reports the error between attempts.
   const failedBeforeStart = getTeeStatus()?.status === "failed";
   let server: Server | undefined = waitServer;

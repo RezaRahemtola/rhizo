@@ -21,12 +21,13 @@ const KEEP_TRANSFERS_MS = 3 * 24 * 3600_000;
 // Block time is measured on-chain (Base produced 2 s blocks, then 200 ms ones); this is only the fallback.
 const FALLBACK_BLOCK_MS = 2000;
 const BLOCK_SAMPLE = 10_000;
-const START_MARGIN_MS = 10 * 60_000;
+export const START_MARGIN_MS = 10 * 60_000;
 // Public RPCs sometimes answer getLogs with an empty list for blocks they have; every pass rescans this long
 // behind the head so a transfer missed once is still found. Stored transfers are deduplicated.
 const RESCAN_MS = 60 * 60_000;
 const MAX_BACKOFF_MS = 30 * 60_000;
 const MIN_RANGE = 50;
+const GROW_AFTER = 3;
 
 export type TransferLog = {
   blockNumber: bigint | null;
@@ -73,11 +74,13 @@ export type TransferChunk = { logs: (TransferLog & { tsMs: number })[]; toBlock:
 /**
  * Reads Base USDC Transfer logs matching any of `filters` over [from, head], in ranges of at most maxRange
  * blocks and at most maxRequests ranges per call. The range halves (down to MIN_RANGE) on a failed request,
- * which is rethrown. `onChunk` runs once per range, in block order, before the next request: committing the
- * rows and the cursor there keeps a failure from skipping or double counting. Returns the next unread block.
+ * which is rethrown, and doubles (up to maxRange) after GROW_AFTER consecutive successful ranges. `onChunk`
+ * runs once per range, in block order, before the next request: committing the rows and the cursor there
+ * keeps a failure from skipping or double counting. Returns the next unread block.
  */
 export function createTransferScanner(client: LinkerClient, maxRange = 5000) {
   let range = maxRange;
+  let successes = 0;
   return async function scan(o: {
     filters: TransferFilter[];
     from: number;
@@ -95,7 +98,12 @@ export function createTransferScanner(client: LinkerClient, maxRange = 5000) {
         }
       } catch (err) {
         range = Math.max(MIN_RANGE, Math.floor(range / 2));
+        successes = 0;
         throw err;
+      }
+      if (range < maxRange && ++successes >= GROW_AFTER) {
+        range = Math.min(maxRange, range * 2);
+        successes = 0;
       }
       const blockTs = new Map<bigint, number>();
       for (const l of logs) {
@@ -114,7 +122,7 @@ export type LinkerDeps = {
   publicClient: LinkerClient;
   address: `0x${string}`;
   intervalMs?: number;
-  /** Largest eth_getLogs block span; halves on a failed request. */
+  /** Largest eth_getLogs block span; halves on a failed request, grows back after successes. */
   maxRange?: number;
   /** Caps getLogs requests per run; the cursor lets the next run continue. */
   maxRequests?: number;

@@ -202,6 +202,36 @@ describe("upstream linker", () => {
     expect(row(id).link).toBe("pending");
   });
 
+  it("grows its getLogs range back after a failed request", async () => {
+    sale({ id: "1796000013", costAtomic: 700n, atMs: T0 });
+    let fail = 1;
+    const spans: number[] = [];
+    const client = {
+      getBlockNumber: async () => 100_000n,
+      getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({ timestamp: BigInt(Math.floor(nowMs / 1000) - (100_000 - Number(blockNumber)) * 2) }),
+      getLogs: async (a: { fromBlock: bigint; toBlock: bigint }) => {
+        spans.push(Number(a.toBlock - a.fromBlock) + 1);
+        if (fail-- > 0) throw new Error("rate limited");
+        return [];
+      },
+    } as unknown as LinkerClient;
+    const l = linker(client, { maxRange: 100, maxRequests: 6 });
+    await l.run();
+    spans.length = 0;
+    // Past the 1 min backoff.
+    nowMs += 2 * 60_000;
+    await l.run();
+    expect(spans).toEqual([50, 50, 50, 100, 100, 100]);
+  });
+
+  it("on a fresh database with no pending sale, starts at the head", async () => {
+    const { client, calls } = stub([], 1000);
+    await linker(client).run();
+    expect(calls).toHaveLength(0);
+    const cursor = db.prepare(`SELECT block FROM upstream_link_cursor WHERE env = 'mainnet'`).get() as { block: number };
+    expect(cursor.block).toBe(1001);
+  });
+
   it("ignores testnet sales", async () => {
     const id = sale({ id: "1796000011", costAtomic: 700n, atMs: T0, env: "testnet" });
     const { client, calls } = stub([{ block: 910, tsMs: T0 + 100_000, hash: hash(1), value: 700n }]);

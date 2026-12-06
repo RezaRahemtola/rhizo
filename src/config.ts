@@ -35,7 +35,13 @@ export type Config = {
   /** LibertAI x402 endpoint selling Aleph credits (USDC on Base). */
   libertaiCreditsUrl: string;
   /** Set when running inside the TEE beta enclave (TEE_MODE=true). */
-  tee?: { alephOwner: `0x${string}`; alephApiBase: string; creditsUrl: string };
+  tee?: {
+    alephOwner: `0x${string}`;
+    alephApiBase: string;
+    creditsUrl: string;
+    /** Epoch ms the enclave key was created (TEE_WALLET_CREATED_AT, set by boot): no Base transfer to it is older. */
+    walletCreatedAtMs?: number;
+  };
   hcs: {
     testnet?: { ledgerTopic: string; decisionsTopic: string };
     mainnet?: { ledgerTopic: string; decisionsTopic: string };
@@ -79,6 +85,7 @@ const schema = z.object({
   CAPITAL_ENTRIES: optional,
   TEE_MODE: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["true", "false"]).default("false")),
   ALEPH_CREDITS_OWNER: optional,
+  TEE_WALLET_CREATED_AT: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().optional()),
   ALEPH_API_BASE: withDefault("https://api2.aleph.im"),
   LIBERTAI_CREDITS_URL: withDefault("https://api.libertai.io/libertai/aleph-credits"),
   HEDERA_TESTNET_ACCOUNT: optional,
@@ -117,7 +124,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     if (e.ENABLED_NETWORKS.length !== 1 || e.ENABLED_NETWORKS[0] !== "mainnet") {
       throw new Error("Invalid configuration: TEE_MODE=true requires ENABLED_NETWORKS=mainnet");
     }
-    tee = { alephOwner: e.ALEPH_CREDITS_OWNER as `0x${string}`, alephApiBase: e.ALEPH_API_BASE, creditsUrl: e.LIBERTAI_CREDITS_URL };
+    tee = {
+      alephOwner: e.ALEPH_CREDITS_OWNER as `0x${string}`,
+      alephApiBase: e.ALEPH_API_BASE,
+      creditsUrl: e.LIBERTAI_CREDITS_URL,
+      ...(e.TEE_WALLET_CREATED_AT !== undefined ? { walletCreatedAtMs: e.TEE_WALLET_CREATED_AT } : {}),
+    };
   }
 
   return {
