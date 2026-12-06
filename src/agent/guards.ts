@@ -67,8 +67,8 @@ export const DEFAULT_LIMITS: Limits = {
   creditRunwayDaysToBuy: 7,
   minBaseUsdcAfterBuy: 1,
   aaveMaxDepositUsd: 50,
-  aaveDepositRunwayDays: 90,
-  aaveWithdrawRunwayDays: 60,
+  aaveDepositRunwayDays: 30,
+  aaveWithdrawRunwayDays: 20,
   aaveIntervalMs: 24 * 3600_000,
   aaveMinYieldDays: 30,
   maxBaseGasGwei: 0.05,
@@ -249,7 +249,7 @@ const aaveFlagsCheck = (f: { active: boolean; frozen: boolean; paused: boolean }
 /** Base USDC under which aave_withdraw is offered: `aaveWithdrawRunwayDays` of spend, at least the floor. */
 const withdrawBelowUsd = (s: AgentState, l: Limits) => Math.max(l.aaveWithdrawRunwayDays * s.baseSpendPerDayUsd, BASE_USDC_FLOOR_USD);
 
-/** USD aave_supply accepts right now: Base USDC above 90 days of spend, at most $50, at least the 30-day gas break-even. */
+/** USD aave_supply accepts right now: Base USDC above 30 days of spend, at most $50, at least the 30-day gas break-even. */
 export function allowedAaveDeposit(s: AgentState, l: Limits = DEFAULT_LIMITS): ActionAllowance {
   if (!s.aave) return notAllowed("Aave reserve unknown");
   const flags = aaveFlagsCheck(s.aave.flags);
@@ -270,7 +270,7 @@ export function allowedAaveDeposit(s: AgentState, l: Limits = DEFAULT_LIMITS): A
   return { min, max, basis: `${be}; keeps ${targetWhat}; max $${l.aaveMaxDepositUsd} per deposit` };
 }
 
-/** USD aave_withdraw accepts right now: only below 60 days of spend, back to 90 days, capped by the Aave balance. */
+/** USD aave_withdraw accepts right now: only below 20 days of spend, back to 30 days, capped by the Aave balance. */
 export function allowedAaveWithdraw(s: AgentState, l: Limits = DEFAULT_LIMITS): ActionAllowance {
   if (!s.aave) return notAllowed("Aave reserve unknown");
   if (!s.aave.flags.active) return notAllowed("Aave USDC reserve is not active");

@@ -63,7 +63,7 @@ const usdTool = (name: string, description: string, usd: string): ToolDef => ({
 
 const AAVE_SUPPLY = usdTool(
   "aave_supply",
-  "Supply Base USDC to Aave v3 on Base to earn interest; it stays withdrawable. Only USDC above 90 days of Base spend is supplied.",
+  "Supply Base USDC to Aave v3 on Base to earn interest; it stays withdrawable. Only USDC above 30 days of Base spend is supplied.",
   "USDC to supply.",
 );
 const AAVE_WITHDRAW = usdTool("aave_withdraw", "Withdraw USDC from Aave v3 on Base back to the Base wallet, when Base runway is short.", "USDC to withdraw.");

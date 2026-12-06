@@ -49,10 +49,10 @@ function setup(
 }
 
 describe("base upkeep", () => {
-  it("withdraws up to 90 days of spend when the wallet is under the $6 floor", async () => {
-    const { upkeep, withdraw, buyEth, afterChange } = setup({ usdc: 4, aToken: 20, spend: 0.1 });
+  it("withdraws up to 30 days of spend when the wallet is under the $6 floor", async () => {
+    const { upkeep, withdraw, buyEth, afterChange } = setup({ usdc: 4, aToken: 20, spend: 0.5 });
     await upkeep.tick();
-    expect(withdraw).toHaveBeenCalledExactlyOnceWith(5);
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(30 * 0.5 - 4);
     expect(buyEth).not.toHaveBeenCalled();
     expect(afterChange).toHaveBeenCalled();
   });
@@ -71,7 +71,7 @@ describe("base upkeep", () => {
   });
 
   it("small spend: a sale after a deposit triggers no withdraw; under the floor it refills to floor + buffer", async () => {
-    // spend 0.01/day: 90 d = 0.9 USD; a deposit leaves 8 USD on Base, a 0.05 USD sale cost takes it to 7.95.
+    // spend 0.01/day: 30 d = 0.3 USD; a deposit leaves 8 USD on Base, a 0.05 USD sale cost takes it to 7.95.
     const above = setup({ usdc: 7.95, aToken: 12, spend: 0.01 });
     await above.upkeep.tick();
     expect(above.withdraw).not.toHaveBeenCalled();
