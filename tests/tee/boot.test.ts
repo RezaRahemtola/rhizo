@@ -134,9 +134,9 @@ describe("boot", () => {
     }
   });
 
-  it("stays up and reports failed when the main server import rejects", async () => {
+  it("retries a failing main server start with backoff, serving the redacted error meanwhile", async () => {
     const logs: string[] = [];
-    for (const m of ["log", "error"] as const) {
+    for (const m of ["log", "warn", "error"] as const) {
       vi.spyOn(console, m).mockImplementation((...args: unknown[]) => {
         logs.push(args.map(String).join(" "));
       });
@@ -150,6 +150,16 @@ describe("boot", () => {
       submit: vi.fn(async () => ({ seq: 1 })),
       close: vi.fn(),
     };
+    let failures = 2;
+    const importMain = vi.fn(async () => {
+      if (failures-- > 0) throw new Error(`config rejected ${process.env.AGENT_PRIVATE_KEY}`);
+    });
+    const bodies: { status: string; error?: string }[] = [];
+    const delays: number[] = [];
+    const sleep = vi.fn(async (ms: number) => {
+      delays.push(ms);
+      if (importMain.mock.calls.length > 0) bodies.push(await (await fetch(`http://127.0.0.1:${port}/api/tee`)).json());
+    });
     const server = await boot({
       mirror: async (path) => (path.includes("/tokens") ? Response.json({ tokens: [] }) : Response.json({ account: "0.0.5" })),
       hedera: (_account, k) => {
@@ -158,25 +168,26 @@ describe("boot", () => {
       },
       exec: snpExec,
       preflight,
-      importMain: async () => {
-        throw new Error(`config rejected ${process.env.AGENT_PRIVATE_KEY}`);
-      },
-      sleep: async () => {},
+      importMain,
+      sleep,
       port,
     });
-    try {
-      expect(exit).not.toHaveBeenCalled();
-      expect(server?.listening).toBe(true);
-      const body = await (await fetch(`http://127.0.0.1:${port}/api/tee`)).json();
-      expect(body.status).toBe("failed");
+    expect(server).toBeUndefined();
+    expect(exit).not.toHaveBeenCalled();
+    expect(importMain).toHaveBeenCalledTimes(3);
+    expect(delays.slice(-2)).toEqual([5_000, 10_000]);
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      expect(body.status).toBe("starting");
       expect(body.error).toContain("config rejected [redacted]");
-      const hex = key.slice(2);
-      expect(hex).toMatch(/^[0-9a-f]{64}$/);
-      for (const text of [...logs, JSON.stringify(body)]) expect(text.toLowerCase()).not.toContain(hex);
-      expect(logs.some((l) => l.includes("boot failed"))).toBe(true);
-    } finally {
-      await new Promise((r) => server?.close(r));
     }
+    const status = getTeeStatus()!;
+    expect(status.status).toBe("running");
+    expect(status.error).toBeUndefined();
+    await expect(fetch(`http://127.0.0.1:${port}/api/tee`)).rejects.toThrow();
+    expect(logs.filter((l) => l.includes("main server start failed"))).toHaveLength(2);
+    const hex = key.slice(2);
+    for (const text of [...logs, JSON.stringify(bodies)]) expect(text.toLowerCase()).not.toContain(hex);
   });
 
   it("retries a failing topic creation without recreating finished steps", async () => {

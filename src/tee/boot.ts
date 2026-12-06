@@ -232,15 +232,34 @@ async function handover(
   log.info(`[tee] genesis at ${decisions} seq ${seq}`);
   ops.close();
 
-  await closeServer(waitServer);
-
   process.env.AGENT_PRIVATE_KEY = privateKey;
   process.env.HEDERA_MAINNET_ACCOUNT = account;
   process.env.HCS_MAINNET_LEDGER_TOPIC = ledger;
   process.env.HCS_MAINNET_DECISIONS_TOPIC = decisions;
   process.env.TEE_MODE = "true";
-  await deps.importMain();
-  updateTeeStatus(advance("running"));
+  // The key is funded now: a failed start is retried forever, and the wait server reports the error between attempts.
+  let server: Server | undefined = waitServer;
+  await retry(
+    "main server start",
+    async () => {
+      if (server) await closeServer(server);
+      server = undefined;
+      try {
+        await deps.importMain();
+      } catch (err) {
+        updateTeeStatus({ error: redact(err instanceof Error ? err.message : String(err)).slice(0, 300) });
+        server = await startWaitServer(port, redact).catch((listenErr: unknown) => {
+          log.error(`[tee] wait server unavailable: ${redact(listenErr instanceof Error ? listenErr.message : String(listenErr))}`);
+          return undefined;
+        });
+        throw err;
+      }
+    },
+    sleep,
+    redact,
+  );
+  const running = advance("running");
+  updateTeeStatus(running.status ? { ...running, error: undefined } : running);
 }
 
 /**
