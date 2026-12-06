@@ -14,7 +14,7 @@ export const TRANSFER = parseAbiItem("event Transfer(address indexed from, addre
 
 const MIN_AGE_MS = 60_000;
 const MATCH_WINDOW_MS = 30 * 60_000;
-// Credit purchases and their losses are paid on Base before the row is booked.
+// Credit purchases, agent inference and upstream losses are paid on Base before the row is booked.
 const PAID_FIRST_LEAD_MS = 5 * 60_000;
 const UNMATCHED_AFTER_MS = 24 * 3600_000;
 const KEEP_TRANSFERS_MS = 3 * 24 * 3600_000;
@@ -146,7 +146,7 @@ export function createUpstreamLinker(deps: LinkerDeps) {
   const pendingSales = (): Sale[] => {
     const rows = db
       .prepare(
-        `SELECT id, ts, upstream_cost AS cost, upstream_pay_to AS payTo, (kind = 'upstream_cost' OR model = 'aleph-credits') AS paidFirst FROM ledger_entries
+        `SELECT id, ts, upstream_cost AS cost, upstream_pay_to AS payTo, (kind IN ('upstream_cost', 'compute_cost', 'agent_inference_cost') OR model = 'aleph-credits') AS paidFirst FROM ledger_entries
          WHERE env = 'mainnet' AND kind IN ('sale', 'owner_sale', 'agent_inference_cost', 'compute_cost', 'upstream_cost') AND upstream_link = 'pending'
            AND CAST(upstream_cost AS REAL) > 0 AND upstream_tx IS NULL
          ORDER BY ts, id`,

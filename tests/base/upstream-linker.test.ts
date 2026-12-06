@@ -66,6 +66,14 @@ describe("upstream linker", () => {
     expect(r).toEqual({ tx_id: hash(7), explorer_url: `https://basescan.org/tx/${hash(7)}` });
   });
 
+  it.each(["compute_cost", "agent_inference_cost"])("links a %s row booked 200 ms after its transfer", async (kind) => {
+    const id = recordInferenceCost(db, "mainnet", "m", { costAtomic: 2500n, payTo: PAY_TO });
+    db.prepare(`UPDATE ledger_entries SET kind = ?, ts = ? WHERE id = ?`).run(kind, new Date(T0 + 200).toISOString(), id);
+    const { client } = stub([{ block: 950, tsMs: T0, hash: hash(6), value: 2500n }]);
+    expect(await linker(client).run()).toBe(1);
+    expect(row(id)).toMatchObject({ tx: hash(6), link: "linked", ls: "linked" });
+  });
+
   it("links a pending upstream_cost loss and sets its own tx", async () => {
     const id = recordUpstreamLoss(db, { env: "mainnet", requestId: "r1", costAtomic: 5555n, payTo: PAY_TO, note: "unpaid delivery: h" });
     db.prepare(`UPDATE ledger_entries SET ts = ? WHERE id = ?`).run(new Date(T0).toISOString(), id);
