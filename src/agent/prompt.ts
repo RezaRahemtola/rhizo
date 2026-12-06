@@ -37,7 +37,7 @@ function lpRules(l: Limits): string[] {
 }
 
 const upkeepNote = (l: Limits) =>
-  `Upkeep outside your control: below $${BASE_USDC_FLOOR_USD} Base USDC the system withdraws from Aave back to the aave_supply level, and below $${l.ethAutoTopUpBelowUsd.toFixed(2)} of ETH it buys ETH, without you.`;
+  `Upkeep outside your control: below $${BASE_USDC_FLOOR_USD} Base USDC the system withdraws from Aave back to the aave_supply level, it also withdraws on demand what a paid request needs, and below $${l.ethAutoTopUpBelowUsd.toFixed(2)} of ETH it buys ETH, without you.`;
 
 function testnetSystemPrompt(maxSteps: number): string {
   return [

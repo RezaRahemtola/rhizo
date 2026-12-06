@@ -59,13 +59,13 @@ const baseWallet = cfg.enabledNetworks.includes("mainnet") ? baseAccount(cfg) : 
 const baseBalance = baseWallet && createBaseBalanceReader({ address: baseWallet.address, publicClient: baseWallet.publicClient });
 const payment = await buildPaymentMiddleware(cfg, {}, quote, createHbarRateSource());
 // Set once the mainnet runtime's Base upkeep starts; the app is built before the runtimes.
-let topUpBase: (() => Promise<unknown>) | undefined;
+let topUpBase: ((o: { needUsd: number }) => Promise<unknown>) | undefined;
 const app = createApp({
   cfg,
   db,
   gas,
   baseBalance,
-  topUpBase: baseBalance && (() => topUpBase?.() ?? Promise.resolve()),
+  topUpBase: baseBalance && ((o) => topUpBase?.(o) ?? Promise.resolve()),
   upstream: (model, body, opts) => callUpstream(cfg, model, body, opts),
   payment,
   quote,

@@ -1,6 +1,6 @@
 import { BRIDGE_PCT_FEE, bridgeEconomics } from "../treasury/bridge.js";
 import type { Action } from "./actions.js";
-import { CREDIT_FLOAT_FLOOR_ATOMIC, CREDIT_MAX_USD, CREDIT_MIN_USD } from "../compute/aleph.js";
+import { CREDIT_MIN_USD } from "../compute/aleph.js";
 import { AAVE_GAS, baseTxUsd, minProfitableDepositUsd } from "../base/aave.js";
 import { ETH_SWAP_GAS } from "../base/eth-swap.js";
 import type { AgentState } from "./state.js";
@@ -83,8 +83,11 @@ export const DEFAULT_LIMITS: Limits = {
   lpYieldToGas: 2,
 };
 
-/** Base USDC never put in Aave: the largest credit buy plus the float that credit sales never touch. */
-export const BASE_USDC_FLOOR_USD = CREDIT_MAX_USD + Number(CREDIT_FLOAT_FLOOR_ATOMIC) / 1e6;
+/**
+ * Base USDC never put in Aave and refilled by the 5-min upkeep. Smaller than a max credit order plus its float: a
+ * payment the wallet cannot cover asks the upkeep to withdraw what it needs (BaseUpkeep.tick `needUsd`).
+ */
+export const BASE_USDC_FLOOR_USD = 2;
 /**
  * Base USDC kept above the floor by Aave deposits and withdraws, while the auto-withdraw fires only under the floor:
  * without this gap, every sale after a deposit down to the floor would trigger a withdraw whose gas exceeds the yield.

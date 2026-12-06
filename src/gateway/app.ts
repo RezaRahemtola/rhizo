@@ -126,15 +126,18 @@ export type AppDeps = {
   /** Defaults to CREDIT_TIMEOUT_MS. */
   creditTimeoutMs?: number;
   /**
-   * Refills Base USDC (Aave auto-withdraw). Awaited, up to `topUpTimeoutMs`, only when an upfront request or a credit
-   * order would get a 503 for lack of Base USDC; the balance is then read once more.
+   * Refills Base USDC (Aave auto-withdraw) to at least `needUsd`, the wallet balance the refused check requires.
+   * Awaited, up to `topUpTimeoutMs`, only when an upfront request or a credit order would get a 503 for lack of Base
+   * USDC; the balance is then read once more.
    */
-  topUpBase?: () => Promise<unknown>;
+  topUpBase?: (o: { needUsd: number }) => Promise<unknown>;
   /** Defaults to TOP_UP_TIMEOUT_MS. */
   topUpTimeoutMs?: number;
 };
 
 export const TOP_UP_TIMEOUT_MS = 30_000;
+/** Largest upstream payment an unpaid upfront request may ask the Base top-up for: its need comes from the client's body. */
+export const TOP_UP_MAX_UPSTREAM_ATOMIC = 5n * BigInt(USDC_ATOMIC_PER_USD);
 
 function openAiError(res: express.Response, status: number, message: string, type: string) {
   res.status(status).json({ error: { message, type } });
@@ -220,10 +223,10 @@ export function createApp(deps: AppDeps): Express {
     }
   };
   /** Never throws; returns once `refill` settles or the timeout passes, whichever comes first. */
-  const topUpBase = async (refill: () => Promise<unknown>) => {
+  const topUpBase = async (refill: (o: { needUsd: number }) => Promise<unknown>, needAtomic: bigint) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([refill(), new Promise((r) => (timer = setTimeout(r, deps.topUpTimeoutMs ?? TOP_UP_TIMEOUT_MS)))]);
+      await Promise.race([refill({ needUsd: Number(needAtomic) / USDC_ATOMIC_PER_USD }), new Promise((r) => (timer = setTimeout(r, deps.topUpTimeoutMs ?? TOP_UP_TIMEOUT_MS)))]);
     } catch (err) {
       log.warn(`[base] top-up failed: ${err instanceof Error ? err.message : "unknown error"}`);
     } finally {
@@ -295,10 +298,11 @@ export function createApp(deps: AppDeps): Express {
     if (flowFor(model) === "upfront") {
       locals.amountAtomic = await quote(body, model, "mainnet");
       // Checked before the customer pays: an upstream payment the Base wallet cannot cover would fail after settlement.
-      const short = (usdc: string | null | undefined) => usdc != null && parseUnits(usdc, 6) < maxUpstreamFor(locals.amountAtomic);
+      const needAtomic = maxUpstreamFor(locals.amountAtomic);
+      const short = (usdc: string | null | undefined) => usdc != null && parseUnits(usdc, 6) < needAtomic;
       let usdc = (await deps.baseBalance?.get())?.usdc;
-      if (short(usdc) && deps.topUpBase) {
-        await topUpBase(deps.topUpBase);
+      if (short(usdc) && deps.topUpBase && needAtomic <= TOP_UP_MAX_UPSTREAM_ATOMIC) {
+        await topUpBase(deps.topUpBase, needAtomic);
         usdc = (await deps.baseBalance?.get())?.usdc;
       }
       if (short(usdc)) {
@@ -665,12 +669,14 @@ export function createApp(deps: AppDeps): Express {
       res.status(403).json({ error: PAYER_REFUSED });
       return;
     }
-    const floatShort = (usdc: string) => {
+    /** Wallet USDC this order needs: what is reserved and recently spent, the order, and the float left after it. */
+    const neededAtomic = () => {
       const now = Date.now();
       while (recentSpend.length > 0 && now - recentSpend[0]!.at > CREDIT_RECENT_SPEND_MS) recentSpend.shift();
       const recent = recentSpend.reduce((sum, r) => sum + r.atomic, 0n);
-      return parseUnits(usdc, 6) - reservedAtomic - recent - usdAtomic < CREDIT_FLOAT_FLOOR_ATOMIC;
+      return reservedAtomic + recent + usdAtomic + CREDIT_FLOAT_FLOOR_ATOMIC;
     };
+    const floatShort = (usdc: string) => parseUnits(usdc, 6) < neededAtomic();
     let usdc = (await deps.baseBalance?.get())?.usdc;
     // A stale balance would let each expired recentSpend entry re-open the float.
     let stale = deps.baseBalance?.stale?.() ?? false;
@@ -678,7 +684,7 @@ export function createApp(deps: AppDeps): Express {
       let gone = false;
       const onClose = () => (gone = true);
       res.once("close", onClose);
-      await topUpBase(deps.topUpBase);
+      await topUpBase(deps.topUpBase, neededAtomic());
       usdc = (await deps.baseBalance?.get())?.usdc;
       stale = deps.baseBalance?.stale?.() ?? false;
       res.off("close", onClose);

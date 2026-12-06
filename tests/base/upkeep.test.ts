@@ -9,7 +9,7 @@ type World = { usdc: number | null; eth: number | null; aToken: number; spend: n
 
 function setup(
   w: Partial<World> = {},
-  over: { withdraw?: () => Promise<string>; buyEth?: () => Promise<string>; readATokenUsd?: () => Promise<number>; now?: () => number } = {},
+  over: { withdraw?: (usd: number | "all") => Promise<string>; buyEth?: () => Promise<string>; readATokenUsd?: () => Promise<number>; now?: () => number } = {},
 ) {
   const world: World = { usdc: 10, eth: 1 / ETH_USD, aToken: 0, spend: 0, lastTopUpAt: null, gas: { withdraw: 0.004, swap: 0.007 }, ...w };
   const logs: string[] = [];
@@ -49,40 +49,42 @@ function setup(
 }
 
 describe("base upkeep", () => {
-  it("withdraws up to 30 days of spend when the wallet is under the $6 floor", async () => {
-    const { upkeep, withdraw, buyEth, afterChange } = setup({ usdc: 4, aToken: 20, spend: 0.5 });
+  it("withdraws up to 30 days of spend when the wallet is under the $2 floor", async () => {
+    const { upkeep, withdraw, buyEth, afterChange } = setup({ usdc: 1.5, aToken: 20, spend: 0.5 });
     await upkeep.tick();
-    expect(withdraw).toHaveBeenCalledExactlyOnceWith(30 * 0.5 - 4);
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(30 * 0.5 - 1.5);
     expect(buyEth).not.toHaveBeenCalled();
     expect(afterChange).toHaveBeenCalled();
   });
 
   it("does nothing at or above the floor", async () => {
-    const { upkeep, withdraw, buyEth } = setup({ usdc: 7, aToken: 20, spend: 0.1 });
-    await upkeep.tick();
-    expect(withdraw).not.toHaveBeenCalled();
-    expect(buyEth).not.toHaveBeenCalled();
+    for (const usdc of [2, 3]) {
+      const { upkeep, withdraw, buyEth } = setup({ usdc, aToken: 20, spend: 0.1 });
+      await upkeep.tick();
+      expect(withdraw).not.toHaveBeenCalled();
+      expect(buyEth).not.toHaveBeenCalled();
+    }
   });
 
   it("withdraws to the floor plus the buffer when there is no spend", async () => {
-    const { upkeep, withdraw } = setup({ usdc: 4, aToken: 20, spend: 0 });
+    const { upkeep, withdraw } = setup({ usdc: 1.5, aToken: 20, spend: 0 });
     await upkeep.tick();
-    expect(withdraw).toHaveBeenCalledExactlyOnceWith(4);
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(2.5);
   });
 
   it("small spend: a sale after a deposit triggers no withdraw; under the floor it refills to floor + buffer", async () => {
-    // spend 0.01/day: 30 d = 0.3 USD; a deposit leaves 8 USD on Base, a 0.05 USD sale cost takes it to 7.95.
-    const above = setup({ usdc: 7.95, aToken: 12, spend: 0.01 });
+    // spend 0.01/day: 30 d = 0.3 USD; a deposit leaves 4 USD on Base, a 0.05 USD sale cost takes it to 3.95.
+    const above = setup({ usdc: 3.95, aToken: 12, spend: 0.01 });
     await above.upkeep.tick();
     expect(above.withdraw).not.toHaveBeenCalled();
-    const below = setup({ usdc: 5.95, aToken: 12, spend: 0.01 });
+    const below = setup({ usdc: 1.95, aToken: 12, spend: 0.01 });
     await below.upkeep.tick();
     expect(below.withdraw).toHaveBeenCalledOnce();
-    expect(below.world.usdc).toBeGreaterThanOrEqual(8);
+    expect(below.world.usdc).toBeGreaterThanOrEqual(4);
   });
 
   it("withdraws the whole aToken balance when less than a cent would remain", async () => {
-    const { upkeep, withdraw } = setup({ usdc: 4, aToken: 2.005, spend: 0 });
+    const { upkeep, withdraw } = setup({ usdc: 1.5, aToken: 2.505, spend: 0 });
     await upkeep.tick();
     expect(withdraw).toHaveBeenCalledExactlyOnceWith("all");
   });
@@ -102,7 +104,7 @@ describe("base upkeep", () => {
   });
 
   it("re-reads the wallet after the ETH buy before the withdraw check", async () => {
-    const { upkeep, withdraw, buyEth } = setup({ usdc: 6.5, eth: 0.05 / ETH_USD, aToken: 20, spend: 0 });
+    const { upkeep, withdraw, buyEth } = setup({ usdc: 2.5, eth: 0.05 / ETH_USD, aToken: 20, spend: 0 });
     await upkeep.tick();
     expect(buyEth).toHaveBeenCalledOnce();
     expect(withdraw).toHaveBeenCalledExactlyOnceWith(2.5);
@@ -127,7 +129,7 @@ describe("base upkeep", () => {
   });
 
   it("warns and calls nothing when ETH cannot pay the swap gas", async () => {
-    const { upkeep, withdraw, buyEth, logs } = setup({ usdc: 4, aToken: 20, eth: 0.005 / ETH_USD, gas: { withdraw: 0.004, swap: 0.007 } });
+    const { upkeep, withdraw, buyEth, logs } = setup({ usdc: 1.5, aToken: 20, eth: 0.005 / ETH_USD, gas: { withdraw: 0.004, swap: 0.007 } });
     const out = await upkeep.tick();
     expect(buyEth).not.toHaveBeenCalled();
     expect(withdraw).not.toHaveBeenCalled();
@@ -136,7 +138,7 @@ describe("base upkeep", () => {
   });
 
   it("warns and skips the withdraw when ETH is under twice its gas", async () => {
-    const { upkeep, withdraw, logs } = setup({ usdc: 4, aToken: 20, eth: 0.15 / ETH_USD, gas: { withdraw: 0.1, swap: 0.007 } });
+    const { upkeep, withdraw, logs } = setup({ usdc: 1.5, aToken: 20, eth: 0.15 / ETH_USD, gas: { withdraw: 0.1, swap: 0.007 } });
     await upkeep.tick();
     expect(withdraw).not.toHaveBeenCalled();
     expect(logs.join("\n")).toMatch(/WARN.*withdraw/);
@@ -145,7 +147,7 @@ describe("base upkeep", () => {
   it("runs one withdraw for two concurrent ticks", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
-    const { upkeep, withdraw } = setup({ usdc: 4, aToken: 20, spend: 0.1 }, { withdraw: async () => (await gate, "ok") });
+    const { upkeep, withdraw } = setup({ usdc: 1.5, aToken: 20, spend: 0.1 }, { withdraw: async () => (await gate, "ok") });
     const a = upkeep.tick();
     const b = upkeep.tick();
     release();
@@ -154,7 +156,7 @@ describe("base upkeep", () => {
   });
 
   it("resolves and logs an ALERT when the withdraw throws", async () => {
-    const { upkeep, logs } = setup({ usdc: 4, aToken: 20 }, { withdraw: async () => Promise.reject(new Error("reverted")) });
+    const { upkeep, logs } = setup({ usdc: 1.5, aToken: 20 }, { withdraw: async () => Promise.reject(new Error("reverted")) });
     await expect(upkeep.tick()).resolves.toBeInstanceOf(Array);
     expect(logs.join("\n")).toMatch(/ALERT.*reverted/);
   });
@@ -167,7 +169,7 @@ describe("base upkeep", () => {
 
   it("backs off 30 min after a failed withdraw", async () => {
     let t = NOW;
-    const { upkeep, withdraw, logs } = setup({ usdc: 4, aToken: 20 }, { withdraw: async () => Promise.reject(new Error("reverted")), now: () => t });
+    const { upkeep, withdraw, logs } = setup({ usdc: 1.5, aToken: 20 }, { withdraw: async () => Promise.reject(new Error("reverted")), now: () => t });
     await upkeep.tick();
     t += 29 * 60_000;
     await upkeep.tick();
@@ -181,7 +183,7 @@ describe("base upkeep", () => {
   it("backs off 30 min after a failed ETH buy, and still runs the withdraw check", async () => {
     let t = NOW;
     const { upkeep, buyEth, withdraw } = setup(
-      { usdc: 4, aToken: 20, eth: 0.05 / ETH_USD },
+      { usdc: 1.5, aToken: 20, eth: 0.05 / ETH_USD },
       { buyEth: async () => Promise.reject(new Error("quote deviates")), withdraw: async () => "ok", now: () => t },
     );
     await upkeep.tick();
@@ -208,7 +210,7 @@ describe("base upkeep", () => {
   });
 
   it("calls nothing when a read fails or the wallet balance is unknown", async () => {
-    const failing = setup({ usdc: 4, aToken: 20, eth: 0.05 / ETH_USD }, { readATokenUsd: async () => Promise.reject(new Error("rpc down")) });
+    const failing = setup({ usdc: 1.5, aToken: 20, eth: 0.05 / ETH_USD }, { readATokenUsd: async () => Promise.reject(new Error("rpc down")) });
     await expect(failing.upkeep.tick()).resolves.toBeInstanceOf(Array);
     expect(failing.withdraw).not.toHaveBeenCalled();
     expect(failing.buyEth).not.toHaveBeenCalled();
@@ -218,10 +220,73 @@ describe("base upkeep", () => {
     expect(unknown.buyEth).not.toHaveBeenCalled();
   });
 
+  it("withdraws what a need above the wallet requires, plus a margin, even above the floor", async () => {
+    const { upkeep, withdraw, world } = setup({ usdc: 3, aToken: 10, spend: 0 });
+    await upkeep.tick({ needUsd: 6 });
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(3.1);
+    expect(world.usdc).toBeGreaterThanOrEqual(6);
+  });
+
+  it("withdraws the larger of the need and the floor refill", async () => {
+    const { upkeep, withdraw } = setup({ usdc: 1.5, aToken: 20, spend: 0.5 });
+    await upkeep.tick({ needUsd: 3 });
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(13.5);
+  });
+
+  it("needs no withdraw when the wallet covers the need", async () => {
+    const { upkeep, withdraw } = setup({ usdc: 6, aToken: 10, spend: 0 });
+    await upkeep.tick({ needUsd: 6 });
+    expect(withdraw).not.toHaveBeenCalled();
+  });
+
+  it("withdraws all when the need leaves less than a cent in Aave", async () => {
+    const { upkeep, withdraw } = setup({ usdc: 3, aToken: 3.105, spend: 0 });
+    await upkeep.tick({ needUsd: 6 });
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith("all");
+  });
+
+  it("ignores a need that wallet + Aave cannot cover, and keeps the floor rule", async () => {
+    const above = setup({ usdc: 3, aToken: 10, spend: 0 });
+    await above.upkeep.tick({ needUsd: 13.5 });
+    expect(above.withdraw).not.toHaveBeenCalled();
+    const below = setup({ usdc: 1.5, aToken: 10, spend: 0 });
+    await below.upkeep.tick({ needUsd: 1000 });
+    expect(below.withdraw).toHaveBeenCalledExactlyOnceWith(2.5);
+  });
+
+  it("a need-driven withdraw honours the gas skip and the failure backoff", async () => {
+    const gasless = setup({ usdc: 3, aToken: 10, eth: 0.15 / ETH_USD, gas: { withdraw: 0.1, swap: 0.007 } });
+    await gasless.upkeep.tick({ needUsd: 6 });
+    expect(gasless.withdraw).not.toHaveBeenCalled();
+    const failing = setup({ usdc: 3, aToken: 10 }, { withdraw: async () => Promise.reject(new Error("reverted")) });
+    await failing.upkeep.tick({ needUsd: 6 });
+    await failing.upkeep.tick({ needUsd: 6 });
+    expect(failing.withdraw).toHaveBeenCalledOnce();
+  });
+
+  it("a need arriving during a floor-only run gets a run of its own after it", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { upkeep, withdraw, world } = setup({ usdc: 3, aToken: 10, spend: 0 }, {
+      withdraw: async (usd) => {
+        await gate;
+        world.aToken -= usd as number;
+        world.usdc! += usd as number;
+        return "ok";
+      },
+    });
+    const timer = upkeep.tick();
+    const a = upkeep.tick({ needUsd: 5 });
+    const b = upkeep.tick({ needUsd: 6 });
+    release();
+    await Promise.all([timer, a, b]);
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(3.1);
+  });
+
   it("start ticks on the interval until stopped", async () => {
     vi.useFakeTimers();
     try {
-      const { upkeep, withdraw } = setup({ usdc: 4, aToken: 1000, spend: 0 }, { withdraw: async () => "ok" });
+      const { upkeep, withdraw } = setup({ usdc: 1.5, aToken: 1000, spend: 0 }, { withdraw: async () => "ok" });
       const stop = upkeep.start(1000);
       await vi.advanceTimersByTimeAsync(0);
       expect(withdraw).toHaveBeenCalledTimes(1);

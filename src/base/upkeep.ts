@@ -21,9 +21,20 @@ export type BaseUpkeepDeps = {
   failureBackoffMs?: number;
 };
 
+export type UpkeepTickOptions = {
+  /**
+   * Wallet USDC a pending payment needs: withdraws at least the shortfall plus DEMAND_MARGIN_USD, floor or not.
+   * Ignored when wallet + Aave cannot cover it, so an unpayable need never empties Aave.
+   */
+  needUsd?: number;
+};
+
 export type BaseUpkeep = {
-  /** Never rejects; resolves with the lines it logged. Concurrent calls share one run. */
-  tick: () => Promise<string[]>;
+  /**
+   * Never rejects; resolves with the lines it logged. One run at a time: a call without a need shares the current run;
+   * a call with a need, made while a run is going, gets one follow-up run sized for the largest need asked meanwhile.
+   */
+  tick: (o?: UpkeepTickOptions) => Promise<string[]>;
   /** Ticks now and every `intervalMs`; returns the stop function. */
   start: (intervalMs?: number) => () => void;
 };
@@ -31,6 +42,8 @@ export type BaseUpkeep = {
 const msg = (e: unknown) => (e instanceof Error ? e.message.split("\n")[0] : String(e));
 /** Below this, an aToken remainder is withdrawn with the rest. */
 const DUST_USD = 0.01;
+/** Added to a need-driven withdraw so a balance read just after it still covers the payment. */
+export const DEMAND_MARGIN_USD = 0.1;
 /** A failed tx may have spent gas, so a failed move is not retried on every tick or hook call. */
 export const FAILURE_BACKOFF_MS = 30 * 60_000;
 const GAS_WARN_EVERY_MS = 3600_000;
@@ -38,7 +51,8 @@ const GAS_WARN_EVERY_MS = 3600_000;
 /**
  * Keeps the Base wallet operable whether or not the agent runs: (1) buys ETH for gas when ETH is nearly gone, at most
  * once per `ethSwapIntervalMs`; (2) withdraws from Aave when wallet USDC is under BASE_USDC_FLOOR_USD, back to
- * `aaveKeepUsd` (at least the floor + AAVE_BUFFER_USD), with no daily limit. A failed move waits `failureBackoffMs`.
+ * `aaveKeepUsd` (at least the floor + AAVE_BUFFER_USD), or under a tick's `needUsd`, by at least the shortfall plus
+ * DEMAND_MARGIN_USD; the larger of the two, with no daily limit. A failed move waits `failureBackoffMs`.
  */
 export function createBaseUpkeep(d: BaseUpkeepDeps): BaseUpkeep {
   const l = d.limits;
@@ -46,12 +60,14 @@ export function createBaseUpkeep(d: BaseUpkeepDeps): BaseUpkeep {
   const write = d.log ?? ((line: string) => (/^(WARN|ALERT)/.test(line) ? logger.warn : logger.info)(`[upkeep] ${line}`));
   const backoff = d.failureBackoffMs ?? FAILURE_BACKOFF_MS;
   let running: Promise<string[]> | undefined;
+  let queued: Promise<string[]> | undefined;
+  let queuedNeed = 0;
   let buyFailedAt = -Infinity;
   let withdrawFailedAt = -Infinity;
   let gasWarnedAt = -Infinity;
   const retryAt = (failedAt: number) => new Date(failedAt + backoff).toISOString();
 
-  async function run(): Promise<string[]> {
+  async function run(needUsd: number): Promise<string[]> {
     const out: string[] = [];
     const say = (line: string) => {
       out.push(line);
@@ -104,7 +120,9 @@ export function createBaseUpkeep(d: BaseUpkeepDeps): BaseUpkeep {
       }
     }
 
-    if (usdc < BASE_USDC_FLOOR_USD && aToken > 0) {
+    const floorWant = usdc < BASE_USDC_FLOOR_USD ? aaveKeepUsd(d.spendPerDayUsd(), l) - usdc : 0;
+    const needWant = needUsd > usdc && needUsd <= usdc + aToken ? needUsd - usdc + DEMAND_MARGIN_USD : 0;
+    if (Math.max(floorWant, needWant) > 0 && aToken > 0) {
       if (ethValue < 2 * gas.withdraw) {
         say(`WARN: ETH $${ethValue.toFixed(4)} is under twice the Aave withdraw gas ($${gas.withdraw.toFixed(4)}), skipping the withdraw`);
         return out;
@@ -113,8 +131,8 @@ export function createBaseUpkeep(d: BaseUpkeepDeps): BaseUpkeep {
         say(`Aave auto-withdraw failed recently, retry after ${retryAt(withdrawFailedAt)}`);
         return out;
       }
-      const target = aaveKeepUsd(d.spendPerDayUsd(), l);
-      const want = Math.ceil((target - usdc) * 1e6) / 1e6;
+      // Micro-USD rounding first, so float noise never rounds a whole cent up.
+      const want = Math.ceil(Math.round(Math.max(floorWant, needWant) * 1e6) / 1e4) / 100;
       const amount: number | "all" = aToken - want < DUST_USD ? "all" : want;
       try {
         say(`auto-withdraw: ${await d.withdraw(amount)}`);
@@ -127,8 +145,8 @@ export function createBaseUpkeep(d: BaseUpkeepDeps): BaseUpkeep {
     return out;
   }
 
-  const tick = () =>
-    (running ??= run()
+  const launch = (needUsd: number) =>
+    (running = run(needUsd)
       .catch((e) => {
         write(`ALERT: Base upkeep failed: ${msg(e)}`);
         return [] as string[];
@@ -136,6 +154,19 @@ export function createBaseUpkeep(d: BaseUpkeepDeps): BaseUpkeep {
       .finally(() => {
         running = undefined;
       }));
+
+  const tick = (o: UpkeepTickOptions = {}): Promise<string[]> => {
+    const need = o.needUsd ?? 0;
+    if (!running) return launch(need);
+    if (need <= 0) return running;
+    queuedNeed = Math.max(queuedNeed, need);
+    return (queued ??= running.then(() => {
+      const n = queuedNeed;
+      queued = undefined;
+      queuedNeed = 0;
+      return tick({ needUsd: n });
+    }));
+  };
 
   return {
     tick,
@@ -157,7 +188,7 @@ export function startBaseUpkeeps(
   runtimes: { env: string; runtime: { upkeep?: BaseUpkeep } }[],
   o: { dryRun: boolean },
   log: (line: string) => void = (line) => logger.info(line),
-): { stop: () => void; tick?: () => Promise<string[]> } {
+): { stop: () => void; tick?: BaseUpkeep["tick"] } {
   if (o.dryRun) return { stop: () => {} };
   const live = runtimes.filter((r) => r.runtime.upkeep);
   const stops = live.map(({ env, runtime }) => {

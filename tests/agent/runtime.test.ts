@@ -156,8 +156,8 @@ describe("createAgentRuntime", () => {
       aave: { supply: async () => "no", withdraw: async (usd: number | "all", o?: { auto?: boolean }) => (calls.push(`withdraw ${usd} auto=${o?.auto}`), "withdrew") },
       ethSwap: { swap: async (usd: number, o?: { auto?: boolean }) => (calls.push(`eth ${usd} auto=${o?.auto}`), "swapped") },
     };
-    const balance = { usdc: "6.5", eth: "0.00002" };
-    const invalidate = vi.fn(() => void (balance.usdc = "5.5"));
+    const balance = { usdc: "2.5", eth: "0.00002" };
+    const invalidate = vi.fn(() => void (balance.usdc = "1.5"));
     const baseBalance = { get: async () => ({ address: "0x0", ...balance, explorerUrl: "" }), stale: () => false, invalidate };
     const u = runtimeUpkeep({
       db,

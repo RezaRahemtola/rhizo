@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PriceCeilingError } from "../../src/base/x402client.js";
 import { loadConfig } from "../../src/config.js";
 import { SaleReplayError, type SaleFinal } from "../../src/db/sales.js";
-import { createApp, REFUND_AMOUNT_HEADER, REFUND_TX_HEADER, type SaleHooks } from "../../src/gateway/app.js";
+import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
+import { createBaseUpkeep } from "../../src/base/upkeep.js";
+import { createApp, REFUND_AMOUNT_HEADER, REFUND_TX_HEADER, TOP_UP_MAX_UPSTREAM_ATOMIC, type SaleHooks } from "../../src/gateway/app.js";
 import { HttpError } from "../../src/gateway/errors.js";
 import { maxUpstreamFor, priceAtomic, type ChatBody } from "../../src/gateway/pricing.js";
 import { createQuoter, type Quote, type QuoterDeps } from "../../src/gateway/quote.js";
@@ -290,7 +292,7 @@ describe("metered models (upfront, one sale row)", () => {
   });
 
   describe("Base top-up before an upfront 503", () => {
-    const appWith = (balance: { usdc: string }, topUpBase?: () => Promise<unknown>, topUpTimeoutMs?: number) =>
+    const appWith = (balance: { usdc: string }, topUpBase?: (o: { needUsd: number }) => Promise<unknown>, topUpTimeoutMs?: number) =>
       createApp({
         cfg,
         upstream: vi.fn(),
@@ -310,6 +312,37 @@ describe("metered models (upfront, one sale row)", () => {
       expect(topUpBase).toHaveBeenCalledOnce();
     });
 
+    it("asks the top-up for the Base USDC the upstream payment needs", async () => {
+      const topUpBase = vi.fn(async () => {});
+      await send(appWith({ usdc: "0.006" }, topUpBase));
+      expect(topUpBase).toHaveBeenCalledExactlyOnceWith({ needUsd: Number(maxUpstreamFor(PRICE)) / 1e6 });
+    });
+
+    it("serves the request when the upkeep refills Base USDC from Aave", async () => {
+      const world = { usdc: 0.006, aToken: 10 };
+      const balance = { usdc: "0.006" };
+      const upkeep = createBaseUpkeep({
+        readWallet: async () => ({ usdc: world.usdc, eth: 1 }),
+        readATokenUsd: async () => world.aToken,
+        ethUsd: async () => 2000,
+        gasUsd: async () => ({ withdraw: 0.004, swap: 0.007 }),
+        spendPerDayUsd: () => 0,
+        lastTopUpAt: () => null,
+        withdraw: async (usd) => {
+          const v = usd === "all" ? world.aToken : usd;
+          world.aToken -= v;
+          world.usdc += v;
+          balance.usdc = String(world.usdc);
+          return "ok";
+        },
+        buyEth: async () => "ok",
+        limits: DEFAULT_LIMITS,
+        log: () => {},
+      });
+      expect((await send(appWith(balance, upkeep.tick))).status).toBe(402);
+      expect(world.aToken).toBeLessThan(10);
+    });
+
     it("answers 503 without a top-up hook", async () => {
       expect((await send(appWith({ usdc: "0.006" }))).status).toBe(503);
     });
@@ -320,6 +353,23 @@ describe("metered models (upfront, one sale row)", () => {
       const balance = { usdc: "0.006" };
       const late = () => new Promise<void>((r) => setTimeout(() => r(void (balance.usdc = "5")), 200));
       expect((await send(appWith(balance, late, 20))).status).toBe(503);
+    });
+
+    it("never calls the top-up for an upstream payment above TOP_UP_MAX_UPSTREAM_ATOMIC", async () => {
+      const topUpBase = vi.fn(async () => {});
+      let paid = 0n;
+      while (maxUpstreamFor(paid) <= TOP_UP_MAX_UPSTREAM_ATOMIC) paid += 1_000_000n;
+      const app = createApp({
+        cfg,
+        upstream: vi.fn(),
+        payment: (_req, res) => void res.status(402).json({}),
+        onSettled: () => {},
+        quote: Object.assign(vi.fn(async () => paid), { invalidate: vi.fn() }),
+        baseBalance: { get: async () => ({ address: "0x0", usdc: "0.006", eth: null, explorerUrl: "" }) },
+        topUpBase,
+      });
+      expect((await send(app)).status).toBe(503);
+      expect(topUpBase).not.toHaveBeenCalled();
     });
 
     it("never calls the top-up when the balance covers the request", async () => {

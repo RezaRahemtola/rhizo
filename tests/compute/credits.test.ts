@@ -13,6 +13,8 @@ import { summary } from "../../src/db/ledger.js";
 import { pnlSeries } from "../../src/dashboard/pnl.js";
 import { createBaseBalanceReader, type BaseBalanceReader } from "../../src/base/balance.js";
 import { createApp } from "../../src/gateway/app.js";
+import { DEFAULT_LIMITS } from "../../src/agent/guards.js";
+import { createBaseUpkeep } from "../../src/base/upkeep.js";
 import { HBAR_ASSET, type HbarRate } from "../../src/gateway/hbar.js";
 import { buildPaymentMiddleware, USD_EXTRA, type SettledPayment } from "../../src/gateway/x402.js";
 
@@ -77,7 +79,7 @@ function fakeCreditsFetch(libertai: Libertai) {
 const RATE: HbarRate = { cents: 10n, hbars: 1n };
 
 async function setup(
-  opts: { networks?: string; libertai?: Libertai; usdc?: string | null; timeoutMs?: number; baseBalance?: BaseBalanceReader; db?: ReturnType<typeof openDb>; topUpBase?: () => Promise<unknown> } = {},
+  opts: { networks?: string; libertai?: Libertai; usdc?: string | null; timeoutMs?: number; baseBalance?: BaseBalanceReader; db?: ReturnType<typeof openDb>; topUpBase?: (o: { needUsd: number }) => Promise<unknown> } = {},
 ) {
   const cfg = config(opts.networks ?? "mainnet");
   const f = { testnet: stubFacilitator("hedera:testnet"), mainnet: stubFacilitator("hedera:mainnet") };
@@ -455,6 +457,41 @@ describe("POST /compute/credits Base top-up", () => {
     box.balance = balance;
     expect((await request(app).post("/compute/credits").send({ address: MIXED, usd: 1 })).status).toBe(402);
     expect(topUpBase).toHaveBeenCalledOnce();
+  });
+
+  it("asks the top-up for the order plus the $1 float, reservations included", async () => {
+    const topUpBase = vi.fn(async () => {});
+    const { app } = await setup({ usdc: "3", topUpBase });
+    expect((await request(app).post("/compute/credits").send({ address: MIXED, usd: 5 })).status).toBe(503);
+    expect(topUpBase).toHaveBeenCalledExactlyOnceWith({ needUsd: 6 });
+  });
+
+  it("a $5 order with $3 on Base and $10 in Aave: the upkeep withdraws enough and the order proceeds", async () => {
+    const world = { usdc: 3, aToken: 10 };
+    const box: { balance?: { usdc: string | null } } = {};
+    const upkeep = createBaseUpkeep({
+      readWallet: async () => ({ usdc: world.usdc, eth: 1 }),
+      readATokenUsd: async () => world.aToken,
+      ethUsd: async () => 2000,
+      gasUsd: async () => ({ withdraw: 0.004, swap: 0.007 }),
+      spendPerDayUsd: () => 0,
+      lastTopUpAt: () => null,
+      withdraw: async (usd) => {
+        const v = usd === "all" ? world.aToken : usd;
+        world.aToken -= v;
+        world.usdc += v;
+        box.balance!.usdc = String(world.usdc);
+        return "ok";
+      },
+      buyEth: async () => "ok",
+      limits: DEFAULT_LIMITS,
+      log: () => {},
+    });
+    const { app, balance } = await setup({ usdc: "3", topUpBase: upkeep.tick });
+    box.balance = balance;
+    expect((await request(app).post("/compute/credits").send({ address: MIXED, usd: 5 })).status).toBe(402);
+    expect(world.usdc).toBeGreaterThanOrEqual(6);
+    expect(world.aToken).toBeGreaterThan(6);
   });
 
   it("answers 503 when the top-up leaves the float short", async () => {
