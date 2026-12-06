@@ -415,4 +415,19 @@ describe("startLoop scheduling", () => {
     expect(cycles).toEqual(["mainnet", "testnet"]);
     stops.forEach((s) => s());
   });
+
+  it("logs process and system memory after each cycle in TEE mode only", async () => {
+    const lines: string[] = [];
+    const memory = (l: string) => /^mainnet memory: rss \d+ MiB, system free \d+ of \d+ MiB$/.test(l);
+    const stops = [
+      startLoop({ ...loopDeps("mainnet", []), tee: true, log: (l) => lines.push(l) }, INTERVAL),
+      startLoop({ ...loopDeps("testnet", []), log: (l) => lines.push(l) }, INTERVAL),
+    ];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lines.filter(memory)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    expect(lines.filter(memory)).toHaveLength(2);
+    expect(lines.filter((l) => l.includes("memory"))).toHaveLength(2);
+    stops.forEach((s) => s());
+  });
 });

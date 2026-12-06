@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { freemem, totalmem } from "node:os";
 import type { Env } from "../config.js";
 import type { Db } from "../db/index.js";
 import { insertDecision, lastCycleStart, updateDecisionOutcome } from "../db/decisions.js";
@@ -291,6 +292,11 @@ export function startLoop(deps: LoopDeps, intervalMs: number): () => void {
       await runCycle(deps);
     } catch (e) {
       logger.error(`[agent] cycle crashed: ${errMsg(e)}`);
+    }
+    // The enclave has no metrics endpoint: its memory headroom is only visible in these log lines.
+    if (deps.tee) {
+      const mib = (b: number) => Math.round(b / 2 ** 20);
+      log(`${deps.env} memory: rss ${mib(process.memoryUsage.rss())} MiB, system free ${mib(freemem())} of ${mib(totalmem())} MiB`);
     }
     if (stopped) return;
     arm(Math.max(lastCycleStart(deps.db, deps.env) ?? 0, startedAt) + intervalMs);
