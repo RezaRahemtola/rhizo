@@ -1,3 +1,4 @@
+import type { Server } from "node:http";
 import type { Express, RequestHandler } from "express";
 import { loadConfig, type Config, type Env } from "./config.js";
 import { openDb, type Db } from "./db/index.js";
@@ -212,10 +213,18 @@ async function startServices(cfg: Config, db: Db, stops: (() => void)[], stopAll
   w.setTopUpBase(upkeeps.tick);
   stops.push(startCapitalDetector({ db, cfg, base: baseWallet && { publicClient: baseWallet.publicClient, address: baseWallet.address } }));
   if (baseWallet) stops.push(startUpstreamLinker({ db, publicClient: baseWallet.publicClient, address: baseWallet.address }));
-  handleShutdownSignals({ tee: !!cfg.tee, stop: stopAll });
 
   // In the enclave only the guest's attest-agent, on loopback, may reach the app.
-  const onListen = (host = "") => () => log.info(`rhizo listening on ${host}:${cfg.port}`);
-  if (cfg.tee) app.listen(cfg.port, "127.0.0.1", onListen("127.0.0.1"));
-  else app.listen(cfg.port, onListen());
+  const host = cfg.tee ? "127.0.0.1" : undefined;
+  const server = await new Promise<Server>((resolve, reject) => {
+    const s = host ? app.listen(cfg.port, host) : app.listen(cfg.port);
+    s.once("error", reject);
+    s.once("listening", () => {
+      s.off("error", reject);
+      resolve(s);
+    });
+  });
+  stops.push(() => server.close());
+  log.info(`rhizo listening on ${host ?? ""}:${cfg.port}`);
+  handleShutdownSignals({ tee: !!cfg.tee, stop: stopAll });
 }

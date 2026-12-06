@@ -238,6 +238,7 @@ async function handover(
   process.env.HCS_MAINNET_DECISIONS_TOPIC = decisions;
   process.env.TEE_MODE = "true";
   // The key is funded now: a failed start is retried forever, and the wait server reports the error between attempts.
+  const failedBeforeStart = getTeeStatus()?.status === "failed";
   let server: Server | undefined = waitServer;
   await retry(
     "main server start",
@@ -258,8 +259,9 @@ async function handover(
     sleep,
     redact,
   );
-  const running = advance("running");
-  updateTeeStatus(running.status ? { ...running, error: undefined } : running);
+  // A "failed" set by a crash guard during a start attempt is a leftover of that attempt: the successful start clears it.
+  // One set before the first attempt stays.
+  updateTeeStatus(failedBeforeStart ? {} : { status: "running", error: undefined });
 }
 
 /**

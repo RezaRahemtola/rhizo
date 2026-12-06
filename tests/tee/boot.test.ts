@@ -190,6 +190,34 @@ describe("boot", () => {
     for (const text of [...logs, JSON.stringify(bodies)]) expect(text.toLowerCase()).not.toContain(hex);
   });
 
+  it("reports running without error when a retried start succeeds after a stray rejection of a failed attempt", async () => {
+    for (const m of ["log", "warn", "error"] as const) vi.spyOn(console, m).mockImplementation(() => {});
+    const ops: HederaOps = {
+      associate: vi.fn(async () => {}),
+      createTopic: vi.fn(async (memo: string) => (memo === "rhizo-tee ledger" ? "0.0.1" : "0.0.2")),
+      submit: vi.fn(async () => ({ seq: 1 })),
+      close: vi.fn(),
+    };
+    let attempt = 0;
+    await boot({
+      mirror: async (path) => (path.includes("/tokens") ? Response.json({ tokens: [] }) : Response.json({ account: "0.0.5" })),
+      hedera: () => ops,
+      exec: snpExec,
+      preflight,
+      importMain: async () => {
+        if (attempt++ > 0) return;
+        process.emit("unhandledRejection", new Error("leftover of the failed attempt"), Promise.resolve());
+        throw new Error("listen EADDRINUSE");
+      },
+      sleep: async () => {},
+      port: await freePort(),
+    });
+    expect(attempt).toBe(2);
+    const status = getTeeStatus()!;
+    expect(status.status).toBe("running");
+    expect(status.error).toBeUndefined();
+  });
+
   it("retries a failing topic creation without recreating finished steps", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});

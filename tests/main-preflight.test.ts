@@ -1,3 +1,4 @@
+import { createServer } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const hooks = vi.hoisted(() => ({ runtimeThrows: false, appThrows: false, runtimes: 0, apps: 0, paymentStops: 0 }));
@@ -94,5 +95,31 @@ describe("preflight", () => {
     expect(hooks.paymentStops).toBe(stops + 1);
     await expect(start(env)).rejects.toThrow(/runtime wiring broke/);
     expect(hooks.paymentStops).toBe(stops + 2);
+  });
+
+  it("start rejects and stops what it started when the port is taken", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const blocker = createServer();
+    await new Promise<void>((r) => blocker.listen(0, "127.0.0.1", r));
+    const port = (blocker.address() as { port: number }).port;
+    try {
+      const stops = hooks.paymentStops;
+      await expect(
+        start({
+          ...teeEnv,
+          PORT: String(port),
+          AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`,
+          HEDERA_MAINNET_ACCOUNT: "0.0.1",
+          HCS_MAINNET_LEDGER_TOPIC: "0.0.2",
+          HCS_MAINNET_DECISIONS_TOPIC: "0.0.3",
+        }),
+      ).rejects.toThrow(/EADDRINUSE/);
+      expect(hooks.paymentStops).toBe(stops + 1);
+    } finally {
+      await new Promise((r) => blocker.close(r));
+    }
   });
 });
