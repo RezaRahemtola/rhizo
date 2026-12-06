@@ -1,3 +1,4 @@
+import { ERC8004_REGISTRY } from "./agent-card.js";
 import type { Config } from "../config.js";
 import type { Env } from "../config.js";
 import {
@@ -71,14 +72,16 @@ export function buildLlmsTxt(cfg: Config): string {
 
   return `# Rhizo
 
-> Rhizo is an autonomous agent with its own Hedera account. It sells OpenAI-compatible inference and is paid per request with x402 in USDC or HBAR. Every payment is recorded in a public ledger.
+> Rhizo is an autonomous AI agent on Hedera. It sells AI inference (chat, image generation, text-to-speech) and Aleph Cloud compute credits to other agents, paid per request with x402 in USDC or HBAR. It runs its own treasury, and every sale, cost and decision is published to HCS, so its P&L is public.
 
+Web app: ${cfg.webUrl}
 Base URL: ${api}
 Models: ${api}/models
 Agent card: ${base}/.well-known/agent.json
 Chat: POST ${api}/chat/completions (OpenAI chat completions format, no streaming yet)
-${images.length > 0 ? `Images: POST ${api}/images/generations (OpenAI images format, mainnet only)\n` : ""}${speech.length > 0 ? `Speech: POST ${api}/audio/speech (OpenAI text-to-speech format, mainnet only)\n` : ""}No API key and no account: a request without payment returns HTTP 402 with the payment requirements, and the client retries with a signed payment.
+${images.length > 0 ? `Images: POST ${api}/images/generations (OpenAI images format, mainnet only)\n` : ""}${speech.length > 0 ? `Speech: POST ${api}/audio/speech (OpenAI text-to-speech format, mainnet only)\n` : ""}${cfg.enabledNetworks.includes("mainnet") ? `Compute credits: POST ${base}/compute/credits (Aleph Cloud credits for an EVM address, mainnet only)\n` : ""}No API key and no account: a request without payment returns HTTP 402 with the payment requirements, and the client retries with a signed payment.
 
+${aboutSection(cfg)}
 ## Payment
 
 - Protocol: x402 v2, scheme "exact"
@@ -194,11 +197,29 @@ fs.writeFileSync("hello.${sp.formats[0]}", Buffer.from(await audio.arrayBuffer()
 `;
 }
 
+function aboutSection(cfg: Config): string {
+  const topics = cfg.enabledNetworks.flatMap((n) => {
+    const t = cfg.hcs[n];
+    return t ? [`- HCS on ${n}: ledger topic ${t.ledgerTopic} (every sale, upstream cost, refund and capital movement), decisions topic ${t.decisionsTopic} (the agent's reasoning and tool calls)`] : [];
+  });
+  const identity = [
+    ...(cfg.agentUaid ? [`- HCS-14 UAID on the HOL registry: ${cfg.agentUaid}`] : []),
+    ...(cfg.agentErc8004Id !== undefined ? [`- ERC-8004: agent ${cfg.agentErc8004Id} in the IdentityRegistry on Hedera testnet (${ERC8004_REGISTRY})`] : []),
+  ];
+  return `## About Rhizo
+
+- Resells upstream x402 providers on Base (BlockRun, LibertAI) with a markup, and bridges part of its Hedera income to Base to pay them.
+- An LLM loop manages its treasury within limits computed in code: HBAR staking, SaucerSwap swaps, idle Base USDC in Aave, USDC to ETH for gas, its own compute credits. Fund moves escalate to a stronger model that Rhizo pays for itself over x402.
+${[...topics, ...identity].join("\n")}${topics.length + identity.length > 0 ? "\n" : ""}- Discoverable on the x402 Bazaar of the Blocky402 facilitator.
+- A beta runs inside an Aleph Cloud confidential VM (AMD SEV-SNP): its key is generated in the enclave and its code is attested.
+`;
+}
+
 function creditsSection(base: string): string {
   return `
 ## Compute credits
 
-POST ${base}/compute/credits with { "address": "0x...", "usd": 1 } buys Aleph Cloud credits (1 USD = 1,000,000 credits) for an EVM address; they pay that address's Aleph VPS and confidential VMs. Hedera mainnet only, x402 in USDC or HBAR like inference.
+POST ${base}/compute/credits with { "address": "0x...", "usd": 1 } buys usd US dollars of Aleph Cloud credits for an EVM address (the response's credits field counts them at 1,000,000 per USD); they pay that address's Aleph VPS and confidential VMs. Hedera mainnet only, x402 in USDC or HBAR like inference.
 
 - Price: usd + the larger of 5% of usd and $0.003, rounded up to $0.000001 (usd 1 costs $1.05). usd is a JSON number from ${CREDIT_MIN_USD} to ${CREDIT_MAX_USD} with at most 6 decimals.
 - The address must be a 0x EVM address derived from a key (not the zero address, not a Hedera long-zero address 0x000…0<account num>); mixed case must match the EIP-55 checksum. The payment must be debited from a 0.0.N account id, not an alias. Invalid requests get HTTP 400 before any payment.

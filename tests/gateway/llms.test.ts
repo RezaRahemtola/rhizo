@@ -83,6 +83,14 @@ describe("GET /.well-known/agent.json", () => {
     AGENT_ERC8004_ID: "617",
   });
 
+  it("llms.txt describes the agent, its HCS topics and identities", () => {
+    const text = buildLlmsTxt(full);
+    expect(text).toContain("Web app: https://rhizo.reza.dev");
+    expect(text).toContain("- HCS on mainnet: ledger topic 0.0.111");
+    expect(text).toContain(`- HCS-14 UAID on the HOL registry: ${full.agentUaid}`);
+    expect(text).toContain("- ERC-8004: agent 617 in the IdentityRegistry on Hedera testnet");
+  });
+
   it("describes endpoints, payment, accounts, topics and the UAID", async () => {
     const res = await request(createApp({ ...deps, cfg: full })).get("/.well-known/agent.json");
     expect(res.status).toBe(200);

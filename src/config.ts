@@ -7,6 +7,8 @@ export type Config = {
   /** Reverse proxies in front of the API; X-Forwarded-For is trusted for that many hops. */
   trustProxyHops: number;
   publicUrl: string;
+  /** Public web app (storefront and agent dashboard). */
+  webUrl: string;
   agentKey: `0x${string}`;
   hedera: { testnet?: { account: string }; mainnet?: { account: string } };
   dbPath: string;
@@ -83,6 +85,7 @@ const schema = z.object({
   CORS_ORIGINS: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
   SAUCERSWAP_API_KEY: optional,
   AGENT_UAID: optional,
+  WEB_URL: z.preprocess((v) => (v === "" ? undefined : v), z.string().url().default("https://rhizo.reza.dev")),
   AGENT_ERC8004_ID: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().nonnegative().optional()),
   OWNER_ADDRESSES: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
   CAPITAL_ENTRIES: optional,
@@ -139,6 +142,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     port: e.PORT,
     trustProxyHops: e.TRUST_PROXY_HOPS,
     publicUrl: e.PUBLIC_URL,
+    webUrl: e.WEB_URL,
     agentKey: e.AGENT_PRIVATE_KEY as `0x${string}`,
     hedera,
     dbPath: e.DB_PATH,
