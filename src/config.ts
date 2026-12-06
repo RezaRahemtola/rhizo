@@ -27,6 +27,8 @@ export type Config = {
   saucerswapApiKey?: string;
   /** HCS-14 UAID of the agent, published in /.well-known/agent.json. */
   agentUaid?: string;
+  /** Agent id in the ERC-8004 IdentityRegistry on Hedera testnet. */
+  agentErc8004Id?: number;
   /** Hedera account IDs and EVM addresses controlled by the owner; payments from them are owner revenue. */
   ownerAddresses: string[];
   /** Raw CAPITAL_ENTRIES JSON; validated at boot by recordCapitalEntries, never here. */
@@ -81,6 +83,7 @@ const schema = z.object({
   CORS_ORIGINS: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
   SAUCERSWAP_API_KEY: optional,
   AGENT_UAID: optional,
+  AGENT_ERC8004_ID: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().nonnegative().optional()),
   OWNER_ADDRESSES: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("")),
   CAPITAL_ENTRIES: optional,
   TEE_MODE: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["true", "false"]).default("false")),
@@ -150,6 +153,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     agent: { enabled: e.AGENT_ENABLED === "true", networks: [...new Set(e.AGENT_NETWORKS)], dryRun: e.AGENT_DRY_RUN !== "false", intervalMs: e.AGENT_INTERVAL_MS, maxSteps: e.AGENT_MAX_STEPS },
     saucerswapApiKey: e.SAUCERSWAP_API_KEY,
     agentUaid: e.AGENT_UAID,
+    agentErc8004Id: e.AGENT_ERC8004_ID,
     ownerAddresses: e.OWNER_ADDRESSES.split(",").map((a) => a.trim()).filter(Boolean),
     capitalEntries: e.CAPITAL_ENTRIES,
     alephApiBase: e.ALEPH_API_BASE,

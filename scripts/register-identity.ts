@@ -7,7 +7,9 @@
 //
 // Isolated from the API: @hashgraphonline/standards-sdk bundles its own @hashgraph/sdk, so only
 // this script imports it (it is a devDependency and never reaches dist/).
-import { PrivateKey } from "@hiero-ledger/sdk";
+import { createHash } from "node:crypto";
+import { zstdCompressSync } from "node:zlib";
+import { AccountId, AccountUpdateTransaction, Client, PrivateKey, TopicCreateTransaction, TopicMessageSubmitTransaction } from "@hiero-ledger/sdk";
 import {
   AIAgentCapability,
   AIAgentType,
@@ -26,6 +28,8 @@ const option = (name: string) => {
 };
 
 const dryRun = flag("--dry-run");
+/** A UAID the broker already returned: skips registration and only inscribes the profile. */
+const knownUaid = option("--uaid");
 const network = option("--network") ?? "mainnet";
 if (network !== "mainnet" && network !== "testnet") throw new Error("--network must be mainnet or testnet");
 
@@ -50,7 +54,7 @@ const endpoint = `${apiBase}/v1`;
 const mirror = network === "mainnet" ? "https://mainnet-public.mirrornode.hedera.com" : "https://testnet.mirrornode.hedera.com";
 const PORTAL = "https://hol.org/registry/billing";
 
-const hcs11 = new HCS11Client({ network, auth: { operatorId, privateKey: rawKey }, keyType: "ecdsa", silent: true });
+const hcs11 = new HCS11Client({ network, auth: { operatorId, privateKey: operatorKeyDer }, keyType: "ecdsa", silent: true });
 const profile = hcs11.createAIAgentProfile(
   "Rhizo",
   AIAgentType.AUTONOMOUS,
@@ -70,6 +74,27 @@ const registration = {
   endpoint,
   metadata: { hederaAccount: `hedera:${network}:${operatorId}`, provider: "rhizo", publicUrl: apiBase },
 };
+
+const client = (network === "mainnet" ? Client.forMainnet() : Client.forTestnet()).setOperator(AccountId.fromString(operatorId), operatorKey);
+
+/**
+ * Writes `content` as an HCS-1 file: its own topic (submit key = operator, no admin key, memo `<sha256>:zstd:base64`),
+ * then `{o, c}` chunks of the base64 zstd payload, the first prefixed with its data URI. Returns the topic id.
+ */
+async function inscribeHcs1(content: string, mime = "application/json"): Promise<string> {
+  const bytes = Buffer.from(content);
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  const data = `data:${mime};base64,${zstdCompressSync(bytes).toString("base64")}`;
+  const created = await new TopicCreateTransaction().setSubmitKey(operatorKey.publicKey).setTopicMemo(`${sha}:zstd:base64`).execute(client);
+  const topicId = (await created.getReceipt(client)).topicId!.toString();
+  // A chunk message stays under the 1024-byte HCS limit with its JSON envelope.
+  const size = 900;
+  for (let o = 0; o * size < data.length; o++) {
+    const msg = JSON.stringify({ o, c: data.slice(o * size, (o + 1) * size) });
+    await (await new TopicMessageSubmitTransaction().setTopicId(topicId).setMessage(msg).execute(client)).getReceipt(client);
+  }
+  return topicId;
+}
 
 async function accountMemo(): Promise<string> {
   const res = await fetch(`${mirror}/api/v1/accounts/${operatorId}`);
@@ -121,9 +146,11 @@ if (dryRun) {
   process.exit(0);
 }
 
-let uaid: string | undefined;
-const result = await broker.registerAgent(registration);
-if (isPendingRegisterAgentResponse(result) || isPartialRegisterAgentResponse(result)) {
+let uaid: string | undefined = knownUaid;
+const result = uaid ? undefined : await broker.registerAgent(registration);
+if (!result) {
+  console.log(`using the given UAID ${uaid}`);
+} else if (isPendingRegisterAgentResponse(result) || isPartialRegisterAgentResponse(result)) {
   if (!result.attemptId) throw new Error(`registration ${result.status} without an attempt id: ${JSON.stringify(result)}`);
   console.log(`registration ${result.status} (attempt ${result.attemptId}); waiting`);
   const done = await broker.waitForRegistrationCompletion(result.attemptId, { throwOnFailure: true });
@@ -140,9 +167,11 @@ console.log(`registered, broker UAID: ${uaid}`);
 if (memoSet) {
   console.log(`account memo already ${memo}; HCS-11 profile left as is`);
 } else {
-  // Without profile.uaid the HCS-11 client mints its own did:hedera UAID (another transaction, a different id).
-  const inscribed = await hcs11.createAndInscribeProfile({ ...profile, uaid } as typeof profile, true);
-  if (!inscribed.success) throw new Error(`profile inscription failed: ${inscribed.error}`);
-  console.log(`HCS-11 profile topic ${inscribed.profileTopicId}, memo hcs-11:hcs://1/${inscribed.profileTopicId}`);
+  const topic = await inscribeHcs1(JSON.stringify({ ...profile, uaid }));
+  const memo = `hcs-11:hcs://1/${topic}`;
+  await (await new AccountUpdateTransaction().setAccountId(operatorId).setAccountMemo(memo).execute(client)).getReceipt(client);
+  console.log(`HCS-11 profile topic ${topic}, account memo ${memo}`);
 }
+client.close();
 console.log(`\nSet AGENT_UAID=${uaid} on the API so /.well-known/agent.json publishes it.`);
+process.exit(0);

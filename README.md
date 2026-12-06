@@ -89,9 +89,10 @@ fs.writeFileSync("hello.mp3", Buffer.from(await audio.arrayBuffer()));
 
 ## Discovery
 
-- `/.well-known/agent.json`: agent card with the OpenAI base URL, models and `llms.txt` links, x402 networks, assets (USDC, HBAR) and facilitators, Hedera accounts, HCS ledger and decisions topics, and the UAID once `AGENT_UAID` is set. Linked from `/llms.txt`.
+- `/.well-known/agent.json`: agent card with the OpenAI base URL, models and `llms.txt` links, x402 networks, assets (USDC, HBAR) and facilitators, Hedera accounts, HCS ledger and decisions topics, the UAID once `AGENT_UAID` is set, and the ERC-8004 agent id once `AGENT_ERC8004_ID` is set. Linked from `/llms.txt`.
 - x402 Bazaar: the 402 of `/v1/chat/completions`, `/v1/images/generations` and `/v1/audio/speech` carries `extensions.bazaar` (input and output examples), so Bazaar-aware facilitators can catalog them after a settled payment.
-- HOL registry and HCS-14 UAID: `scripts/register-identity.ts` registers the agent on the HOL registry broker (hol.org) with protocol `x402`, waits for the broker's UAID, then inscribes the HCS-11 profile carrying that UAID and points the account memo at it (skipped when the memo is already set). If the account lacks broker credits it prints the quote and how to top up, and stops. Set `AGENT_UAID` to the printed UAID once registered (UAID: pending).
+- HOL registry and HCS-14 UAID: `scripts/register-identity.ts` registers the agent on the HOL registry broker (hol.org) with protocol `x402`, waits for the broker's UAID, then writes the HCS-11 profile carrying that UAID as an HCS-1 file and points the account memo at it (skipped when the memo is already set; `--uaid <uaid>` skips the registration). If the account lacks broker credits it prints the quote and how to top up, and stops. Set `AGENT_UAID` to the printed UAID. Rhizo's UAID is `uaid:aid:5DtZuzXPCEndVaXkY7HsnjkxK3ZFc2ugxZgorbWL6s2R9vQJDYkzRL3PPsdmrSVfop;uid=rhizo;registry=hashgraph-online;proto=x402;nativeId=api.rhizo.reza.dev`, profile topic `0.0.10979566`.
+- ERC-8004: `scripts/register-erc8004.ts` registers the agent in the IdentityRegistry on Hedera testnet (`0x8004A818BFB912233c491871b3d84c89A494BD9e`, no mainnet deployment) with an inline registration file. Rhizo is agent `617`; set `AGENT_ERC8004_ID=617`.
 
 ```sh
 pnpm tsx --env-file=.env scripts/register-identity.ts --dry-run   # prints payload, memo state, quote; registers and inscribes nothing
@@ -119,6 +120,7 @@ Copy `.env.example` to `.env`.
 | `PORT` | Default `3000`. |
 | `DB_PATH` | SQLite file. Default `data/rhizo.db`. |
 | `AGENT_UAID` | Optional. HCS-14 UAID published in `/.well-known/agent.json`. |
+| `AGENT_ERC8004_ID` | Optional. ERC-8004 agent id (Hedera testnet registry) published in `/.well-known/agent.json`. |
 | `SAUCERSWAP_API_KEY` | Optional. SaucerSwap API key. |
 | `BLOCKRUN_API_BASE`, `LIBERTAI_API_BASE` | Upstream inference APIs. |
 | `HCS_*_TOPIC` | Hedera Consensus Service topic IDs for the ledger and decisions. |

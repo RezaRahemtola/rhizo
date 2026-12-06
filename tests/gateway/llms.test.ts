@@ -80,12 +80,14 @@ describe("GET /.well-known/agent.json", () => {
     HCS_MAINNET_LEDGER_TOPIC: "0.0.111",
     HCS_MAINNET_DECISIONS_TOPIC: "0.0.222",
     AGENT_UAID: "uaid:aid:abc;uid=0;nativeId=hedera:mainnet:0.0.5678",
+    AGENT_ERC8004_ID: "617",
   });
 
   it("describes endpoints, payment, accounts, topics and the UAID", async () => {
     const res = await request(createApp({ ...deps, cfg: full })).get("/.well-known/agent.json");
     expect(res.status).toBe(200);
     expect(res.body.uaid).toBe(full.agentUaid);
+    expect(res.body.erc8004).toEqual({ registry: "eip155:296:0x8004A818BFB912233c491871b3d84c89A494BD9e", agentId: 617 });
     expect(res.body.endpoints.openai.baseUrl).toBe("https://rhizo.example.org/v1");
     expect(res.body.endpoints.llms).toBe("https://rhizo.example.org/llms.txt");
     expect(res.body.hedera).toEqual({ testnet: { account: "0.0.1234" }, mainnet: { account: "0.0.5678" } });
