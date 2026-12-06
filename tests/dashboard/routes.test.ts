@@ -227,3 +227,34 @@ describe("cors", () => {
     expect(pre.headers["access-control-allow-origin"]).toBeUndefined();
   });
 });
+
+describe("mirror proxy", () => {
+  const cfg2 = loadConfig({ AGENT_PRIVATE_KEY: `0x${"11".repeat(32)}`, ENABLED_NETWORKS: "testnet,mainnet" });
+  const app = () => {
+    const a = express();
+    a.use("/api", dashboardRoutes(cfg2, openDb(":memory:")));
+    return a;
+  };
+
+  it("forwards topic messages and accounts to the network's mirror node, and caches them", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response('{"messages":[]}', { status: 200 }));
+    const a = app();
+    const r = await request(a).get("/api/mirror/mainnet/topics/0.0.10976419/messages?limit=8");
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ messages: [] });
+    expect(String(fetchMock.mock.calls[0]![0])).toBe("https://mainnet.mirrornode.hedera.com/api/v1/topics/0.0.10976419/messages?order=desc&limit=8");
+    await request(a).get("/api/mirror/mainnet/topics/0.0.10976419/messages?limit=8");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await request(a).get("/api/mirror/testnet/accounts/0.0.11716689");
+    expect(String(fetchMock.mock.calls[1]![0])).toBe("https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11716689?transactions=false");
+    fetchMock.mockRestore();
+  });
+
+  it("refuses other ids and maps mirror errors to 502", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("no", { status: 403 }));
+    const a = app();
+    expect((await request(a).get("/api/mirror/mainnet/accounts/0x1234")).status).toBe(400);
+    expect((await request(a).get("/api/mirror/mainnet/accounts/0.0.5")).status).toBe(502);
+    fetchMock.mockRestore();
+  });
+});

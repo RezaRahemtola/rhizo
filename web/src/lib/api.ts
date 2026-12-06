@@ -395,18 +395,33 @@ function decodeMessage(m: NonNullable<MirrorMessages["messages"]>[number]): Topi
   }
 }
 
-export async function topicMessages(mirrorBase: string, topic: string, limit: number): Promise<TopicMessage[]> {
-  const data = await getJson<MirrorMessages>(
+/** Reads the mirror node directly, then through the Rhizo API when the public mirror node refuses this browser. */
+async function mirrorJson<T>(direct: string, viaApi: string | undefined): Promise<T> {
+  try {
+    return await getJson<T>(direct);
+  } catch (err) {
+    if (!viaApi) throw err;
+    return getJson<T>(viaApi);
+  }
+}
+
+/** The Rhizo API and network whose /api/mirror routes serve a mirror read the browser was refused. */
+export type MirrorFallback = { base: string; env: Env };
+
+export async function topicMessages(mirrorBase: string, topic: string, limit: number, fallback?: MirrorFallback): Promise<TopicMessage[]> {
+  const data = await mirrorJson<MirrorMessages>(
     `${mirrorBase}/api/v1/topics/${topic}/messages?order=desc&limit=${limit}`,
+    fallback && `${fallback.base}/api/mirror/${fallback.env}/topics/${topic}/messages?limit=${limit}`,
   );
   return (data.messages ?? []).flatMap((m) => decodeMessage(m) ?? []);
 }
 
 export type AccountBalance = { hbar: number; tokens: { tokenId: string; atomic: number }[]; asOf: string };
 
-export async function accountBalance(mirrorBase: string, account: string): Promise<AccountBalance> {
-  const data = await getJson<{ balance: { balance: number; timestamp: string; tokens: { token_id: string; balance: number }[] } }>(
+export async function accountBalance(mirrorBase: string, account: string, fallback?: MirrorFallback): Promise<AccountBalance> {
+  const data = await mirrorJson<{ balance: { balance: number; timestamp: string; tokens: { token_id: string; balance: number }[] } }>(
     `${mirrorBase}/api/v1/accounts/${account}?transactions=false`,
+    fallback && `${fallback.base}/api/mirror/${fallback.env}/accounts/${account}`,
   );
   return {
     hbar: data.balance.balance / 1e8,

@@ -1,4 +1,4 @@
-import { Router, type RequestHandler } from "express";
+import { Router, type RequestHandler, type Response } from "express";
 import type { Config, Env } from "../config.js";
 import { executedStakes, listDecisions, type DecisionRow, type ExecutedStake } from "../db/decisions.js";
 import type { Db } from "../db/index.js";
@@ -179,6 +179,48 @@ export function dashboardRoutes(cfg: Config, db: Db, gas?: GasByEnv, baseBalance
       return pnlSeries(db, env, gas?.[env]?.details?.(), q.includeSetup !== "false");
     }),
   );
+  // Mirror node reads for browsers the public mirror node throttles; only these two paths, cached briefly.
+  const mirrorCache = new Map<string, { at: number; status: number; body: string }>();
+  const ENTITY_ID = /^0\.0\.\d{1,12}$/;
+  const mirrorProxy = async (env: Env, path: string, res: Response) => {
+    const url = `${MIRROR_NODE[env]}${path}`;
+    const hit = mirrorCache.get(url);
+    if (hit && Date.now() - hit.at < 10_000) {
+      res.status(hit.status).type("application/json").send(hit.body);
+      return;
+    }
+    try {
+      const up = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
+      const body = await up.text();
+      if (mirrorCache.size > 200) mirrorCache.clear();
+      if (up.ok) mirrorCache.set(url, { at: Date.now(), status: up.status, body });
+      res.status(up.ok ? 200 : 502).type("application/json").send(up.ok ? body : JSON.stringify({ error: `mirror node returned ${up.status}` }));
+    } catch (err) {
+      log.warn(`[api] mirror proxy ${url}: ${err instanceof Error ? err.message : "unknown error"}`);
+      res.status(502).json({ error: "mirror node unreachable" });
+    }
+  };
+  router.get("/mirror/:env/topics/:topic/messages", async (req, res) => {
+    try {
+      const env = envOf(req.params.env);
+      if (!ENTITY_ID.test(req.params.topic)) throw new BadRequest("topic must be 0.0.N");
+      const limit = intParam(req.query.limit, "limit", 25, 1, 100);
+      await mirrorProxy(env, `/api/v1/topics/${req.params.topic}/messages?order=desc&limit=${limit}`, res);
+    } catch (err) {
+      if (err instanceof BadRequest) res.status(400).json({ error: err.message });
+      else res.status(500).json({ error: "internal error" });
+    }
+  });
+  router.get("/mirror/:env/accounts/:account", async (req, res) => {
+    try {
+      const env = envOf(req.params.env);
+      if (!ENTITY_ID.test(req.params.account)) throw new BadRequest("account must be 0.0.N");
+      await mirrorProxy(env, `/api/v1/accounts/${req.params.account}?transactions=false`, res);
+    } catch (err) {
+      if (err instanceof BadRequest) res.status(400).json({ error: err.message });
+      else res.status(500).json({ error: "internal error" });
+    }
+  });
   router.get("/balances", async (req, res) => {
     try {
       const env = envOf(req.query.env);

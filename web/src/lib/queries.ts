@@ -39,23 +39,30 @@ export function useTreasury() {
   return useTreasuryFor(env, !!info);
 }
 
+/** The public mirror node throttles chatty clients (HTTP 403/429): its reads poll slowly and retry once. */
+const MIRROR_POLL = { refetchInterval: 60_000, staleTime: 30_000, retry: 1 } as const;
+
 /** Mirror node reads: keyed by the mirror base, not the API. */
 export function useTopicMessages(topic: string | undefined, limit = 25) {
-  const { mirrorBase } = useNetwork();
+  const a = useApi();
+  const { env, mirrorBase } = useNetwork();
   return useQuery({
     queryKey: [mirrorBase, "topic", topic, limit],
-    queryFn: () => topicMessages(mirrorBase, topic!, limit),
+    queryFn: () => topicMessages(mirrorBase, topic!, limit, { base: a.base, env }),
     enabled: !!topic,
+    ...MIRROR_POLL,
   });
 }
 
 export function useAccountBalance() {
-  const { network, mirrorBase } = useNetwork();
+  const a = useApi();
+  const { env, network, mirrorBase } = useNetwork();
   const account = network?.account;
   return useQuery({
     queryKey: [mirrorBase, "balance", account],
-    queryFn: () => accountBalance(mirrorBase, account!),
+    queryFn: () => accountBalance(mirrorBase, account!, { base: a.base, env }),
     enabled: !!account,
+    ...MIRROR_POLL,
   });
 }
 

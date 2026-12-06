@@ -24,11 +24,13 @@ export function EmptyState({
   );
 }
 
+/** Data already shown stays on screen: this only notes that the last refresh failed. */
 export function ErrorNote({ error }: { error: Error | null }) {
   if (!error) return null;
+  const source = /mirrornode/i.test(error.message) ? "Hedera mirror node unavailable" : "Could not load data";
   return (
-    <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-      Could not load data: {error.message}
+    <p role="status" title={error.message} className="rounded-md border border-dashed px-3 py-2 text-sm text-muted-foreground">
+      {source}, retrying shortly.
     </p>
   );
 }
