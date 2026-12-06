@@ -530,6 +530,55 @@ describe("POST /compute/credits client disconnect", () => {
       server.close();
     }
   });
+
+  /** Buys through a real socket that the client closes while LibertAI is still answering. */
+  async function buyAndLeave(s: Awaited<ReturnType<typeof setup>>, release: () => void) {
+    const body = { address: MIXED, usd: 1 };
+    const sig = await signature(s.app, body);
+    const server = s.app.listen(0);
+    const sockets: import("node:net").Socket[] = [];
+    server.on("connection", (c) => sockets.push(c));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const abort = new AbortController();
+      const a = fetch(`http://127.0.0.1:${port}/compute/credits`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "payment-signature": sig },
+        body: JSON.stringify(body),
+        signal: abort.signal,
+      }).catch(() => undefined);
+      await vi.waitFor(() => expect(s.credits.calls).toHaveLength(1));
+      abort.abort();
+      await a;
+      await vi.waitFor(() => expect(sockets.every((c) => c.destroyed)).toBe(true));
+      release();
+      await vi.waitFor(() => expect(s.f.mainnet.settle).toHaveBeenCalledOnce());
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+
+  it("books the sale of a settled purchase whose client left", async () => {
+    const { libertai, release } = gated();
+    const s = await setup({ libertai });
+    await buyAndLeave(s, release);
+    expect(s.onSettled).toHaveBeenCalledOnce();
+    expect(sales(s.db)).toHaveLength(1);
+    expect(sales(s.db)[0]).toMatchObject({ tx_id: "0.0.9@1.2", model: "aleph-credits" });
+    expect(losses(s.db)).toHaveLength(0);
+  });
+
+  it("books an unpaid delivery when the payment of a client that left does not settle", async () => {
+    const { libertai, release } = gated();
+    const s = await setup({ libertai });
+    vi.mocked(s.f.mainnet.settle).mockResolvedValueOnce({ success: false, errorReason: "expired", transaction: "", network: "hedera:mainnet" } as never);
+    await buyAndLeave(s, release);
+    expect(s.onSettled).not.toHaveBeenCalled();
+    expect(sales(s.db)).toHaveLength(0);
+    expect(losses(s.db)).toHaveLength(1);
+  });
 });
 
 describe("POST /compute/credits unpaid payers", () => {

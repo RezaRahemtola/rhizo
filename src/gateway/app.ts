@@ -92,7 +92,7 @@ export type AppDeps = {
   fetchAleph?: typeof fetch;
   upstream: UpstreamFn;
   payment: RequestHandler;
-  /** Flat-priced payments, once settled (on response finish). */
+  /** Settled authorization-flow payments, once per response, also when the client left before settlement. */
   onSettled: (e: SettledPayment) => void;
   /**
    * A credit purchase Rhizo pays without a sale: LibertAI kept our Base payment without delivering, or delivered
@@ -154,6 +154,31 @@ function paidNetwork(header: string | undefined): Env | undefined {
 }
 
 const ok = (status: number) => status >= 200 && status < 300;
+
+/**
+ * Runs `book` once, right after the response's real `end`. Must be installed before the payment middleware: its
+ * authorization flow buffers the handler's response, settles, sets PAYMENT-RESPONSE, then calls this `end`, also for a
+ * client that already left (whose response emits "close" before settlement and never "finish").
+ */
+function afterRealEnd(res: express.Response, book: () => void): void {
+  const end = res.end;
+  let booked = false;
+  res.end = function (this: express.Response, ...args: Parameters<typeof end>) {
+    try {
+      return end.apply(this, args);
+    } finally {
+      if (!booked) {
+        booked = true;
+        book();
+      }
+    }
+  } as typeof end;
+}
+
+function paymentResponseOf(res: express.Response): ReturnType<typeof decodePaymentResponseHeader> | undefined {
+  const header = res.getHeader("PAYMENT-RESPONSE");
+  return typeof header === "string" ? decodePaymentResponseHeader(header) : undefined;
+}
 
 type UpstreamSpend = { costAtomic: bigint; tx?: string; scheme?: PayScheme; payTo?: string };
 
@@ -282,14 +307,12 @@ export function createApp(deps: AppDeps): Express {
       }
       return next();
     }
-    res.on("finish", () => {
+    afterRealEnd(res, () => {
       if (res.statusCode >= 400) return;
       let settled: ReturnType<typeof decodePaymentResponseHeader> | undefined;
       try {
-        const header = res.getHeader("PAYMENT-RESPONSE");
-        if (typeof header !== "string") return;
-        settled = decodePaymentResponseHeader(header);
-        if (!settled.success) return;
+        settled = paymentResponseOf(res);
+        if (!settled?.success) return;
         const served = locals.served ?? { id: locals.model.id, provider: locals.model.upstream, note: undefined };
         deps.onSettled({
           network: String(settled.network).endsWith("mainnet") ? "mainnet" : "testnet",
@@ -688,14 +711,13 @@ export function createApp(deps: AppDeps): Express {
       if (held) purchasing = true;
       return held;
     };
-    res.on("finish", () => {
+    afterRealEnd(res, () => {
       const bought = locals.bought;
       if (!bought) return;
       const { address, usd } = locals.creditOrder;
       let settled: ReturnType<typeof decodePaymentResponseHeader> | undefined;
       try {
-        const header = res.getHeader("PAYMENT-RESPONSE");
-        settled = typeof header === "string" ? decodePaymentResponseHeader(header) : undefined;
+        settled = paymentResponseOf(res);
       } catch {
         settled = undefined;
       }
