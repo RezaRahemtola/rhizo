@@ -14,7 +14,7 @@ root filesystem of the guest; its `/sbin/init` ([init.sh](init.sh)) runs as PID 
 
 ## Image contents
 
-- Rhizo built with `node scripts/build.mjs` (`dist/index.js`, `dist/tee.js`, `dist/schema.sql`),
+- Rhizo built with `node scripts/build.mjs` (`dist/index.js`, `dist/tee.js`, `dist/tee-proxy.js`, `dist/schema.sql`),
   pnpm dependencies fetched from `pnpm-lock.yaml` by a fixed-output derivation (`fetchPnpmDeps`).
   Changing the lockfile requires a new `hash` in `flake.nix`: set it to `""`, build, and copy the
   hash Nix reports.

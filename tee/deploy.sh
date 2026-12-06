@@ -58,7 +58,17 @@ fi
 COMMIT=$(git -C "$ROOT" rev-parse HEAD)
 # Anyone must be able to rebuild the image: the commit has to be on the public remote already.
 REMOTE=${DEPLOY_REMOTE:-origin}
-if ! git -C "$ROOT" fetch --quiet "$REMOTE"; then
+remote_url=$(git -C "$ROOT" remote get-url "$REMOTE" 2>/dev/null || true)
+case "$(lower "$remote_url")" in
+  https://github.com/rezarahemtola/rhizo | https://github.com/rezarahemtola/rhizo.git | \
+  git@github.com:rezarahemtola/rhizo | git@github.com:rezarahemtola/rhizo.git | \
+  ssh://git@github.com/rezarahemtola/rhizo | ssh://git@github.com/rezarahemtola/rhizo.git) ;;
+  *)
+    echo "$REMOTE is ${remote_url:-not configured}, not the public repo github.com/RezaRahemtola/rhizo" >&2
+    exit 1
+    ;;
+esac
+if ! git -C "$ROOT" fetch --prune --quiet "$REMOTE"; then
   echo "cannot fetch $REMOTE; the commit must be checked against the public remote before deploying" >&2
   exit 1
 fi
@@ -98,8 +108,28 @@ aleph vprogram show "$HASH" --json > "$OUT_DIR/$stamp-show.json"
 # The message as the network stores it: its `sender` is the account that signed and pays for it.
 ALEPH_API=${ALEPH_API_URL:-https://api2.aleph.im}
 message() { curl -fsS --retry 5 --retry-all-errors --retry-delay 5 "$ALEPH_API/api/v0/messages/$1"; }
-if ! message "$HASH" > "$OUT_DIR/$stamp-message.json"; then
-  echo "could not read V-PROGRAM $HASH from $ALEPH_API; its sender is unchecked." >&2
+# A pending message is served without `.message` (its copies are in `.messages[]`): re-fetch until it is processed.
+processed() {
+  local body status
+  for _ in $(seq 60); do
+    body=$(message "$1") || return 1
+    status=$(printf '%s' "$body" | "$JQ" -r '.status // "unknown"')
+    if [ "$status" = processed ]; then
+      printf '%s\n' "$body"
+      return 0
+    fi
+    if [ "$status" != pending ]; then
+      echo "message $1 is $status" >&2
+      return 1
+    fi
+    echo "message $1 is pending; re-fetching in 10 s" >&2
+    sleep 10
+  done
+  echo "message $1 is still pending after 10 min" >&2
+  return 1
+}
+if ! processed "$HASH" > "$OUT_DIR/$stamp-message.json"; then
+  echo "could not read V-PROGRAM $HASH as processed from $ALEPH_API; its sender is unchecked." >&2
   echo "Check that its sender is ALEPH_CREDITS_OWNER $owner, or delete it, before funding or announcing it." >&2
   exit 1
 fi
@@ -107,7 +137,7 @@ workload_ref=$("$JQ" -r '.message.content.workload.ref // empty' "$OUT_DIR/$stam
 hash_tree_ref=$("$JQ" -r '.message.content.workload.hash_tree // empty' "$OUT_DIR/$stamp-message.json")
 roothash=$("$JQ" -r '.message.content.workload.roothash // empty' "$OUT_DIR/$stamp-message.json")
 # A STORE message's content.item_hash is the stored file's hash, downloadable from /storage/raw.
-store_file() { [ -n "$1" ] && message "$1" | "$JQ" -r '.message.content.item_hash // empty'; }
+store_file() { [ -n "$1" ] && processed "$1" | "$JQ" -r '.message.content.item_hash // empty'; }
 workload_file=$(store_file "$workload_ref" || true)
 hash_tree_file=$(store_file "$hash_tree_ref" || true)
 raw() { [ -n "$1" ] && echo "$ALEPH_API/api/v0/storage/raw/$1" || echo "unknown"; }
