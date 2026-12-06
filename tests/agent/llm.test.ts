@@ -49,7 +49,7 @@ describe("decide", () => {
     ]);
     expect(r.reasoning).toBe("HBAR is low");
     expect(calls[0].tools[0]).toEqual({ type: "function", function: tools[0] });
-    expect(calls[0].max_tokens).toBe(1024);
+    expect(calls[0].max_tokens).toBe(4096);
     expect(calls[0].messages).toEqual([
       { role: "system", content: "s" },
       { role: "user", content: "st" },

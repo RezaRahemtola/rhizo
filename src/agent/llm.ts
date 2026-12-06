@@ -94,6 +94,9 @@ export function recordInferenceCost(db: Db, env: Env, model: string, spend: Infe
   return id;
 }
 
+/** Default completion budget: the free reasoning models spend most of it thinking before their tool calls. */
+export const DECIDE_MAX_TOKENS = 4096;
+
 export async function decide(input: DecideInput, deps: DecideDeps): Promise<DecideResult> {
   const body: ChatBody = {
     model: deps.model,
@@ -104,7 +107,7 @@ export async function decide(input: DecideInput, deps: DecideDeps): Promise<Deci
     ],
     tools: input.tools.map((t) => ({ type: "function" as const, function: t })),
     tool_choice: "auto",
-    max_tokens: deps.maxTokens ?? 1024,
+    max_tokens: deps.maxTokens ?? DECIDE_MAX_TOKENS,
   };
   let out: Completion;
   try {
