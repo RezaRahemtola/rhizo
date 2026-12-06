@@ -145,6 +145,38 @@ describe("verifyAttestation", () => {
     expect((await check({ owner: deployer, pinnedSender: deployer })).reason).toMatch(/\(enclave's credit owner, pinned deployer\)$/);
   });
 
+  it("requires the pinned V-PROGRAM item hash when set", async () => {
+    const check = async (pinnedItemHash: string) =>
+      byId(await verifyAttestation({ ...base, pinnedSender: deployer, pinnedItemHash, reportHex: spike.reportHex }, fixtureFetchers())).measurement!;
+    const match = await check(itemHash);
+    expect(match.ok).toBe(true);
+    expect(match.reason).toMatch(/pinned deployer, pinned V-PROGRAM\)$/);
+    const other = await check("ab".repeat(32));
+    expect(other.ok).toBe(false);
+    expect(other.reason).toMatch(/not the pinned V-PROGRAM abab/);
+  });
+
+  it("fails as not pinned when pins are required but missing", async () => {
+    const check = async (extra: { pinnedSender?: string; pinnedItemHash?: string }) =>
+      byId(await verifyAttestation({ ...base, ...extra, requirePins: true, reportHex: spike.reportHex }, fixtureFetchers())).measurement!;
+    const none = await check({});
+    expect(none.ok).toBe(false);
+    expect(none.reason).toMatch(/^not pinned: this build sets no deployer and no V-PROGRAM item hash/);
+    const noHash = await check({ pinnedSender: deployer });
+    expect(noHash.ok).toBe(false);
+    expect(noHash.reason).toMatch(/^not pinned: this build sets no V-PROGRAM item hash/);
+    expect((await check({ pinnedSender: deployer, pinnedItemHash: itemHash })).ok).toBe(true);
+  });
+
+  it("requires the report's measurement to equal the proxy's RA-TLS measurement when given", async () => {
+    const check = async (proxyMeasurement: string) =>
+      byId(await verifyAttestation({ ...base, proxyMeasurement, reportHex: spike.reportHex }, fixtureFetchers())).measurement!;
+    expect((await check(spike.measurement.toUpperCase())).ok).toBe(true);
+    const other = await check("cd".repeat(48));
+    expect(other.ok).toBe(false);
+    expect(other.reason).toMatch(/differs from the proxy's RA-TLS measurement/);
+  });
+
   it("fails the VCEK when the report's TCB differs from the certificate's", async () => {
     // snp SPL is byte 6 of reported_tcb (0x186); the stubbed KDS still serves the snp=28 VCEK.
     const reportHex = withByte(spike.reportHex, 0x186, (b) => b + 1);

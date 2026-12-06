@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { CloudOffIcon, ShieldCheckIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { ChainIcon } from "@/components/chain-icon";
@@ -7,7 +8,8 @@ import { ExternalLink } from "@/components/external-link";
 import { LiveDot } from "@/components/live-dot";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { TeeAttestation, TeeStatus } from "@/lib/api";
+import { MIRROR_OVERRIDE, type TeeAttestation, type TeeStatus } from "@/lib/api";
+import { isAliasOf } from "@/lib/hedera-alias";
 import { dateTime, hashscan, relTime, shortId } from "@/lib/format";
 import { useTreasuryFor } from "@/lib/queries";
 import { ENTITY_ID, EVM_ADDRESS, HEX64, ok } from "@/lib/tee-values";
@@ -33,6 +35,17 @@ export const alephMessage = (itemHash: string) => `https://api2.aleph.im/api/v0/
 export const hashscanMessage = (topic: string, seq: number) => `https://hashscan.io/mainnet/topic/${topic}/message/${seq}`;
 const basescanAddress = (addr: string) => `https://basescan.org/address/${addr}`;
 const days = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const MAINNET_MIRROR = MIRROR_OVERRIDE ?? "https://mainnet.mirrornode.hedera.com";
+
+/** The enclave names its Hedera account; it is shown only once the mirror node confirms it is the alias of the attested EVM address. */
+function useAliasCheck(account: string | undefined, evm: string | undefined) {
+  return useQuery({
+    queryKey: [MAINNET_MIRROR, "alias", account, evm],
+    queryFn: () => isAliasOf(MAINNET_MIRROR, account!, evm!),
+    enabled: !!account && !!evm,
+    staleTime: Infinity,
+  });
+}
 
 const PILL: Record<Exclude<TeePhase, "loading" | "offline">, { label: string; cls: string }> = {
   running: { label: "Running", cls: "border-positive/30 bg-positive/10 text-positive" },
@@ -81,6 +94,7 @@ export function TeeCard({ phase, att, tee }: { phase: Exclude<TeePhase, "offline
   const runway = treasury.data?.state?.compute?.runwayDays;
   const measurement = att?.verified ? att.measurement : undefined;
   const evm = tee?.identity.evmAddress;
+  const alias = useAliasCheck(tee?.account, evm);
 
   return (
     <Card className="gap-4">
@@ -138,10 +152,14 @@ export function TeeCard({ phase, att, tee }: { phase: Exclude<TeePhase, "offline
             {tee?.account && (
               <Row label="Hedera account">
                 <ChainIcon chain="hedera" className="mr-1" />
-                {ok(ENTITY_ID, tee.account) ? (
+                {alias.data === true ? (
                   <ExternalLink href={hashscan.account("mainnet", tee.account)}>{tee.account}</ExternalLink>
+                ) : alias.isPending ? (
+                  <Skeleton className="h-4 w-20" />
                 ) : (
-                  <span>{tee.account}</span>
+                  <span className="text-negative" title={tee.account}>
+                    {alias.isError ? "alias not checked" : "not the enclave's alias"}
+                  </span>
                 )}
               </Row>
             )}

@@ -229,6 +229,12 @@ export type AttestationInput = {
   owner?: string;
   /** When set, the message must also be published by this address. Both comparisons are case-insensitive. */
   pinnedSender?: string;
+  /** When set, the message must be this V-PROGRAM. */
+  pinnedItemHash?: string;
+  /** Production builds: a missing pinnedSender or pinnedItemHash fails the check instead of passing unpinned. */
+  requirePins?: boolean;
+  /** Measurement the proxy verified over RA-TLS; when set, the report must carry the same one. */
+  proxyMeasurement?: string;
   tcbFloor?: Partial<Tcb>;
 };
 
@@ -266,7 +272,13 @@ export async function verifyAttestation(input: AttestationInput, fetchers: Fetch
   }
 
   const vp = input.vprogram;
-  if ("error" in vp) set("measurement", false, vp.error);
+  const unpinned = [input.pinnedSender === undefined && "deployer", input.pinnedItemHash === undefined && "V-PROGRAM item hash"].filter(
+    (p): p is string => typeof p === "string",
+  );
+  if (input.requirePins && unpinned.length > 0) set("measurement", false, `not pinned: this build sets no ${unpinned.join(" and no ")}`);
+  else if (input.proxyMeasurement !== undefined && input.proxyMeasurement.toLowerCase() !== report.measurementHex)
+    set("measurement", false, `report measurement differs from the proxy's RA-TLS measurement ${abbrev(input.proxyMeasurement, 8, 6)}`);
+  else if ("error" in vp) set("measurement", false, vp.error);
   else {
     const where = `V-PROGRAM ${abbrev(vp.itemHash, 6, 6)}, published by ${abbrev(vp.sender, 6, 4)}`;
     const found = vp.measurements.some((m) => m.toLowerCase() === report.measurementHex);
@@ -274,8 +286,11 @@ export async function verifyAttestation(input: AttestationInput, fetchers: Fetch
     const pins = [
       input.owner !== undefined && "enclave's credit owner",
       input.pinnedSender !== undefined && "pinned deployer",
+      input.pinnedItemHash !== undefined && "pinned V-PROGRAM",
     ].filter((p): p is string => typeof p === "string");
-    if (!found) set("measurement", false, `not among the measurements of ${where}`);
+    if (input.pinnedItemHash !== undefined && vp.itemHash !== input.pinnedItemHash.toLowerCase())
+      set("measurement", false, `V-PROGRAM ${abbrev(vp.itemHash, 6, 6)} is not the pinned V-PROGRAM ${abbrev(input.pinnedItemHash, 6, 6)}`);
+    else if (!found) set("measurement", false, `not among the measurements of ${where}`);
     else if (input.owner !== undefined && !EVM_ADDRESS.test(input.owner)) set("measurement", false, "the enclave's credit owner is malformed");
     else if (input.owner !== undefined && sender !== input.owner.toLowerCase())
       set("measurement", false, `${where}, not by the enclave's credit owner ${abbrev(input.owner, 6, 4)}`);

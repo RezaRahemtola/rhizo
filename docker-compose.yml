@@ -26,6 +26,9 @@ services:
       dockerfile: web/Dockerfile
       args:
         VITE_API_URL: ${VITE_API_URL:-https://api.rhizo.reza.dev}
+        VITE_BETA_API_URL: ${VITE_BETA_API_URL:-https://beta-api.rhizo.reza.dev}
+        VITE_BETA_DEPLOYER: ${VITE_BETA_DEPLOYER:-}
+        VITE_BETA_VPROGRAM_HASH: ${VITE_BETA_VPROGRAM_HASH:-}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
       interval: 30s

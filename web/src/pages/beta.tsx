@@ -40,7 +40,9 @@ function BetaContent() {
         <p className="mt-1 text-muted-foreground">A second Rhizo agent on Hedera mainnet, with books you can trace to attested hardware.</p>
       </div>
       {phase === "offline" ? <TeeOfflineCard /> : <TeeCard phase={phase} att={att.data} tee={tee.data} />}
-      {phase !== "offline" && att.data && <TeeVerify att={att.data} tee={tee.data} />}
+      {phase !== "offline" && att.data && (
+        <TeeVerify att={att.data} tee={tee.data} current={phase !== "unverified" && phase !== "loading" && !!att.data.verified} />
+      )}
       {/* Every other beta endpoint answers 503 until the enclave runs. */}
       {phase === "running" && (
         <NetworkProvider fixedEnv="mainnet">
